@@ -4,6 +4,14 @@
 
 ---
 
+## v5.5.2 (2026-11-30)
+
+### Session cleanup
+- On macOS, opening session management or clicking **Refresh** shows the PIDs of Antigravity background processes left after VS Code quits. On supported macOS versions, select **Stop background process** and confirm. Anti-Power checks process identity and client connections before requesting shutdown, then refreshes the list
+- Show the names and PIDs of processes that block session deletion
+
+---
+
 ## v5.5.1 (2026-11-29)
 
 ### Session cleanup

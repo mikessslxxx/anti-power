@@ -80,6 +80,19 @@
         "optionUsageMonitorHint": "Clear titles and prompts for sessions with no local copy left, keeping token counts and costs; select and click Refresh to clean up previously deleted sessions",
         "orphanIndexesDeleted": "Also cleared {count} leftover index entry | Also cleared {count} leftover index entries",
         "orphanScanFailed": "Skipping leftover indexes because they could not be checked: {error}",
+        "orphanHubFound": "Antigravity background process left after VS Code quit (PID {pid})",
+        "orphanHubStopUnavailable": "This macOS version does not support stopping background processes from Anti-Power.",
+        "orphanHubConfirm": "Stop the Antigravity background process (PID {pid})? Tasks still running in this process may be interrupted.",
+        "stopOrphanHub": "Stop background process",
+        "orphanHubOutcome": {
+            "stopped": "Background process (PID {pid}) exited",
+            "changed": "Background process (PID {pid}) changed. Check the refreshed list.",
+            "connected": "A client is still connected to background process (PID {pid}). Disconnect it and try again.",
+            "unverified": "Could not verify connections to background process (PID {pid}).",
+            "stillRunning": "Shutdown requested, but background process (PID {pid}) is still running.",
+            "unavailable": "This system cannot safely stop PID {pid} by process identity."
+        },
+        "orphanHubFailed": "Could not stop background process (PID {pid}): {error}",
         "projectDir": "Project",
         "providers": {
             "antigravity": "Antigravity App",

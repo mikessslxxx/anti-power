@@ -250,8 +250,9 @@ pub(super) fn index_name(provider_id: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
 struct Running {
-    clients: [bool; 2],
+    clients: Vec<(Client, u32, String)>,
     cc_switch: bool,
     magpie: bool,
 }
@@ -265,13 +266,27 @@ impl Running {
     }
 
     fn require_closed(self) -> Result<Self> {
-        let quit = match self.clients {
-            [false, false] => return Ok(self),
-            [true, false] => "the Antigravity App, CLI, and any VS Code window running the Antigravity extension",
-            [false, true] => "Antigravity IDE",
-            [true, true] => "the Antigravity App, CLI, IDE, and any VS Code window running the Antigravity extension",
-        };
-        Err(format!("Quit {quit} before cleaning sessions").into())
+        if self.clients.is_empty() {
+            return Ok(self);
+        }
+        let processes = self
+            .clients
+            .iter()
+            .map(|(client, pid, name)| {
+                let label = match client {
+                    Client::Ide if !name.to_ascii_lowercase().contains("antigravity") => {
+                        format!("Antigravity IDE {name}")
+                    }
+                    _ => name.clone(),
+                };
+                format!("{label} (PID {pid})")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(
+            format!("Quit these Antigravity processes before cleaning sessions: {processes}")
+                .into(),
+        )
     }
 }
 
@@ -289,11 +304,7 @@ fn running_clients() -> Result<Running> {
     if system.processes().is_empty() {
         return Err("Could not verify that Google Antigravity clients are closed".into());
     }
-    let mut running = Running {
-        clients: [false; 2],
-        cc_switch: false,
-        magpie: false,
-    };
+    let mut running = Running::default();
     let own = sysinfo::get_current_pid().ok();
     let started = own
         .and_then(|pid| system.process(pid))
@@ -316,7 +327,9 @@ fn running_clients() -> Result<Running> {
             .map(|path| path.to_string_lossy())
             .unwrap_or_default();
         if let Some(client) = client(&name, &path) {
-            running.clients[client as usize] = true;
+            running
+                .clients
+                .push((client, process.pid().as_u32(), name.to_string()));
         }
         running.cc_switch |= cc_switch::is_process_name(&name);
         running.magpie |= matches!(
@@ -324,6 +337,7 @@ fn running_clients() -> Result<Running> {
             "magpie" | "magpie-bun"
         );
     }
+    running.clients.sort_unstable_by_key(|(_, pid, _)| *pid);
     Ok(running)
 }
 
@@ -384,7 +398,7 @@ pub(super) fn recover_pending(home: &Path, provider_id: &str, recovery: &mut Rec
 
 pub(super) fn sweep_usage_monitor(home: &Path, recovery: &mut RecoveryStatus) {
     let writer_running =
-        || Ok(running_clients()?.clients.contains(&true) || usage_monitor::writer_running()?);
+        || Ok(!running_clients()?.clients.is_empty() || usage_monitor::writer_running()?);
     match usage_monitor::sweep(home, writer_running) {
         Ok(CacheCleanup::Complete) => {}
         Ok(CacheCleanup::Pending) => recovery.usage_monitor_cleanup_pending = true,
@@ -2978,13 +2992,7 @@ mod tests {
         assert_eq!(results, [None, None]);
         assert_eq!(cleaned, BTreeSet::from([root.clone()]));
         assert_rows(&root, &[]);
-        let idle = || {
-            Ok(Running {
-                clients: [false; 2],
-                cc_switch: false,
-                magpie: false,
-            })
-        };
+        let idle = || Ok(Running::default());
         assert_eq!(receipts(&root).unwrap().len(), 1);
         let status = recover_store_with(home, &root, false, idle).unwrap();
         assert!(receipts(&root).unwrap().is_empty());
@@ -3170,9 +3178,8 @@ mod tests {
         assert_eq!(receipts(&cli).unwrap().len(), 1);
         let reopened = recover_store_with(home, &cli, false, || {
             Ok(Running {
-                clients: [true, false],
-                cc_switch: false,
-                magpie: false,
+                clients: vec![(Client::AppOrCli, 42, "agy".to_owned())],
+                ..Running::default()
             })
         })
         .unwrap();
@@ -3227,9 +3234,8 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let running = || {
             Ok(Running {
-                clients: [true, false],
-                cc_switch: false,
-                magpie: false,
+                clients: vec![(Client::AppOrCli, 42, "agy".to_owned())],
+                ..Running::default()
             })
         };
         assert!(
@@ -3247,20 +3253,32 @@ mod tests {
 
     #[test]
     fn cc_switch_does_not_block_cleanup() {
-        let running = |clients, cc_switch| {
+        let running = |cc_switch| {
             Running {
-                clients,
                 cc_switch,
-                magpie: false,
+                ..Running::default()
             }
             .require_closed()
         };
-        assert!(running([false, false], true).is_ok_and(|running| running.cc_switch));
-        assert!(running([false, false], false).is_ok_and(|running| !running.cc_switch));
-        for clients in [[true, false], [false, true], [true, true]] {
-            let error = running(clients, true).err().unwrap().to_string();
-            assert!(error.starts_with("Quit ") && !error.contains("CC Switch"));
+        assert!(running(true).is_ok_and(|running| running.cc_switch));
+        assert!(running(false).is_ok_and(|running| !running.cc_switch));
+        let error = Running {
+            clients: vec![
+                (Client::AppOrCli, 42, "agy".to_owned()),
+                (Client::Ide, 57, "language_server".to_owned()),
+            ],
+            cc_switch: true,
+            ..Running::default()
         }
+        .require_closed()
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            error.contains("agy (PID 42)")
+                && error.contains("Antigravity IDE language_server (PID 57)")
+        );
+        assert!(!error.contains("CC Switch"));
     }
 
     #[test]

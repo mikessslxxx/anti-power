@@ -1,6 +1,6 @@
 [package]
 name = "Anti-Power"
-version = "5.5.1"
+version = "5.5.2"
 description = "Local session manager for the Antigravity App, CLI, and VS Code extension"
 license = "GPL-3.0-only"
 repository = "https://github.com/mikessslxxx/anti-power"
@@ -33,3 +33,6 @@ same-file = "1"
 tempfile = "3"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 zip = { version = "6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

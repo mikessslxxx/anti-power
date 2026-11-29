@@ -73,6 +73,15 @@
         {{ $t('sessionViewer.confirmFailed', { error: confirmationError }) }}
       </div>
       <div
+        v-if="hubFeedback"
+        ref="hubFeedbackBanner"
+        class="sv-feedback"
+        :class="hubFeedback.error ? 'sv-error' : 'sv-success'"
+        :role="hubFeedback.error ? 'alert' : 'status'"
+      >
+        {{ hubFeedback.text }}
+      </div>
+      <div
         v-if="magpieFeedback"
         ref="magpieBanner"
         class="sv-feedback"
@@ -113,6 +122,17 @@
         <ul>
           <li v-for="warning in scanWarnings" :key="warning">{{ warning }}</li>
         </ul>
+      </div>
+      <div v-if="orphanHubs.length" ref="orphanHubsBanner" class="sv-feedback sv-notice">
+        <div v-for="hub in orphanHubs" :key="hub.pid" class="sv-hub-row">
+          <span role="status">{{ $t('sessionViewer.orphanHubFound', { pid: hub.pid }) }}</span>
+          <button v-if="orphanHubStopSupported" class="sv-btn" :disabled="actionsBusy" @click="stopOrphanHub(hub)">
+            {{ $t('sessionViewer.stopOrphanHub') }}
+          </button>
+        </div>
+        <div v-if="!orphanHubStopSupported" class="sv-hub-row" role="status">
+          {{ $t('sessionViewer.orphanHubStopUnavailable') }}
+        </div>
       </div>
       <div v-if="ccSwitchVerificationPending" ref="ccSwitchBanner" class="sv-feedback sv-notice" role="status">
         {{ $t('sessionViewer.ccSwitchVerificationPending') }}
@@ -353,6 +373,14 @@ interface CleanOptions {
   appCache: boolean;
 }
 
+interface OrphanHub {
+  pid: number;
+  startedAtMicros: number;
+  generation: number;
+}
+
+type StopHubOutcome = 'stopped' | 'changed' | 'connected' | 'unverified' | 'stillRunning' | 'unavailable';
+
 const CLEAN_OPTIONS_KEY = 'anti-power-clean-options';
 const HIDE_INDEX_ONLY_KEY = 'anti-power-hide-index-only';
 
@@ -434,6 +462,10 @@ const filterOrigin = ref('');
 const searchQuery = ref('');
 const hideIndexOnly = ref(localStorage.getItem(HIDE_INDEX_ONLY_KEY) === 'true');
 const isScanning = ref(false);
+const isStoppingHub = ref(false);
+const orphanHubs = ref<OrphanHub[]>([]);
+const orphanHubStopSupported = ref(false);
+const hubFeedback = ref<{ text: string; error: boolean } | null>(null);
 const isLoadingMessages = ref(false);
 const deletionPending = ref(false);
 const isDeleting = ref(false);
@@ -455,6 +487,8 @@ const confirmationError = ref('');
 const deleteResult = ref<DeleteResult | null>(null);
 const feedbackStack = ref<HTMLElement | null>(null);
 const confirmBanner = ref<HTMLElement | null>(null);
+const hubFeedbackBanner = ref<HTMLElement | null>(null);
+const orphanHubsBanner = ref<HTMLElement | null>(null);
 const magpieBanner = ref<HTMLElement | null>(null);
 const deleteBanner = ref<HTMLElement | null>(null);
 const scanErrorBanner = ref<HTMLElement | null>(null);
@@ -493,6 +527,7 @@ watch(() => props.active, async active => {
 });
 for (const [source, banner] of [
   [confirmationError, confirmBanner],
+  [hubFeedback, hubFeedbackBanner],
   [magpieFeedback, magpieBanner],
   [deleteResult, deleteBanner],
   [scanError, scanErrorBanner],
@@ -529,7 +564,7 @@ const completeCopy = computed(() => {
   return copies.length === 1 ? copies[0] : null;
 });
 const checkedCount = computed(() => checkedSessions.value.size);
-const actionsBusy = computed(() => isScanning.value || deletionPending.value);
+const actionsBusy = computed(() => isScanning.value || deletionPending.value || isStoppingHub.value);
 
 // Every filter except the source, so the source tiles can show counts
 const searchedSessions = computed(() => {
@@ -580,8 +615,8 @@ let pendingSession: SessionTarget | null = null;
 
 function openSession(target: SessionTarget) {
   pendingSession = target;
-  // Defer until the active preview, prompt, or deletion finishes
-  if (!deletionPending.value) void scanSessions();
+  // Defer until the active prompt or operation finishes
+  if (!deletionPending.value && !isStoppingHub.value) void scanSessions();
 }
 
 defineExpose({ openSession });
@@ -608,6 +643,7 @@ function errorMessage(error: unknown): string {
 
 async function refreshSessions() {
   const previousWarnings = scanWarnings.value;
+  const previousHubs = orphanHubs.value;
   const ccSwitchWasPending = ccSwitchVerificationPending.value;
   const usageMonitorWasPending = usageMonitorCleanupPending.value;
   await scanSessions(cleanOptions.value.usageMonitor);
@@ -615,6 +651,11 @@ async function refreshSessions() {
   await nextTick();
   if (scanWarnings.value.some(warning => !previousWarnings.includes(warning))) {
     showFeedback(recoveryBanner.value);
+  } else if (orphanHubs.value.some(hub => !previousHubs.some(previous =>
+    previous.pid === hub.pid && previous.generation === hub.generation
+      && previous.startedAtMicros === hub.startedAtMicros,
+  ))) {
+    showFeedback(orphanHubsBanner.value);
   } else if (!ccSwitchWasPending && ccSwitchVerificationPending.value) {
     showFeedback(ccSwitchBanner.value);
   } else if (!usageMonitorWasPending && usageMonitorCleanupPending.value) {
@@ -631,6 +672,8 @@ async function scanSessions(sweepUsageMonitor = false) {
     const result = await invoke<{
       sessions: SessionMeta[];
       magpieStoreAvailable: boolean;
+      orphanHubs: OrphanHub[];
+      orphanHubStopSupported: boolean;
       warnings: string[];
       ccSwitchVerificationPending: boolean;
       usageMonitorCleanupPending: boolean;
@@ -640,6 +683,8 @@ async function scanSessions(sweepUsageMonitor = false) {
       filterOrigin.value = '';
     }
     magpieStoreAvailable.value = result.magpieStoreAvailable;
+    orphanHubs.value = result.orphanHubs;
+    orphanHubStopSupported.value = result.orphanHubStopSupported;
     scanWarnings.value = result.warnings;
     ccSwitchVerificationPending.value = result.ccSwitchVerificationPending;
     usageMonitorCleanupPending.value = result.usageMonitorCleanupPending;
@@ -672,9 +717,40 @@ async function scanSessions(sweepUsageMonitor = false) {
       void selectSession(byKey.get(selectedKey.value) ?? null);
     }
   } catch (error) {
+    orphanHubs.value = [];
     scanError.value = errorMessage(error);
   } finally {
     isScanning.value = false;
+  }
+}
+
+async function stopOrphanHub(hub: OrphanHub) {
+  if (actionsBusy.value || !orphanHubStopSupported.value) return;
+  isStoppingHub.value = true;
+  hubFeedback.value = null;
+  try {
+    const confirmed = await ask(t('sessionViewer.orphanHubConfirm', { pid: hub.pid }), {
+      title: t('sessionViewer.stopOrphanHub'),
+      kind: 'warning',
+      okLabel: t('sessionViewer.stopOrphanHub'),
+      cancelLabel: t('sessionViewer.cancel'),
+    });
+    if (!confirmed) return;
+    const outcome = await invoke<StopHubOutcome>('stop_orphan_hub', { hub });
+    hubFeedback.value = {
+      text: t('sessionViewer.orphanHubOutcome.' + outcome, { pid: hub.pid }),
+      error: outcome !== 'stopped' && outcome !== 'changed',
+    };
+    await scanSessions();
+  } catch (error) {
+    hubFeedback.value = {
+      text: t('sessionViewer.orphanHubFailed', { pid: hub.pid, error: errorMessage(error) }),
+      error: true,
+    };
+    await scanSessions();
+  } finally {
+    isStoppingHub.value = false;
+    if (pendingSession) void scanSessions();
   }
 }
 
@@ -1262,6 +1338,33 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   list-style: disc;
   padding-left: 20px;
   margin: 4px 0 0;
+}
+
+.sv-feedback:has(.sv-hub-row > .sv-btn) {
+  padding-block: 6px;
+}
+
+.sv-hub-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.sv-hub-row > span {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.sv-hub-row > .sv-btn {
+  flex-shrink: 0;
+  height: 26px;
+  margin-inline-start: auto;
+  padding-inline: 10px;
+}
+
+.sv-hub-row + .sv-hub-row {
+  margin-top: 6px;
 }
 
 .sv-notice {

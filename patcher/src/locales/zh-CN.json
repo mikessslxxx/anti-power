@@ -80,6 +80,19 @@
         "optionUsageMonitorHint": "清除无本地副本会话的标题与提问，保留用量和费用；勾选后点击「刷新」可补扫已删会话",
         "orphanIndexesDeleted": "另已清理 {count} 条历史残留索引",
         "orphanScanFailed": "无法核对历史残留索引，本次跳过：{error}",
+        "orphanHubFound": "检测到 VS Code 退出后留下的 Antigravity 后台进程（PID {pid}）",
+        "orphanHubStopUnavailable": "当前 macOS 版本不支持通过 Anti-Power 停止后台进程",
+        "orphanHubConfirm": "停止 Antigravity 后台进程（PID {pid}）？该进程中仍在运行的任务可能中断",
+        "stopOrphanHub": "停止后台进程",
+        "orphanHubOutcome": {
+            "stopped": "后台进程（PID {pid}）已退出",
+            "changed": "后台进程（PID {pid}）的状态已变化，请查看刷新结果",
+            "connected": "后台进程（PID {pid}）仍有客户端连接，请断开后重试",
+            "unverified": "无法核实后台进程（PID {pid}）的连接状态",
+            "stillRunning": "已请求退出，但后台进程（PID {pid}）仍在运行",
+            "unavailable": "当前系统不支持按进程身份安全停止 PID {pid}"
+        },
+        "orphanHubFailed": "停止后台进程（PID {pid}）失败：{error}",
         "projectDir": "项目",
         "providers": {
             "antigravity": "Antigravity App",

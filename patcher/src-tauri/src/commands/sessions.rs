@@ -3,6 +3,7 @@
 //! Browse and clean local Antigravity sessions
 
 use super::antigravity_store::{CLI, DESKTOP};
+use super::orphan_hubs::{self, OrphanHub, StopOutcome};
 use super::{antigravity_clean, antigravity_scan, index_only, magpie_probes};
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,8 @@ pub struct RecoveryStatus {
 pub struct SessionList {
     pub sessions: Vec<SessionMeta>,
     pub magpie_store_available: bool,
+    pub orphan_hubs: Vec<OrphanHub>,
+    pub orphan_hub_stop_supported: bool,
     #[serde(flatten)]
     pub recovery: RecoveryStatus,
 }
@@ -130,8 +133,19 @@ pub fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionList, S
     Ok(SessionList {
         sessions,
         magpie_store_available,
+        orphan_hubs: orphan_hubs::find(&home),
+        orphan_hub_stop_supported: orphan_hubs::stop_supported(),
         recovery,
     })
+}
+
+/// Recheck and stop the confirmed orphan hub
+#[tauri::command]
+pub async fn stop_orphan_hub(hub: OrphanHub) -> Result<StopOutcome, String> {
+    let home = home_dir()?;
+    tauri::async_runtime::spawn_blocking(move || orphan_hubs::stop(&home, hub))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// Load a session's messages on demand
@@ -189,11 +203,15 @@ mod tests {
         let response = SessionList {
             sessions: Vec::new(),
             magpie_store_available: true,
+            orphan_hubs: Vec::new(),
+            orphan_hub_stop_supported: false,
             recovery: RecoveryStatus::default(),
         };
         let json = serde_json::to_value(response).unwrap();
         assert_eq!(json["magpieStoreAvailable"], true);
         assert!(json.get("magpie_store_available").is_none());
+        assert_eq!(json["orphanHubs"], serde_json::json!([]));
+        assert_eq!(json["orphanHubStopSupported"], false);
     }
 
     #[test]

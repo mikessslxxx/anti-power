@@ -9,7 +9,7 @@ use commands::{
     export_session_archive, export_session_markdown, get_export_directory, install_plugin,
     launch_antigravity, launch_vscode_overlay, load_session_messages, plugin_status,
     preview_magpie_probes, preview_orphan_indexes, refresh_plugin_links, scan_sessions,
-    set_vscode_quota_patch, uninstall_plugin,
+    set_vscode_quota_patch, stop_orphan_hub, uninstall_plugin,
 };
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -57,6 +57,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             client_versions,
             scan_sessions,
+            stop_orphan_hub,
             load_session_messages,
             get_export_directory,
             configure_export_directory,

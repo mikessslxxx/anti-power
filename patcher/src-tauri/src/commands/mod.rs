@@ -8,6 +8,7 @@ mod cleanup_extras;
 mod client_versions;
 mod index_only;
 mod magpie_probes;
+mod orphan_hubs;
 mod plugin_install;
 mod plugin_links;
 mod session_archive;
@@ -28,5 +29,5 @@ pub use session_export::{
 };
 pub use sessions::{
     delete_magpie_probes, delete_sessions, load_session_messages, preview_magpie_probes,
-    preview_orphan_indexes, scan_sessions,
+    preview_orphan_indexes, scan_sessions, stop_orphan_hub,
 };
