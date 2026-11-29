@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-Anti-Power 是一个桌面工具 (Tauri + Vue), 用来查看并清理 Antigravity App 和 Antigravity CLI (`agy`) 的本地会话, 也可清理 Magpie 独立 agy 存储中的空模型探测会话. 早期的 IDE 补丁 (Markdown 复制, LaTeX, Mermaid) 在 v4.0.0 之后已移除.
+Anti-Power 是一个桌面工具 (Tauri + Vue), 用来查看, 导出和清理 Antigravity App, VS Code 扩展和 Antigravity CLI (`agy`) 的本地会话, 也可清理 Magpie 独立 agy 存储中的空模型探测会话. 早期的 IDE 补丁 (Markdown 复制, LaTeX, Mermaid) 在 v4.0.0 之后已移除.
 
 Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
 
@@ -13,6 +13,7 @@ Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
 - `patcher/src-tauri/src/commands/`: Rust 后端
   - `antigravity_store.rs`: 存储根目录, ID 校验, 不跟随符号链接的路径解析
   - `antigravity_scan.rs`: 会话列表和消息读取
+  - `session_export.rs`, `session_archive.rs`: 导出 Markdown 正文和可迁移的单会话 ZIP 备份
   - `antigravity_clean.rs`: 会话删除, 存储事务和恢复
   - `index_only.rs`: 同 ID 与历史残留索引的筛选和复核
   - `magpie_probes.rs`: Magpie agy 存储定位与空探测会话校验
@@ -20,11 +21,12 @@ Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
   - `usage_monitor.rs`: Usage Monitor 迁移附件保护与会话记录清理
   - `cleanup_extras.rs`: Antigravity App 窗口状态, 浏览器缓存和用量账本清理
   - `usage_ledger.rs`: 将已删除会话折入 Anti-Power Usage 的匿名合计
-  - `client_versions.rs`: 读取本机 App 和 CLI 版本, 供会话来源选择器显示
-  - `plugin_install.rs`: 下载, 安装和卸载 Usage Monitor
+  - `client_versions.rs`: 读取本机 App, CLI 和 VS Code 扩展版本, 供会话来源选择器显示
+  - `plugin_install.rs`: 下载, 安装和卸载 Usage Monitor, 以及 macOS 挂载启动器
   - `plugin_links.rs`: 为 Usage Monitor 注入 Anti-Power 跳转按钮
+  - `vscode_quota_patch.rs`: 为已验证的 VS Code 扩展状态栏注入会话指标与额度补丁
   - `sessions.rs`: 会话 Tauri 命令及请求/响应类型
-- `patcher/src/`: Vue 前端, 主界面是 `components/SessionViewer.vue`, 会话内容由 `components/SessionMessages.vue` 渲染 (Markdown 见 `markdown.ts`)
+- `patcher/src/`: Vue 前端, 主视图是 `components/SessionViewer.vue` 和 `components/UsageMonitorPage.vue`, 会话内容由 `components/SessionMessages.vue` 渲染 (Markdown 见 `markdown.ts`)
 - `patcher/src/locales/`: `zh-CN` 和 `en-US` 文案
 - `.github/workflows/release.yml`: Windows, macOS, Linux 安装包构建
 
@@ -32,18 +34,18 @@ Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
 
 | 来源 | 根目录 | 摘要索引 |
 |------|--------|----------|
-| Antigravity App (`antigravity`) | `~/.gemini/antigravity` | `agyhub_summaries_proto.pb` |
+| Antigravity App / VS Code 扩展 (`antigravity`) | `~/.gemini/antigravity` | `agyhub_summaries_proto.pb` |
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli`, `~/.cc-switch/agy/<profile>/antigravity-cli` | `jetbox_summaries_proto.pb` |
 
 Magpie 清理使用 README 所述独立 `antigravity-cli/` 存储, 共用 CLI 摘要索引.
 
-会话由来源和 UUID 共同确定. 在每个根目录下, 一个会话可能出现在 `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (摘要, 全文索引, 父子关系), 摘要索引, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (Antigravity CLI 的输入历史) 和插件的 `sidecar_data/`. 存储目录之外, Antigravity App 在 `app_storage.json` 中保存窗口状态, CC Switch 在 `~/.cc-switch/cc-switch.db` 及其备份中保存同步进度. 清理和保留的范围见 README.
+清理目标由存储根目录和 UUID 共同确定. 列表按 `trajectory_meta.source` 区分创建客户端, 跨库的仅索引记录按 UUID 匹配来源. 在每个根目录下, 一个会话可能出现在 `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (摘要, 全文索引, 父子关系), 摘要索引, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (Antigravity CLI 的输入历史) 和插件的 `sidecar_data/`. 存储目录之外, Antigravity App 在 `app_storage.json` 中保存窗口状态, CC Switch 在 `~/.cc-switch/cc-switch.db` 及其备份中保存同步进度. 清理和保留的范围见 README.
 
-最近在 macOS 上核对的版本是 Antigravity App 2.35.2 和 Antigravity CLI 1.5.18. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
+最近在 macOS 上核对的版本是 Antigravity App 2.35.2, Antigravity CLI 1.5.18 和 VS Code 扩展 1.13.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
 
 ## 清理规则
 
-- Antigravity App, Antigravity CLI 或 Antigravity IDE 运行时拒绝清理. CC Switch 和 Usage Monitor 可保持运行 (Usage Monitor 运行时暂留待清理记录, 退出后下次扫描再清理缓存).
+- Antigravity App, CLI, VS Code 扩展或 IDE 运行时拒绝清理. CC Switch 和 Usage Monitor 可保持运行 (Usage Monitor 运行时暂留待清理记录, 退出后下次扫描再清理缓存).
 - 在 Usage Monitor 标准数据目录中发现迁移归档或保护标记且源 `.db` 已移除时拒绝清理, 提交前出现新归档或保护标记则回滚, 以保留源端附件.
 - 不跟随存储目录内的符号链接.
 - 先把待删文件移入 `.anti-power-clean-*`, 并在索引事务中记录提交. 清理中断后, 还原尚未提交的文件, 完成已提交的清理. 扫描时恢复失败只给出警告, 仍然列出会话.
@@ -74,4 +76,4 @@ cd src-tauri && cargo test && cargo clippy --all-targets
 - 代码注释用英文, 注释符号后一个空格, 末尾不加句号.
 - 成对的中英文文档 (`AGENTS*`, `README*`, `CHANGELOG*`) 内容保持同步, 统一使用英文标点.
 - `release-notes.md` 复用 `CHANGELOG.md` 和 `CHANGELOG_EN.md` 的当期条目 (正文逐字一致); 已发布版本的条目保持原样.
-- `patcher/package.json`, `patcher/src-tauri/tauri.conf.json` 和 `patcher/src-tauri/Cargo.toml` 共用一个版本号.
+- 前端和 Tauri 从 `patcher/package.json` 读取版本号, `patcher/src-tauri/Cargo.toml` 中的 crate 版本需同步.

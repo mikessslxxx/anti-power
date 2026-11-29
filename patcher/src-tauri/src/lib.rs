@@ -1,13 +1,15 @@
 //! Anti-Power Rust backend
 //!
-//! Browse and clean local Antigravity App and Antigravity CLI sessions, and install the usage plugin
+//! Browse and clean local Antigravity sessions, and install the usage plugin
 
 mod commands;
 
 use commands::{
-    client_versions, delete_magpie_probes, delete_sessions, install_plugin, launch_antigravity,
-    load_session_messages, plugin_status, preview_magpie_probes, preview_orphan_indexes,
-    scan_sessions, uninstall_plugin,
+    client_versions, configure_export_directory, delete_magpie_probes, delete_sessions,
+    export_session_archive, export_session_markdown, get_export_directory, install_plugin,
+    launch_antigravity, launch_vscode_overlay, load_session_messages, plugin_status,
+    preview_magpie_probes, preview_orphan_indexes, refresh_plugin_links, scan_sessions,
+    set_vscode_quota_patch, uninstall_plugin,
 };
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -56,13 +58,20 @@ pub fn run() {
             client_versions,
             scan_sessions,
             load_session_messages,
+            get_export_directory,
+            configure_export_directory,
+            export_session_markdown,
+            export_session_archive,
             preview_orphan_indexes,
             preview_magpie_probes,
             delete_magpie_probes,
             delete_sessions,
             plugin_status,
             install_plugin,
+            refresh_plugin_links,
             launch_antigravity,
+            launch_vscode_overlay,
+            set_vscode_quota_patch,
             uninstall_plugin
         ])
         .run(tauri::generate_context!())

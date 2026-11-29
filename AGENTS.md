@@ -4,7 +4,7 @@ English | [中文](AGENTS_ZH.md)
 
 ## What this project is
 
-Anti-Power is a desktop tool (Tauri + Vue) that lists and cleans local sessions for the Antigravity App and the Antigravity CLI (`agy`). It also clears empty model probe sessions from Magpie's separate agy store. The earlier IDE patches (Markdown copy, LaTeX, Mermaid) were removed after v4.0.0.
+Anti-Power is a desktop tool (Tauri + Vue) that lists, exports, and cleans local sessions for the Antigravity App, VS Code extension, and CLI (`agy`). It also clears empty model probe sessions from Magpie's separate agy store. The earlier IDE patches (Markdown copy, LaTeX, Mermaid) were removed after v4.0.0.
 
 Anti-Power installs or uninstalls the official upstream Usage Monitor release.
 
@@ -13,6 +13,7 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
 - `patcher/src-tauri/src/commands/`: Rust backend
   - `antigravity_store.rs`: store roots, ID validation, symlink-safe path resolution
   - `antigravity_scan.rs`: session listing and message loading
+  - `session_export.rs`, `session_archive.rs`: Markdown exports and portable single-session ZIP backups
   - `antigravity_clean.rs`: session deletion, store transactions, and recovery
   - `index_only.rs`: matching and leftover index-only target selection and validation
   - `magpie_probes.rs`: Magpie agy store resolution and empty probe validation
@@ -20,11 +21,12 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
   - `usage_monitor.rs`: Usage Monitor attachment protection and session data cleanup
   - `cleanup_extras.rs`: Antigravity App window state, browser caches, and usage ledger cleanup
   - `usage_ledger.rs`: folding removed sessions into Anti-Power Usage's deleted totals
-  - `client_versions.rs`: installed App and CLI versions for the session source selector
-  - `plugin_install.rs`: download, install and uninstall Usage Monitor
+  - `client_versions.rs`: installed App, CLI, and VS Code extension versions for the session source selector
+  - `plugin_install.rs`: download, install, and uninstall Usage Monitor, plus macOS overlay launchers
   - `plugin_links.rs`: patch Anti-Power navigation links into Usage Monitor
+  - `vscode_quota_patch.rs`: patch session metrics and quota onto the verified VS Code extension status bar item
   - `sessions.rs`: session Tauri commands and request/response types
-- `patcher/src/`: Vue frontend; `components/SessionViewer.vue` is the main view, `components/SessionMessages.vue` renders a conversation (Markdown via `markdown.ts`)
+- `patcher/src/`: Vue frontend; `components/SessionViewer.vue` and `components/UsageMonitorPage.vue` are the main views, `components/SessionMessages.vue` renders a conversation (Markdown via `markdown.ts`)
 - `patcher/src/locales/`: `zh-CN` and `en-US` strings
 - `.github/workflows/release.yml`: installer builds for Windows, macOS, and Linux
 
@@ -32,18 +34,18 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
 
 | Source | Root | Summary index |
 |--------|------|---------------|
-| Antigravity App (`antigravity`) | `~/.gemini/antigravity` | `agyhub_summaries_proto.pb` |
+| Antigravity App / VS Code extension (`antigravity`) | `~/.gemini/antigravity` | `agyhub_summaries_proto.pb` |
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli`, `~/.cc-switch/agy/<profile>/antigravity-cli` | `jetbox_summaries_proto.pb` |
 
 Magpie cleanup uses the separate `antigravity-cli/` store (see README), sharing the CLI summary index.
 
-A session is identified by its source and UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
+Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.35.2 and Antigravity CLI 1.5.18. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.35.2, Antigravity CLI 1.5.18, and the VS Code extension 1.13.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 
-- Refuse session cleanup while the Antigravity App, Antigravity CLI, or Antigravity IDE is running. CC Switch and Usage Monitor can stay open (cache cleanup stays pending until the next scan after Usage Monitor exits).
+- Refuse session cleanup while the Antigravity App, CLI, VS Code extension, or IDE is running. CC Switch and Usage Monitor can stay open (cache cleanup stays pending until the next scan after Usage Monitor exits).
 - Refuse cleanup when a standard Usage Monitor data directory has a migration archive or protection marker and the source `.db` is gone, and roll back if a new one appears before commit, to preserve source attachments.
 - Never follow symlinks inside a store.
 - Stage files in `.anti-power-clean-*` and record the commit in the index transaction. After an interruption, restore uncommitted files and finish committed deletions. A scan reports a failed recovery as a warning and still lists sessions.
@@ -74,4 +76,4 @@ Tests build synthetic stores in temporary directories. Never run cleanup against
 - Keep code comments in English, with one space after the comment marker and no trailing period.
 - Keep paired Chinese and English docs (`AGENTS*`, `README*`, `CHANGELOG*`) in sync, using English punctuation in both.
 - Reuse the current `CHANGELOG.md` and `CHANGELOG_EN.md` entries verbatim in `release-notes.md`; leave published entries as they are.
-- `patcher/package.json`, `patcher/src-tauri/tauri.conf.json`, and `patcher/src-tauri/Cargo.toml` share one version number.
+- The frontend and Tauri read the app version from `patcher/package.json`; keep the crate version in `patcher/src-tauri/Cargo.toml` in sync.

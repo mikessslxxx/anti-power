@@ -1,9 +1,9 @@
 {
   "name": "anti-power",
-  "description": "Local session manager for the Antigravity App and Antigravity CLI",
+  "description": "Local session manager for the Antigravity App, CLI, and VS Code extension",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "5.4.3",
+  "version": "5.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

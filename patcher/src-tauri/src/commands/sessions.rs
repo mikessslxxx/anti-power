@@ -1,6 +1,6 @@
 //! Session history
 //!
-//! Browse and clean local Antigravity App and Antigravity CLI sessions
+//! Browse and clean local Antigravity sessions
 
 use super::antigravity_store::{CLI, DESKTOP};
 use super::{antigravity_clean, antigravity_scan, index_only, magpie_probes};
@@ -9,11 +9,25 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
+/// Client recorded in the conversation trajectory, independent of its store
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionOrigin {
+    #[serde(rename = "antigravity")]
+    App,
+    #[serde(rename = "agy")]
+    Cli,
+    Vscode,
+    Unknown,
+}
+
 /// Session metadata
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMeta {
+    /// Physical store used for message loading and cleanup
     pub provider_id: String,
+    pub origin: SessionOrigin,
     pub session_id: String,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -106,6 +120,7 @@ pub fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionList, S
         antigravity_clean::recover_pending(&home, provider, &mut recovery);
         sessions.append(&mut antigravity_scan::scan(&home, provider)?);
     }
+    antigravity_scan::resolve_index_origins(&mut sessions);
     sessions.sort_by_key(|session| Reverse(session.last_active_at));
     let magpie_store_available = antigravity_clean::recover_magpie_pending(&home, &mut recovery);
     if sweep_usage_monitor == Some(true) && !recovery.usage_monitor_cleanup_pending {

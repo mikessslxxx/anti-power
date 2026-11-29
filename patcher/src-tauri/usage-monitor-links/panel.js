@@ -2,17 +2,21 @@
 {
   const header = shellEl.querySelector('.session-right') || shellEl.querySelector('header');
   const settings = shellEl.querySelector('.cloud-actions-row') || shellEl.querySelector('.settings-view-root');
-  function targetForSession() {
-    const state = telemetryStore.getState();
+  function targetForSession(state, bridge) {
     const telemetry = state.telemetry;
     const active = telemetry?.activeConversation;
-    const id = state.selectedConversationId || active?.cascadeId;
+    const hostId = state.hostRouteConversationId;
+    const id = state.selectedConversationId || hostId || active?.cascadeId;
     const row = telemetry?.conversations?.find(item => item.cascadeId === id) ||
       (active?.cascadeId === id ? active : null);
-    const provider = { cli: 'agy', standalone: 'antigravity' }[row?.appSource];
-    if ((row?.appSource && !provider) || telemetry?.endpoint?.isRemote ||
+    const inVsCodeChat = id === hostId && bridge?.isVsCodeHost && !bridge.forceTopbarMode;
+    const source = row?.appSource || '';
+    // Upstream uses "ide" for both VS Code and the old Antigravity IDE
+    const client = inVsCodeChat && (!source || source === 'ide') ? 'vscode' : source;
+    const provider = { cli: 'agy', standalone: 'antigravity', vscode: 'vscode' }[client];
+    if ((client && !provider) ||
         !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id || '')) return 'antipower://plugins';
-    const profile = provider === 'agy' && row.profile ? '?profile=' + encodeURIComponent(row.profile) : '';
+    const profile = provider === 'agy' && row?.profile ? '?profile=' + encodeURIComponent(row.profile) : '';
     return 'antipower://session/' + (provider ? provider + '/' : '') + id + profile;
   }
   function addLink(parent, session) {
@@ -21,15 +25,26 @@
     link.className = 'btn-secondary';
     link.textContent = 'Anti-Power';
     function sync() {
-      const url = session ? targetForSession() : 'antipower://plugins';
-      link.setAttribute('href', url);
+      const state = telemetryStore.getState();
+      const endpoint = state.telemetry?.endpoint;
       const bridge = getWindowBridgeConfig();
-      link.hidden = Boolean(bridge?.endpointId && bridge.endpointId !== 'local');
+      const endpointId = bridge?.endpointId;
+      const local = endpointId
+        ? endpointId === 'local' ||
+          (bridge.isVsCodeHost && endpoint?.id === endpointId && endpoint.isRemote === false)
+        : !endpoint?.isRemote;
+      link.hidden = !local;
+      if (local) link.setAttribute('href', session ? targetForSession(state, bridge) : 'antipower://plugins');
+      else link.removeAttribute('href');
     }
     sync();
-    onCleanup(telemetryStore.subscribe(st => [st.telemetry, st.selectedConversationId], sync, { immediate: false }));
+    onCleanup(telemetryStore.subscribe(st => [st.telemetry, st.selectedConversationId, st.hostRouteConversationId], sync, { immediate: false }));
     link.addEventListener('click', async event => {
       sync();
+      if (link.hidden) {
+        event.preventDefault();
+        return;
+      }
       if (!window.sidecar?.fetch && !getWindowBridgeConfig()) return;
       event.preventDefault();
       try {

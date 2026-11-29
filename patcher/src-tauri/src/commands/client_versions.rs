@@ -8,15 +8,44 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+pub(super) const VSCODE_EXTENSION_ID: &str = "google.google-antigravity";
+
 #[derive(Serialize)]
 pub struct ClientVersions {
     antigravity: Option<String>,
     agy: Option<String>,
+    vscode: Option<String>,
 }
 
 fn version(text: &str) -> Option<String> {
     let text = text.trim().trim_start_matches('v');
     semver::Version::parse(text).ok().map(|v| v.to_string())
+}
+
+pub(super) fn vscode_extensions_dir(insiders: bool) -> &'static Path {
+    Path::new(if insiders {
+        ".vscode-insiders/extensions"
+    } else {
+        ".vscode/extensions"
+    })
+}
+
+fn vscode_version(home: &Path) -> Option<String> {
+    [false, true].into_iter().find_map(|insiders| {
+        let registry = File::open(
+            home.join(vscode_extensions_dir(insiders))
+                .join("extensions.json"),
+        )
+        .ok()?;
+        let extensions: Vec<Value> = serde_json::from_reader(registry).ok()?;
+        extensions.iter().find_map(|extension| {
+            if extension["identifier"]["id"] == VSCODE_EXTENSION_ID {
+                version(extension["version"].as_str()?)
+            } else {
+                None
+            }
+        })
+    })
 }
 
 // Read just the root package.json from Electron's packed resources
@@ -150,6 +179,7 @@ pub async fn client_versions() -> ClientVersions {
     ClientVersions {
         antigravity: resources().iter().find_map(|dir| desktop_version(dir)),
         agy: cli_version().await,
+        vscode: env::home_dir().as_deref().and_then(vscode_version),
     }
 }
 
@@ -157,6 +187,22 @@ pub async fn client_versions() -> ClientVersions {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn reads_the_registered_google_extension_version() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".vscode/extensions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("extensions.json"),
+            r#"[
+            {"identifier":{"id":"another.antigravity"},"version":"9.0.0"},
+            {"identifier":{"id":"google.google-antigravity"},"version":"1.13.0"}
+        ]"#,
+        )
+        .unwrap();
+        assert_eq!(vscode_version(home.path()).as_deref(), Some("1.13.0"));
+    }
 
     #[test]
     fn reads_the_desktop_manifest_at_its_archive_offset() {

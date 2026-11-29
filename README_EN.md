@@ -5,27 +5,35 @@
 <h1 align="center">Anti-Power</h1>
 
 <p align="center">
-  <a href="https://github.com/mikessslxxx/anti-power/releases"><img src="https://img.shields.io/badge/Version-v5.4.3-blue.svg" alt="Version"></a>
+  <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Antigravity_App-2.35.2-green.svg" alt="Antigravity App">
   <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.18-green.svg" alt="Antigravity CLI">
-  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX_DO-f0a500.svg" alt="LINUX DO"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity for VS Code 1.13.0 (verified on macOS)"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.7-green.svg" alt="Usage Monitor 1.5.7"></a>
 </p>
 
 <p align="center">
   <a href="README.md">中文</a> | English
 </p>
 
-> Browse and clean local **Antigravity App** and **Antigravity CLI** (`agy`) sessions, and install Usage Monitor.
+> Browse, export, and clean local **Antigravity App**, **CLI** (`agy`), and **VS Code extension** sessions, and install Usage Monitor.
 
 ## Features
 
-- Lists sessions from the Antigravity App (`~/.gemini/antigravity`) and Antigravity CLI (`~/.gemini/antigravity-cli`), plus CC Switch profiles under `~/.cc-switch/agy/<profile>/antigravity-cli`
+- Lists sessions from the Antigravity App and VS Code extension (both in `~/.gemini/antigravity`) and the Antigravity CLI (`~/.gemini/antigravity-cli`), plus CC Switch profiles under `~/.cc-switch/agy/<profile>/antigravity-cli`
 - Searches by title, project, or session ID, filters by source (with detected client versions), and views messages
+- Exports a session via **Export session** as a Markdown transcript or a ZIP backup with attachments (saved to Downloads by default, or a remembered custom folder)
 - Deletes single or multiple sessions and reports the outcome for each
-- Flags index-only leftovers (records left behind after another tool removes the session files), with an option to hide or delete them
+- Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
 - Previews and clears empty model probe sessions in Magpie's separate store
 
-Verified on macOS with Antigravity App 2.35.2 and Antigravity CLI 1.5.18. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Verified on macOS with Antigravity App 2.35.2, Antigravity CLI 1.5.18, and Google Antigravity for VS Code (`google.google-antigravity`) 1.13.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+
+## Export and migration
+
+Markdown includes full user and assistant messages with timestamps. ZIP preserves session IDs and bundles database snapshots, annotations, summary indexes, session caches, and `brain/<id>/` attachments for the session and its nested agents; export forks separately, and check `manifest.json` for skipped symlinks.
+
+To restore on another machine, quit Antigravity clients and place the archived `antigravity/` or `antigravity-cli/` directory into an empty target under `~/.gemini/` (or `~/.cc-switch/agy/<profile>/` for CLI profiles); overwriting an existing store replaces its summary catalog. Move workspace files separately and adjust absolute paths from the original machine.
 
 ## What gets cleaned
 
@@ -53,7 +61,7 @@ Cleanup removes the following data by source and session ID:
 - Runtime logs (`log/`) and files written to `/tmp` or project folders are left untouched.
 - Compacts `conversation_summaries.db` after cleanup to clear deleted-row fragments (deferred if another tool is reading it). Deleted files are not wiped at the disk level.
 
-Three options at the top of the window are off by default, and the choice is remembered:
+Three cleanup options in the toolbar **Options** menu are off by default, and the choice is remembered:
 
 - **Antigravity App browser cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. They cannot be filtered by session and may hold session IDs; the Antigravity App rebuilds them, so the next launch is a little slower.
 - **CC Switch sync records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
@@ -61,23 +69,28 @@ Three options at the top of the window are off by default, and the choice is rem
 
 App data, CC Switch, and Usage Monitor cleanup runs after session deletion is committed; if it fails, the session stays deleted and the result lists what was not cleaned.
 
-Quit the Antigravity App and Antigravity CLI before deleting; cleanup is also refused while Antigravity IDE is running. Deletion cannot be undone.
+Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. Deletion cannot be undone.
 
 If cleanup is interrupted, quit any running Antigravity clients and reopen Anti-Power or refresh the session list: Anti-Power finalizes committed deletions and restores uncommitted ones, or shows a notice above the list if recovery fails.
 
 ### Magpie model probes
 
-When Magpie's separate agy store exists, **Clean Magpie model probes** appears next to the cleanup options (the confirmation shows the store and count). Quit Magpie and Antigravity clients to recheck and permanently delete `magpie-agy-models-*` sessions with zero steps and no input, along with their index entries, while keeping regular sessions.
+When Magpie's separate agy store exists, **Clean Magpie model probes** appears in the **Options** menu (the confirmation shows the store and count). Quit Magpie and Antigravity clients to recheck and permanently delete `magpie-agy-models-*` sessions with zero steps and no input, along with their index entries, while keeping regular sessions.
 
 Uses `antigravity-cli/` under `AGY_BRIDGE_GEMINI_DIR` (absolute path) when set, or `magpie-agy-bridge/agy-home/antigravity-cli/` under `XDG_STATE_HOME` or `~/.local/state` otherwise.
 
 ## Usage plugin
 
-Use the **Usage Monitor** button in the title bar to install the latest official [Usage Monitor release](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) into `~/.gemini/config/plugins/usage-monitor`, or uninstall it. Enable the plugin in Antigravity under **Customizations → Installed** to view cache hit rates and account quotas. Prices and the CLI status line are managed in Usage Monitor (if enabled, turn the CLI status line off there before uninstalling).
+Use the **Usage Monitor** page in the sidebar to install the latest official [Usage Monitor release](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) into `~/.gemini/config/plugins/usage-monitor`, or uninstall it. Enable the plugin in Antigravity under **Customizations → Installed** to view cache hit rates and account quotas. Prices and the CLI status line are managed in Usage Monitor (if enabled, turn the CLI status line off there before uninstalling).
 
-Installation adds two Anti-Power buttons to the official plugin: the panel header opens the current local session, and **Control Center → General** opens the **Usage Monitor** dialog. The built-in ZIP updater reapplies the buttons.
+Installation adds two Anti-Power buttons to the official plugin. The panel header opens the current local session, and **Control Center → General** opens the **Usage Monitor** page. The built-in ZIP updater reapplies the buttons. For existing installs, select **Update navigation patch** and restart the plugin.
 
-On macOS, quit Antigravity and choose **Launch Antigravity with debugging** in the **Usage Monitor** dialog to use the top bar or composer overlay.
+On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to use the top bar or composer overlay.
+
+VS Code supports two independent options:
+
+- **Launch VS Code with quota capsule** (macOS) requires Usage Monitor v1.5.7 or later. Quit VS Code before launching. The capsule appears beside the Antigravity composer by default, and the panel header button opens the current session.
+- **Enable status bar monitoring** supports the verified Google Antigravity for VS Code 1.13.0 build. The status bar shows output speed, time to first token, and context usage for the latest completed call in the active chat, or the lowest remaining quota when session metrics are unavailable. Hover to see quota and reset times for each pool. Reload affected VS Code windows after applying, updating, or restoring.
 
 If you installed Anti-Power Usage with v5.1–5.2, uninstall it with the older version first to restore its CLI status line. Its ledger stays on disk and is not imported by Usage Monitor.
 
@@ -86,7 +99,7 @@ If you installed Anti-Power Usage with v5.1–5.2, uninstall it with the older v
 Download an installer from [Releases](https://github.com/mikessslxxx/anti-power/releases):
 
 - **Windows**: `anti-power-windows.exe`
-- **macOS (Universal)**: `anti-power-macos-universal.dmg` (unsigned; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)
+- **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc signed; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
 
 Running from source requires Node.js 22.12+ and Rust 1.95+:

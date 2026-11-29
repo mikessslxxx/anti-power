@@ -25,20 +25,6 @@
           <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
         </svg>
       </button>
-      <button class="titlebar-btn plugin-btn" @click="$emit('openPlugin')" :title="$t('pluginModal.title')">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 20V10"></path>
-          <path d="M12 20V4"></path>
-          <path d="M20 20v-7"></path>
-        </svg>
-      </button>
-      <button class="titlebar-btn about-btn" @click="$emit('openAbout')" :title="$t('titleBar.about')">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="10"></circle>
-          <path d="M12 16v-4"></path>
-          <path d="M12 8h.01"></path>
-        </svg>
-      </button>
       <div class="titlebar-window-controls">
         <button class="titlebar-btn" @click="minimize" :title="$t('titleBar.minimize')">
           <svg width="12" height="12" viewBox="0 0 12 12">
@@ -70,9 +56,6 @@ import { useI18n } from 'vue-i18n';
 
 const { locale } = useI18n();
 
-/**
- * Persist the locale switch so it survives a restart
- */
 const toggleLanguage = () => {
   locale.value = locale.value === 'zh-CN' ? 'en-US' : 'zh-CN';
   localStorage.setItem('anti-power-locale', locale.value);
@@ -82,7 +65,6 @@ defineProps<{
   title?: string;
 }>();
 
-defineEmits(['openAbout', 'openPlugin']);
 
 const THEME_STORAGE_KEY = 'anti-power-theme';
 const THEME_DARK = 'dark';
@@ -112,10 +94,6 @@ onUnmounted(() => {
   if (unlistenResize) unlistenResize();
 });
 
-/**
- * Resolve the Tauri window lazily if initialization has not run
- * @returns The current Tauri window
- */
 const getWindow = async () => {
   if (appWindow) return appWindow;
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
@@ -144,9 +122,6 @@ const applyTheme = () => {
 
 applyTheme();
 
-/**
- * Persist the theme switch so it survives a restart
- */
 const toggleTheme = () => {
   isDark.value = !isDark.value;
   applyTheme();
@@ -329,20 +304,6 @@ const isMac = navigator.platform.toLowerCase().includes('mac');
 
 .theme-btn:hover::before {
   background: var(--ag-accent-subtle);
-}
-
-.about-btn {
-  width: 36px;
-  color: var(--ag-text-tertiary);
-  margin: 0 2px;
-}
-
-.about-btn:hover {
-  color: var(--ag-text);
-}
-
-.about-btn:hover::before {
-  background: var(--ag-hover);
 }
 
 .close-btn:hover {

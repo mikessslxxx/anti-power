@@ -17,7 +17,7 @@
   {
     "path": "backend/api-actions.mjs",
     "before": "case ['\"]telemetry['\"]\\s*:",
-    "code": "case 'open_anti_power': {\n      const { openTarget } = await import('../anti-power/adapter.mjs');\n      return openTarget(data, opts?.endpointId === 'local');\n    }"
+    "code": "case 'open_anti_power': {\n      const { openTarget } = await import('../anti-power/adapter.mjs');\n      const id = opts?.endpointId;\n      const local = id === 'local' || Boolean(id && resolveEndpointContext(id).endpoint?.isLocalVsCode);\n      return openTarget(data, local);\n    }"
   },
   {
     "path": "backend/plugin-updater.mjs",

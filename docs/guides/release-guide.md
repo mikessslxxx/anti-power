@@ -4,10 +4,9 @@
 
 | 文件 | 位置 |
 |------|------|
-| `patcher/package.json` | `version` (界面显示的版本号取自这里) |
-| `patcher/src-tauri/tauri.conf.json` | `version` |
+| `patcher/package.json` | `version` (前端和 Tauri 应用版本均取自这里) |
 | `patcher/src-tauri/Cargo.toml` | `version` |
-| `README.md`, `README_EN.md` | 版本徽章, 已核对的 Antigravity App 和 Antigravity CLI 版本 |
+| `README.md`, `README_EN.md` | 已核对的 Antigravity App, CLI, VS Code 扩展及 Usage Monitor 徽章与版本 |
 | `CHANGELOG.md`, `CHANGELOG_EN.md` | 新版本记录 |
 | `release-notes.md` | 本次发布说明 (复用当期中英文更新日志) |
 
@@ -30,7 +29,7 @@ git push origin master vX.Y.Z
 
 产物: `anti-power-windows.exe`, `anti-power-macos-universal.dmg`, `anti-power-linux.AppImage`.
 
-macOS 构建未签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`.
+macOS 构建使用 ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`.
 
 ## 本地构建
 

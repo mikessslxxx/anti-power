@@ -10,12 +10,22 @@ mod index_only;
 mod magpie_probes;
 mod plugin_install;
 mod plugin_links;
+mod session_archive;
+mod session_export;
 mod sessions;
 mod usage_ledger;
 mod usage_monitor;
+mod vscode_quota_patch;
 
 pub use client_versions::client_versions;
-pub use plugin_install::{install_plugin, launch_antigravity, plugin_status, uninstall_plugin};
+pub use plugin_install::{
+    install_plugin, launch_antigravity, launch_vscode_overlay, plugin_status, refresh_plugin_links,
+    set_vscode_quota_patch, uninstall_plugin,
+};
+pub use session_export::{
+    configure_export_directory, export_session_archive, export_session_markdown,
+    get_export_directory,
+};
 pub use sessions::{
     delete_magpie_probes, delete_sessions, load_session_messages, preview_magpie_probes,
     preview_orphan_indexes, scan_sessions,

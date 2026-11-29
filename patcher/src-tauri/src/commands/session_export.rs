@@ -1,0 +1,245 @@
+//! Publish session exports to the user's preferred directory
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use tempfile::NamedTempFile;
+
+type ResultFile<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(serde::Serialize)]
+pub struct ExportDirectory {
+    path: PathBuf,
+    custom: bool,
+}
+
+fn setting_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|p| p.join("export-directory.json"))
+        .map_err(|e| e.to_string())
+}
+
+fn saved_directory(file: &Path) -> ResultFile<Option<PathBuf>> {
+    match File::open(file) {
+        Ok(input) => {
+            let dir: PathBuf = serde_json::from_reader(input)?;
+            if !dir.is_absolute() {
+                return Err("Expected an absolute export directory".into());
+            }
+            Ok(Some(dir))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn set_directory(file: &Path, dir: Option<&Path>) -> ResultFile<()> {
+    if let Some(dir) = dir {
+        if !dir.is_absolute() {
+            return Err("Expected an absolute export directory".into());
+        }
+        // Check writability before replacing the previous preference
+        NamedTempFile::new_in(dir)?.close()?;
+        let parent = file.parent().ok_or("Invalid settings path")?;
+        fs::create_dir_all(parent)?;
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut tmp, dir)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(file)?;
+    } else if let Err(e) = fs::remove_file(file) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+fn downloads(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn get_export_directory(app: tauri::AppHandle) -> Result<ExportDirectory, String> {
+    match saved_directory(&setting_file(&app)?).map_err(|e| e.to_string())? {
+        Some(path) => Ok(ExportDirectory { path, custom: true }),
+        None => Ok(ExportDirectory {
+            path: downloads(&app)?,
+            custom: false,
+        }),
+    }
+}
+
+#[tauri::command(async)]
+pub fn configure_export_directory(
+    window: tauri::Window,
+    restore_default: bool,
+) -> Result<Option<ExportDirectory>, String> {
+    let app = window.app_handle();
+    let file = setting_file(app)?;
+    let dir = if restore_default {
+        None
+    } else {
+        let mut picker = app.dialog().file().set_parent(&window);
+        if let Ok(current) = get_export_directory(app.clone()) {
+            if current.path.is_dir() {
+                picker = picker.set_directory(current.path);
+            }
+        }
+        let Some(picked) = picker.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        Some(picked.into_path().map_err(|e| e.to_string())?)
+    };
+    set_directory(&file, dir.as_deref()).map_err(|e| e.to_string())?;
+    get_export_directory(app.clone()).map(Some)
+}
+
+fn output_directory(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dest = get_export_directory(app.clone())?;
+    if dest.custom {
+        if !dest.path.is_dir() {
+            return Err(format!(
+                "Export directory unavailable: {}",
+                dest.path.display()
+            ));
+        }
+    } else {
+        fs::create_dir_all(&dest.path).map_err(|e| e.to_string())?;
+    }
+    Ok(dest.path)
+}
+
+#[tauri::command(async)]
+pub fn export_session_markdown(
+    app: tauri::AppHandle,
+    title: String,
+    markdown: String,
+) -> Result<PathBuf, String> {
+    save_markdown(&output_directory(&app)?, &title, &markdown).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_session_archive(
+    app: tauri::AppHandle,
+    provider_id: String,
+    source_path: PathBuf,
+    title: String,
+) -> Result<PathBuf, String> {
+    let home = std::env::home_dir().ok_or("Cannot find the home directory")?;
+    let dir = output_directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_export(&dir, &title, "zip", |out| {
+            super::session_archive::write_archive(&home, &provider_id, &source_path, &dir, out)
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn save_markdown(dir: &Path, title: &str, markdown: &str) -> ResultFile<PathBuf> {
+    if markdown.trim().is_empty() {
+        return Err("Empty transcript".into());
+    }
+    save_export(dir, title, "md", |out| {
+        Ok(out.write_all(markdown.as_bytes())?)
+    })
+}
+
+fn save_export(
+    dir: &Path,
+    title: &str,
+    ext: &str,
+    write: impl FnOnce(&mut File) -> ResultFile<()>,
+) -> ResultFile<PathBuf> {
+    let title: String = title
+        .trim()
+        .chars()
+        .take(48)
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let title = title.trim_matches([' ', '.', '-']);
+    let name = if title.is_empty() {
+        "Antigravity".to_owned()
+    } else {
+        format!("Antigravity - {title}")
+    };
+    let mut temp = NamedTempFile::new_in(dir)?;
+    write(temp.as_file_mut())?;
+    temp.as_file().sync_all()?;
+    let mut path = dir.join(format!("{name}.{ext}"));
+    let mut n = 0u64;
+    loop {
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(e) => return Err(e.error.into()),
+        }
+        n += 1;
+        path = dir.join(format!("{name} ({n}).{ext}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remembers_custom_folder_for_both_formats_and_resets_to_default() {
+        let base = tempfile::tempdir().unwrap();
+        let config = base.path().join("config/export-directory.json");
+        assert!(saved_directory(&config).unwrap().is_none());
+        let custom = tempfile::tempdir_in(base.path()).unwrap();
+        set_directory(&config, Some(custom.path())).unwrap();
+        assert!(set_directory(&config, Some(&base.path().join("missing"))).is_err());
+        assert_eq!(custom.path().read_dir().unwrap().count(), 0);
+        let remembered = saved_directory(&config).unwrap().unwrap();
+        assert_eq!(remembered, custom.path());
+        assert_eq!(
+            save_markdown(&remembered, "chat", "# hi").unwrap().parent(),
+            Some(custom.path())
+        );
+        assert_eq!(
+            save_export(&remembered, "chat", "zip", |_| Ok(()))
+                .unwrap()
+                .parent(),
+            Some(custom.path())
+        );
+        custom.close().unwrap();
+        assert!(save_markdown(&remembered, "chat", "# hi").is_err());
+        assert!(!remembered.exists());
+        set_directory(&config, None).unwrap();
+        assert!(saved_directory(&config).unwrap().is_none());
+    }
+
+    #[test]
+    fn saves_complete_utf8_transcripts_under_unique_portable_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let title = "../相同:标题?\\chat";
+        let first = save_markdown(dir.path(), title, "# 一\n\n```rs\nfn main() {}\n```\n").unwrap();
+        let second = save_markdown(dir.path(), title, "# 二\n").unwrap();
+        assert_eq!(first, dir.path().join("Antigravity - 相同-标题--chat.md"));
+        assert_eq!(
+            second,
+            dir.path().join("Antigravity - 相同-标题--chat (1).md")
+        );
+        assert!(fs::read_to_string(first)
+            .unwrap()
+            .ends_with("fn main() {}\n```\n"));
+        assert_eq!(fs::read_to_string(second).unwrap(), "# 二\n");
+        assert!(save_markdown(dir.path(), "empty", "").is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+    }
+}

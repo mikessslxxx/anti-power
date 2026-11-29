@@ -4,6 +4,27 @@
 
 ---
 
+## v5.5.0 (2026-11-29)
+
+### Session export
+- Add **Export session** in session details to save a Markdown transcript or a portable ZIP backup of the session, nested agents, indexes, and attachments (`manifest.json` lists skipped symlinks)
+- Save exports to the system Downloads folder by default, with a remembered custom folder option
+
+### Sessions and interface
+- Identify Google Antigravity for VS Code sessions, show the installed extension version in the source filter, and open extension sessions from Usage Monitor links (verified with 1.13.0 on macOS)
+- Show each index-only record's store, infer its origin from matching complete copies ("Unknown origin" when missing or conflicting), and add **Open full session**
+- Fall back to the compact `transcript.jsonl` log when the full transcript is missing or empty
+- Default new installs to the light theme; refine toolbar wrapping, with a minimum window size of 720 × 460
+- Add sidebar navigation, move Usage Monitor to its own page, and move cleanup options and Magpie cleanup into the toolbar **Options** menu
+- Show session counts on source filters, and group the session list into Today, Yesterday, Last 7 days, and Earlier with summaries
+
+### VS Code usage monitoring
+- Open the current local VS Code session using the **Anti-Power** button in Usage Monitor v1.5.7. Existing installations can update the navigation patch
+- Add status bar monitoring for the verified Google Antigravity for VS Code 1.13.0 build, showing output speed, time to first token, and context usage for the current chat, with pool quotas and reset times on hover
+- Launch VS Code on macOS from Anti-Power with the chat quota capsule (requires Usage Monitor v1.5.7 or later)
+
+---
+
 ## v5.4.3 (2026-11-27)
 
 ### Session cleanup

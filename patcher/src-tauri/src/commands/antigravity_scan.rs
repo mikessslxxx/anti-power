@@ -2,7 +2,7 @@ use super::antigravity_clean::{index_name, indexed_ids, HISTORY, RECENTS, STAGE_
 use super::antigravity_store::{
     checked_file, checked_path, locate, roots, valid_id, DESKTOP, INDEX_DB, METADATA,
 };
-use super::sessions::{SessionMessage, SessionMeta};
+use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
 use rusqlite::{types::ValueRef, Connection, OpenFlags, Row};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -60,9 +60,7 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
                 continue;
             }
             if candidate.title.is_none() {
-                if let Ok(Some(file)) = open_transcript(&root, &id) {
-                    let preview =
-                        read_messages(BufReader::new(file.take(PREVIEW_BYTES))).unwrap_or_default();
+                if let Ok(preview) = transcript_messages(&root, &id, PREVIEW_BYTES) {
                     if let Some(message) = preview.iter().find(|message| message.role == "user") {
                         candidate.title = Some(shorten(&message.content, 80));
                         candidate
@@ -71,9 +69,16 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
                     }
                 }
             }
+            let index_only = candidate.file_at.is_none();
+            let origin = if index_only {
+                SessionOrigin::Unknown
+            } else {
+                trajectory_origin(&root, &id, provider_id)
+            };
             let source_path = conversation_path(&root, &id).to_string_lossy().into_owned();
             sessions.push(SessionMeta {
                 provider_id: provider_id.to_owned(),
+                origin,
                 session_id: id,
                 title: candidate.title,
                 summary: candidate.summary,
@@ -82,11 +87,58 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
                     .indexed_at
                     .or_else(|| candidate.file_at.and_then(epoch_millis)),
                 source_path,
-                index_only: candidate.file_at.is_none(),
+                index_only,
             });
         }
     }
     Ok(sessions)
+}
+
+fn trajectory_origin(root: &Path, id: &str, provider_id: &str) -> SessionOrigin {
+    let relative = Path::new("conversations").join(format!("{id}.db"));
+    let source = checked_path(root, &relative)
+        .ok()
+        .flatten()
+        .and_then(|path| open_db(&path).ok())
+        .and_then(|db| {
+            // Only consider CASCADE trajectories belonging to this conversation
+            db.query_row(
+                "SELECT MIN(source) FROM trajectory_meta
+                 WHERE cascade_id = ?1 COLLATE NOCASE AND trajectory_type = 4
+                 HAVING MIN(source) = MAX(source)",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+        });
+    match source {
+        Some(22) => SessionOrigin::Vscode,
+        Some(17) => SessionOrigin::Cli,
+        Some(1) if provider_id == DESKTOP => SessionOrigin::App, // CASCADE_CLIENT in the shared store
+        _ => SessionOrigin::Unknown,
+    }
+}
+
+pub(super) fn resolve_index_origins(sessions: &mut [SessionMeta]) {
+    let mut origins = HashMap::new();
+    for session in sessions
+        .iter()
+        .filter(|row| !row.index_only && row.origin != SessionOrigin::Unknown)
+    {
+        origins
+            .entry(session.session_id.to_ascii_lowercase())
+            .and_modify(|origin| {
+                if *origin != session.origin {
+                    *origin = SessionOrigin::Unknown;
+                }
+            })
+            .or_insert(session.origin);
+    }
+    for session in sessions.iter_mut().filter(|row| row.index_only) {
+        if let Some(origin) = origins.get(&session.session_id.to_ascii_lowercase()) {
+            session.origin = *origin;
+        }
+    }
 }
 
 pub(super) fn load_messages(
@@ -97,10 +149,7 @@ pub(super) fn load_messages(
     let (root, id) = locate(home, provider_id, source_path)?;
     let result = (|| {
         checked_root(home, &root)?;
-        match open_transcript(&root, &id)? {
-            Some(file) => read_messages(BufReader::new(file)),
-            None => Ok(Vec::new()),
-        }
+        transcript_messages(&root, &id, u64::MAX)
     })();
     result.map_err(|error| error.to_string())
 }
@@ -219,7 +268,7 @@ pub(super) fn store_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
     Ok(ids)
 }
 
-fn checked_root(home: &Path, root: &Path) -> io::Result<()> {
+pub(super) fn checked_root(home: &Path, root: &Path) -> io::Result<()> {
     let relative = root
         .strip_prefix(home)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -237,12 +286,19 @@ fn conversation_path(root: &Path, id: &str) -> PathBuf {
     root.join("conversations").join(format!("{id}.db"))
 }
 
-fn open_transcript(root: &Path, id: &str) -> io::Result<Option<File>> {
-    let relative = Path::new("brain").join(id).join(TRANSCRIPT);
-    match checked_path(root, &relative)? {
-        Some(path) if fs::symlink_metadata(&path)?.is_file() => File::open(path).map(Some),
-        _ => Ok(None),
+fn transcript_messages(root: &Path, id: &str, limit: u64) -> io::Result<Vec<SessionMessage>> {
+    let brain = Path::new("brain").join(id);
+    for log in [TRANSCRIPT, ".system_generated/logs/transcript.jsonl"] {
+        if let Some(path) = checked_path(root, &brain.join(log))? {
+            if fs::symlink_metadata(&path)?.is_file() {
+                let messages = read_messages(BufReader::new(File::open(path)?.take(limit)))?;
+                if !messages.is_empty() {
+                    return Ok(messages);
+                }
+            }
+        }
     }
+    Ok(Vec::new())
 }
 
 pub(super) fn open_db(path: &Path) -> Result<Connection, rusqlite::Error> {
@@ -763,6 +819,80 @@ mod tests {
     }
 
     #[test]
+    fn identifies_clients_and_matches_indexes_without_changing_their_store() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let shared = home.join(".gemini/antigravity");
+        let cli = home.join(".gemini/antigravity-cli");
+        let profile = home.join(".cc-switch/agy/test/antigravity-cli");
+        let profile_index = create_index(&profile);
+        for root in [&shared, &cli] {
+            let index = create_index(root);
+            for id in [PARENT, FORK, AGENT, ORPHAN, MISSING] {
+                insert_summary(&index, id, "Session", 0, None);
+            }
+        }
+        let write_trajectory = |root: &Path, id: &str, source: i64| {
+            fs::create_dir_all(root.join("conversations")).unwrap();
+            let db = Connection::open(conversation_path(root, id)).unwrap();
+            db.execute_batch("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_type INTEGER, source INTEGER)").unwrap();
+            db.execute(
+                "INSERT INTO trajectory_meta VALUES (?1, 4, ?2), (?1, 20, 16)",
+                params![id, source],
+            )
+            .unwrap();
+        };
+        write_trajectory(&shared, PARENT, 22);
+        write_trajectory(&shared, FORK, 1);
+        write_trajectory(&cli, AGENT, 17);
+        write_trajectory(&shared, MISSING, 999);
+        insert_summary(
+            &profile_index,
+            &PARENT.to_uppercase(),
+            "Profile index",
+            0,
+            None,
+        );
+
+        let scan_all = || {
+            let mut rows = scan(home, DESKTOP).unwrap();
+            rows.extend(scan(home, "agy").unwrap());
+            resolve_index_origins(&mut rows);
+            rows
+        };
+        let rows = scan_all();
+        assert_eq!(rows.len(), 11);
+        for row in &rows {
+            let id = row.session_id.to_ascii_lowercase();
+            let (origin, store) = match id.as_str() {
+                PARENT => (SessionOrigin::Vscode, &shared),
+                FORK => (SessionOrigin::App, &shared),
+                AGENT => (SessionOrigin::Cli, &cli),
+                _ => (SessionOrigin::Unknown, &shared),
+            };
+            assert_eq!(row.origin, origin);
+            assert_eq!(
+                row.index_only,
+                id == ORPHAN || !Path::new(&row.source_path).starts_with(store)
+            );
+            let (root, _) = locate(home, &row.provider_id, Path::new(&row.source_path)).unwrap();
+            assert_eq!(root == shared, row.provider_id == DESKTOP);
+        }
+        // A complete CLI copy with a different origin makes the profile index ambiguous
+        write_trajectory(&cli, PARENT, 17);
+        let rows = scan_all();
+        let profile_row = rows
+            .iter()
+            .find(|row| Path::new(&row.source_path).starts_with(&profile))
+            .unwrap();
+        assert!(profile_row.index_only);
+        assert_eq!(profile_row.origin, SessionOrigin::Unknown);
+        assert!(rows.iter().any(|row| row.session_id == PARENT
+            && row.origin == SessionOrigin::Vscode
+            && !row.index_only));
+    }
+
+    #[test]
     fn keeps_zero_step_wal_index_rows_in_each_source() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
@@ -897,6 +1027,38 @@ mod tests {
         let rows = scan(home.path(), "agy").unwrap();
         let ids: Vec<_> = rows.iter().map(|row| row.session_id.as_str()).collect();
         assert_eq!(ids, [PARENT, FORK, ORPHAN]);
+    }
+
+    #[test]
+    fn falls_back_to_compact_messages_for_both_the_preview_and_the_export() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let full = root.join("brain").join(PARENT).join(TRANSCRIPT);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(
+            full.with_file_name("transcript.jsonl"),
+            r#"{"role":"user","content":"From compact log"}"#,
+        )
+        .unwrap();
+        for unusable in [
+            "",
+            "{incomplete",
+            r#"{"type":"TOOL_RESULT","content":"internal"}"#,
+        ] {
+            fs::write(&full, unusable).unwrap();
+            let rows = scan(home.path(), DESKTOP).unwrap();
+            assert_eq!(rows[0].title.as_deref(), Some("From compact log"));
+            assert_eq!(
+                load_messages(home.path(), DESKTOP, Path::new(&rows[0].source_path)).unwrap()[0]
+                    .content,
+                "From compact log"
+            );
+        }
+        fs::write(&full, r#"{"role":"user","content":"From full log"}"#).unwrap();
+        let messages =
+            load_messages(home.path(), DESKTOP, &conversation_path(&root, PARENT)).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "From full log");
     }
 
     #[test]

@@ -4,11 +4,12 @@ version = 4
 
 [[package]]
 name = "Anti-Power"
-version = "5.4.3"
+version = "5.5.0"
 dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

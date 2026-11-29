@@ -1,0 +1,240 @@
+//! Manage session metrics and quota on the official VS Code extension status item
+
+use super::{
+    antigravity_store::checked_path,
+    cleanup_extras::replace_file,
+    client_versions::{vscode_extensions_dir, VSCODE_EXTENSION_ID},
+};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const VERSION: &str = "1.13.0";
+const ANCHOR: &str = "return{csrfToken:u.csrfToken,get port(){return u.port}}";
+const START: &str = "/* Anti-Power VS Code quota begin */";
+const END: &str = "/* Anti-Power VS Code quota end */";
+const SCRIPT: &str = include_str!("../../vscode-quota/status.js");
+const LEGACY_PATCH_SHA256: [&str; 3] = [
+    "c1ed02ec4e9d353b4a63446a5da6d1c57f010a843ae99f281fc704e2d97cbe7d",
+    "6bc8d49218bcdb244d78c43ca8c19b6cd331a6a65cb8bc9b836bfcb908fd3414",
+    "cfaa004b474fe756027cf0c70f2c4a7aa1352f9d6711530726063c909749a8ed",
+];
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PatchStatus {
+    version: String,
+    supported_version: &'static str,
+    insiders: bool,
+    available: bool,
+    enabled: bool,
+    needs_update: bool,
+}
+
+fn find_extension(home: &Path, insiders: bool) -> Result<Option<(PathBuf, String)>> {
+    let directory = vscode_extensions_dir(insiders);
+    let Some(registry) = checked_path(home, &directory.join("extensions.json"))? else {
+        return Ok(None);
+    };
+    let entries: Vec<Value> = serde_json::from_slice(&fs::read(registry)?)?;
+    let mut matching = entries.iter().filter(|entry| {
+        entry["identifier"]["id"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(VSCODE_EXTENSION_ID))
+    });
+    let Some(entry) = matching.next() else {
+        return Ok(None);
+    };
+    if matching.next().is_some() {
+        return Err("Multiple Antigravity extension entries".into());
+    }
+    let version = entry["version"]
+        .as_str()
+        .ok_or("Missing Antigravity extension version")?;
+    let version = semver::Version::parse(version)?.to_string();
+    let location = entry["relativeLocation"]
+        .as_str()
+        .ok_or("Missing Antigravity extension location")?;
+    let expected = format!("{VSCODE_EXTENSION_ID}-{version}");
+    if !location.eq_ignore_ascii_case(&expected) {
+        return Err("Unexpected Antigravity extension location".into());
+    }
+    let relative = directory.join(location);
+    let manifest =
+        checked_path(home, &relative.join("package.json"))?.ok_or("Missing extension manifest")?;
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest)?)?;
+    if !manifest["publisher"]
+        .as_str()
+        .is_some_and(|owner| owner.eq_ignore_ascii_case("google"))
+        || manifest["name"] != "google-antigravity"
+        || manifest["version"] != version
+        || manifest["main"] != "./extension.js"
+    {
+        return Err("Unexpected Antigravity extension manifest".into());
+    }
+    let source = checked_path(home, &relative.join("extension.js"))?
+        .ok_or("Missing extension entry point")?;
+    Ok(Some((source, version)))
+}
+
+fn patch_text() -> String {
+    format!("{START}\ntry {{\n{SCRIPT}}} catch {{}}\n{END}\n")
+}
+
+fn installed_patch(source: &str, current: &str) -> Result<Option<(Range<usize>, bool)>> {
+    if !source.contains(START) && !source.contains(END) {
+        return Ok(None);
+    }
+    if source.matches(START).count() != 1 || source.matches(END).count() != 1 {
+        return Err("Invalid quota patch markers".into());
+    }
+    let start = source.find(START).unwrap();
+    let end = source[start..]
+        .find(&format!("{END}\n"))
+        .ok_or("The existing quota patch was modified")?;
+    let range = start..start + end + END.len() + 1;
+    let patch = &source[range.clone()];
+    let needs_update = patch != current;
+    if needs_update
+        && !LEGACY_PATCH_SHA256
+            .contains(&format!("{:x}", Sha256::digest(patch.as_bytes())).as_str())
+    {
+        return Err("The existing quota patch was modified".into());
+    }
+    Ok(Some((range, needs_update)))
+}
+
+fn rewrite(source: &str, enabled: bool) -> Result<Option<String>> {
+    let patch = patch_text();
+    if let Some((range, needs_update)) = installed_patch(source, &patch)? {
+        if enabled && !needs_update {
+            return Ok(None);
+        }
+        let mut updated = source.to_owned();
+        updated.replace_range(range, if enabled { &patch } else { "" });
+        return Ok(Some(updated));
+    }
+    if !enabled {
+        return Ok(None);
+    }
+    let mut anchors = source.match_indices(ANCHOR);
+    let (position, _) = anchors
+        .next()
+        .filter(|_| anchors.next().is_none())
+        .ok_or("This Antigravity extension build has an incompatible activation function")?;
+    let mut patched = source.to_owned();
+    patched.insert_str(position, &patch);
+    Ok(Some(patched))
+}
+
+pub(super) fn list(home: &Path) -> Vec<PatchStatus> {
+    [false, true]
+        .into_iter()
+        .filter_map(|insiders| {
+            let (path, version) = find_extension(home, insiders).ok()??;
+            let source = fs::read_to_string(path).ok()?;
+            let installed = installed_patch(&source, &patch_text());
+            let (enabled, needs_update) = match &installed {
+                Ok(Some((_, legacy))) => (true, *legacy && version == VERSION),
+                _ => (false, false),
+            };
+            let available =
+                version == VERSION && installed.is_ok() && source.matches(ANCHOR).count() == 1;
+            Some(PatchStatus {
+                version,
+                supported_version: VERSION,
+                insiders,
+                available,
+                enabled,
+                needs_update,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn set(
+    home: &Path,
+    insiders: bool,
+    expected_version: &str,
+    enabled: bool,
+) -> Result<()> {
+    let directory = vscode_extensions_dir(insiders);
+    if checked_path(home, directory)?.is_none() {
+        return Err("VS Code extensions directory is missing".into());
+    }
+    let lock_path = directory.join(".anti-power-quota.lock");
+    checked_path(home, &lock_path)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join(lock_path))?;
+    lock.lock()?;
+    let (path, version) =
+        find_extension(home, insiders)?.ok_or("Install Google Antigravity in VS Code first")?;
+    if version != expected_version || (enabled && version != VERSION) {
+        return Err(
+            "The installed extension changed or is unsupported; reopen the Usage Monitor page"
+                .into(),
+        );
+    }
+    let original = fs::read_to_string(&path)?;
+    if let Some(next) = rewrite(&original, enabled)? {
+        if fs::read_to_string(&path)? != original {
+            return Err("The extension changed while preparing the patch".into());
+        }
+        replace_file(&path, next.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enable_and_restore_exact_source() {
+        let before = format!("function activate(a, p, u) {{{ANCHOR}}}\n");
+        let patched = rewrite(&before, true).unwrap().unwrap();
+        assert!(rewrite(&patched, true).unwrap().is_none());
+        assert_eq!(rewrite(&patched, false).unwrap().unwrap(), before);
+        assert!(rewrite(&format!("{ANCHOR} {ANCHOR}"), true).is_err());
+        assert!(rewrite(&format!("{START}{END}"), false).is_err());
+    }
+
+    #[test]
+    fn only_the_selected_registered_extension_is_modified() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(vscode_extensions_dir(false));
+        let location = format!("{VSCODE_EXTENSION_ID}-{VERSION}");
+        let dir = root.join(&location);
+        fs::create_dir_all(&dir).unwrap();
+        let registry = serde_json::json!([{ "identifier": { "id": VSCODE_EXTENSION_ID }, "version": VERSION, "relativeLocation": location }]);
+        let manifest = serde_json::json!({ "publisher": "Google", "name": "google-antigravity", "version": VERSION, "main": "./extension.js" });
+        fs::write(root.join("extensions.json"), registry.to_string()).unwrap();
+        fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
+        let source = dir.join("extension.js");
+        fs::write(&source, "incompatible build").unwrap();
+        let status = serde_json::to_value(&list(home.path())[0]).unwrap();
+        assert_eq!(status["available"], false);
+        assert_eq!(status["supportedVersion"], VERSION);
+
+        fs::write(&source, ANCHOR).unwrap();
+        assert!(set(home.path(), false, "1.14.0", true).is_err());
+        assert!(set(home.path(), true, VERSION, true).is_err());
+        assert_eq!(fs::read_to_string(&source).unwrap(), ANCHOR);
+        set(home.path(), false, VERSION, true).unwrap();
+        assert!(list(home.path())[0].enabled);
+        set(home.path(), false, VERSION, false).unwrap();
+        assert!(!list(home.path())[0].enabled);
+        assert_eq!(fs::read_to_string(source).unwrap(), ANCHOR);
+    }
+}

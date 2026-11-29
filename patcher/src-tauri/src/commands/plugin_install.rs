@@ -1,6 +1,7 @@
 //! Install the upstream Usage Monitor release into the Antigravity plugin directory
 
 use super::antigravity_store::checked_path;
+use super::{plugin_links, vscode_quota_patch};
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
@@ -23,6 +24,9 @@ pub struct PluginStatus {
     macos_launcher: bool,
     foreign: bool,
     saved_folder: Option<String>,
+    vscode_patches: Vec<vscode_quota_patch::PatchStatus>,
+    vscode_overlay: bool,
+    link_patch_outdated: bool,
 }
 
 fn version(dir: &Path) -> Result<String> {
@@ -45,6 +49,10 @@ pub(super) fn installed(home: &Path) -> Result<Option<String>> {
         .transpose()
 }
 
+fn installed_panel(home: &Path) -> io::Result<Option<PathBuf>> {
+    checked_path(home, &Path::new(PLUGINS).join(NAME).join("sidecars/panel"))
+}
+
 fn status(home: &Path) -> PluginStatus {
     let current = installed(home);
     PluginStatus {
@@ -52,8 +60,30 @@ fn status(home: &Path) -> PluginStatus {
         macos_launcher: cfg!(target_os = "macos"),
         foreign: current.is_err(),
         saved_folder: None,
+        vscode_patches: vscode_quota_patch::list(home),
+        vscode_overlay: cfg!(target_os = "macos") && supports_vscode_overlay(home),
+        link_patch_outdated: matches!(current, Ok(Some(_)))
+            && installed_panel(home)
+                .ok()
+                .flatten()
+                .is_some_and(|panel| plugin_links::needs_refresh(&panel)),
         installed_version: current.ok().flatten(),
     }
+}
+
+fn supports_vscode_overlay(home: &Path) -> bool {
+    if !matches!(installed(home), Ok(Some(_))) {
+        return false;
+    }
+    let backend = Path::new(PLUGINS).join(NAME).join("sidecars/panel/backend");
+    ["vscode-host-support.mjs", "vscode-overlay.mjs"]
+        .into_iter()
+        .any(|module| {
+            checked_path(home, &backend.join(module))
+                .ok()
+                .flatten()
+                .is_some_and(|path| path.is_file())
+        })
 }
 
 fn plugins_dir(home: &Path) -> Result<PathBuf> {
@@ -148,9 +178,20 @@ fn install(home: &Path, bytes: &[u8]) -> Result<PluginStatus> {
             .prefix(".usage-monitor-install-")
             .tempdir_in(&plugins)?;
         unpack(bytes, stage.path())?;
-        super::plugin_links::apply(&stage.path().join(NAME).join("sidecars/panel"))?;
+        plugin_links::apply(&stage.path().join(NAME).join("sidecars/panel"))?;
         fs::rename(stage.path().join(NAME), plugins.join(NAME))?;
     }
+    Ok(status(home))
+}
+
+fn refresh_links(home: &Path) -> Result<PluginStatus> {
+    let plugins = checked_path(home, Path::new(PLUGINS))?.ok_or("Install Usage Monitor first")?;
+    let _lock = change_lock(&plugins)?;
+    if installed(home)?.is_none() {
+        return Err("Install Usage Monitor first".into());
+    }
+    let panel = installed_panel(home)?.ok_or("Could not find the installed Usage Monitor panel")?;
+    plugin_links::refresh(&panel)?;
     Ok(status(home))
 }
 
@@ -228,6 +269,71 @@ pub async fn install_plugin() -> std::result::Result<PluginStatus, String> {
 #[tauri::command(async)]
 pub fn uninstall_plugin() -> std::result::Result<PluginStatus, String> {
     uninstall(&home_dir()?).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn refresh_plugin_links() -> std::result::Result<PluginStatus, String> {
+    refresh_links(&home_dir()?).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn set_vscode_quota_patch(
+    insiders: bool,
+    version: String,
+    enabled: bool,
+) -> std::result::Result<PluginStatus, String> {
+    let home = home_dir()?;
+    vscode_quota_patch::set(&home, insiders, &version, enabled)
+        .map_err(|error| error.to_string())?;
+    Ok(status(&home))
+}
+
+#[tauri::command(async)]
+pub fn launch_vscode_overlay(insiders: bool) -> std::result::Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        if !supports_vscode_overlay(&home_dir()?) {
+            return Err(
+                "Install a Usage Monitor release with VS Code overlay support first".into(),
+            );
+        }
+        let (process, bundle) = if insiders {
+            ("Code - Insiders", "com.microsoft.VSCodeInsiders")
+        } else {
+            ("Code", "com.microsoft.VSCode")
+        };
+        match Command::new("/usr/bin/pgrep")
+            .args(["-x", process])
+            .output()
+            .map_err(|error| error.to_string())?
+            .status
+            .code()
+        {
+            Some(0) => return Ok(false),
+            Some(1) => {}
+            _ => return Err("Could not check whether VS Code is running".into()),
+        }
+        let launch = Command::new("/usr/bin/open")
+            .args([
+                "-b",
+                bundle,
+                "--args",
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+            ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !launch.status.success() {
+            return Err(String::from_utf8_lossy(&launch.stderr).trim().to_owned());
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = insiders;
+        Err("This launcher requires macOS".into())
+    }
 }
 
 /// Launch Services only passes Chromium flags to a cold application
@@ -350,10 +456,76 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads the current GitHub release"]
-    fn official_release_installs_and_uninstalls_in_a_temporary_home() {
+    fn detects_upstream_and_local_vscode_overlay_modules() {
         let temp = tempfile::tempdir().unwrap();
-        let bytes = tauri::async_runtime::block_on(download()).unwrap();
+        let home = temp.path();
+        install(home, &archive("usage-monitor/LICENSE")).unwrap();
+        let backend = home.join(PLUGINS).join(NAME).join("sidecars/panel/backend");
+        assert!(!supports_vscode_overlay(home));
+        for module in ["vscode-host-support.mjs", "vscode-overlay.mjs"] {
+            let file = backend.join(module);
+            fs::write(&file, "").unwrap();
+            assert!(supports_vscode_overlay(home));
+            fs::remove_file(file).unwrap();
+        }
+    }
+
+    #[test]
+    fn refreshes_legacy_links_in_place_and_resumes_a_partial_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let release = archive("usage-monitor/LICENSE");
+        assert!(!install(home, &release).unwrap().link_patch_outdated);
+        let panel = installed_panel(home).unwrap().unwrap();
+        let app_file = panel.join("app.js");
+        let api_file = panel.join("backend/api-actions.mjs");
+        let hooks_file = panel.join("anti-power/hooks.json");
+        let script_file = panel.join("anti-power/panel.js");
+        let app = fs::read_to_string(&app_file).unwrap();
+        let api = fs::read_to_string(&api_file).unwrap();
+        let hooks = fs::read_to_string(&hooks_file).unwrap();
+        let script = fs::read_to_string(&script_file).unwrap();
+        let current_check = "resolveEndpointContext(id).endpoint?.isLocalVsCode";
+        let old_check = "resolveEndpointContext(id).endpoint?.client === 'vscode'";
+        let old_api = api.replace(current_check, old_check);
+        let old_script = "// Earlier Anti-Power panel script\n";
+        let old_app = app.replace(&script, old_script);
+        fs::write(&hooks_file, hooks.replace(current_check, old_check)).unwrap();
+        fs::write(&script_file, old_script).unwrap();
+        fs::write(&app_file, &old_app).unwrap();
+        fs::write(&api_file, old_api.replace(old_check, "false")).unwrap();
+        fs::create_dir(panel.join(".data")).unwrap();
+        fs::write(panel.join(".data/history"), "local data").unwrap();
+
+        assert!(status(home).link_patch_outdated);
+        assert!(refresh_links(home).is_err());
+        assert_eq!(fs::read_to_string(&app_file).unwrap(), old_app);
+
+        // Simulate an interruption after app.js was replaced but before the hook manifest was updated
+        fs::write(&app_file, &app).unwrap();
+        fs::write(&api_file, old_api).unwrap();
+        let refreshed = refresh_links(home).unwrap();
+        assert!(!refreshed.link_patch_outdated);
+        assert_eq!(refreshed.installed_version.as_deref(), Some("1.5.3"));
+        assert_eq!(fs::read_to_string(&app_file).unwrap(), app);
+        assert_eq!(fs::read_to_string(&api_file).unwrap(), api);
+        assert_eq!(fs::read_to_string(&hooks_file).unwrap(), hooks);
+        assert_eq!(fs::read_to_string(&script_file).unwrap(), script);
+        assert_eq!(
+            fs::read_to_string(panel.join(".data/history")).unwrap(),
+            "local data"
+        );
+        assert!(!refresh_links(home).unwrap().link_patch_outdated);
+    }
+
+    #[test]
+    #[ignore = "uses USAGE_MONITOR_TEST_ARCHIVE or downloads the current GitHub release"]
+    fn release_archive_installs_and_uninstalls_in_a_temporary_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let bytes = match std::env::var_os("USAGE_MONITOR_TEST_ARCHIVE") {
+            Some(path) => fs::read(path).unwrap(),
+            None => tauri::async_runtime::block_on(download()).unwrap(),
+        };
         assert!(install(temp.path(), &bytes)
             .unwrap()
             .installed_version
@@ -363,11 +535,77 @@ mod tests {
         unpack(&bytes, staging.path()).unwrap();
         let installed = temp.path().join(PLUGINS).join(NAME).join("sidecars/panel");
         let root = staging.path().join(NAME);
+        let script = r#"
+            import assert from 'node:assert/strict';
+            import { existsSync, readFileSync } from 'node:fs';
+            import { join } from 'node:path';
+            import { pathToFileURL } from 'node:url';
+            import { runInNewContext } from 'node:vm';
+            const [assets, root] = process.argv.slice(1);
+            const panel = readFileSync(join(assets, 'panel.js'), 'utf8');
+            const id = '10000000-0000-4000-8000-000000000001';
+            const otherId = '10000000-0000-4000-8000-000000000002';
+            const bridge = { endpointId: 'local', isVsCodeHost: true, forceTopbarMode: false };
+            const state = {
+                hostRouteConversationId: id,
+                telemetry: {
+                    conversations: [id, otherId].map(cascadeId => ({ cascadeId, appSource: 'ide' })),
+                },
+            };
+            let link, sync;
+            runInNewContext(panel, {
+                shellEl: { querySelector: selector => selector === '.session-right' ? { insertBefore() {} } : null },
+                document: { createElement: () => link = {
+                    setAttribute(name, value) { this[name] = value; },
+                    removeAttribute(name) { delete this[name]; },
+                    addEventListener() {},
+                } },
+                telemetryStore: { getState: () => state, subscribe(_, callback) { sync = callback; } },
+                getWindowBridgeConfig: () => bridge,
+                onCleanup() {},
+            });
+            assert.equal(link.href, `antipower://session/vscode/${id}`);
+            state.selectedConversationId = otherId;
+            sync();
+            assert.equal(link.href, 'antipower://plugins');
+            state.selectedConversationId = id;
+            bridge.forceTopbarMode = true;
+            sync();
+            assert.equal(link.href, 'antipower://plugins');
+            bridge.forceTopbarMode = false;
+            bridge.endpointId = 'remote:vscode-local-http-50001';
+            state.telemetry.endpoint = { id: bridge.endpointId, isRemote: false };
+            sync();
+            assert.equal(link.hidden, false);
+            assert.equal(link.href, `antipower://session/vscode/${id}`);
+            bridge.endpointId = 'remote:ssh';
+            sync();
+            assert.ok(link.hidden);
+            assert.equal(link.href, undefined);
+            state.telemetry.endpoint = { id: bridge.endpointId, isRemote: true };
+            sync();
+            assert.ok(link.hidden);
+            assert.equal(link.href, undefined);
+            await (await import(pathToFileURL(join(assets, 'adapter.mjs')))).prepareUpdate(root);
+            const backend = join(root, 'sidecars/panel/backend');
+            if (existsSync(join(backend, 'vscode-host-support.mjs'))) {
+                process.env.USAGE_MONITOR_DATA_DIR = join(root, 'test-data');
+                const { registerRemoteEndpoint } = await import(pathToFileURL(join(backend, 'endpoint-registry.mjs')));
+                const { dispatchBridgeApiRequest } = await import(pathToFileURL(join(backend, 'api-actions.mjs')));
+                const local = registerRemoteEndpoint({ origin: 'http://127.0.0.1:50001', isLocalVsCode: true });
+                const ssh = registerRemoteEndpoint({ origin: 'http://127.0.0.1:50002', stableHostKey: 'test-ssh' });
+                const request = endpointId => dispatchBridgeApiRequest('/api/open-anti-power', 'POST',
+                    { url: 'invalid', endpointId: local.id }, { endpointId });
+                assert.equal((await request(local.id)).status, 400);
+                assert.equal((await request(ssh.id)).status, 403);
+            }
+        "#;
         let check = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", "import {pathToFileURL} from 'node:url'; await (await import(pathToFileURL(process.argv[1]))).prepareUpdate(process.argv[2]);"])
-            .arg(installed.join("anti-power/adapter.mjs"))
+            .args(["--input-type=module", "-e", script])
+            .arg(installed.join("anti-power"))
             .arg(&root)
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(check.success());
         for entry in zip::ZipArchive::new(Cursor::new(&bytes))
             .unwrap()

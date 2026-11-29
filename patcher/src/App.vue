@@ -2,17 +2,20 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { parseNavigation } from "./navigation";
+import { parseNavigation, type View } from "./navigation";
 import { version } from "../package.json";
 import TitleBar from "./components/TitleBar.vue";
+import SideNav from "./components/SideNav.vue";
 import AboutModal from "./components/AboutModal.vue";
-import PluginModal from "./components/PluginModal.vue";
+import UsageMonitorPage from "./components/UsageMonitorPage.vue";
 import SessionViewer from "./components/SessionViewer.vue";
 import FlowBackground from "./components/FlowBackground.vue";
 
 const GITHUB_URL = "https://github.com/mikessslxxx/anti-power";
+const view = ref<View>("sessions");
 const showAbout = ref(false);
-const showPlugin = ref(false);
+const sessionCount = ref<number | null>(null);
+const monitorVersion = ref<string | null | undefined>(undefined);
 const viewer = ref<InstanceType<typeof SessionViewer> | null>(null);
 let unlisten: UnlistenFn | undefined;
 let disposed = false;
@@ -22,7 +25,7 @@ function navigate(urls: string[]) {
     const target = parseNavigation(url);
     if (!target) continue;
     showAbout.value = false;
-    showPlugin.value = target.kind === "plugins";
+    view.value = target.kind === "plugins" ? "monitor" : "sessions";
     if (target.kind === "session") viewer.value?.openSession(target);
   }
 }
@@ -46,11 +49,29 @@ onUnmounted(() => {
 <template>
   <div class="app-wrapper">
     <FlowBackground />
-    <TitleBar :title="$t('app.title')" @openAbout="showAbout = true" @openPlugin="showPlugin = true" />
+    <TitleBar :title="$t('app.title')" />
 
-    <main class="app-container">
-      <SessionViewer ref="viewer" />
-    </main>
+    <div class="app-body">
+      <SideNav
+        v-model="view"
+        :session-count="sessionCount"
+        :monitor-version="monitorVersion"
+        @open-about="showAbout = true"
+      />
+      <main class="app-container">
+        <SessionViewer
+          v-show="view === 'sessions'"
+          ref="viewer"
+          :active="view === 'sessions'"
+          @count="sessionCount = $event"
+        />
+        <UsageMonitorPage
+          v-show="view === 'monitor'"
+          :active="view === 'monitor'"
+          @installed="monitorVersion = $event"
+        />
+      </main>
+    </div>
 
     <AboutModal
       :show="showAbout"
@@ -58,7 +79,6 @@ onUnmounted(() => {
       :githubUrl="GITHUB_URL"
       @close="showAbout = false"
     />
-    <PluginModal :show="showPlugin" @close="showPlugin = false" />
   </div>
 </template>
 
@@ -74,15 +94,24 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-.app-container {
+.app-body {
   position: relative;
   z-index: 1;
   flex: 1;
   min-height: 0;
+  display: flex;
+}
+
+.app-container {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
-  width: min(1200px, 100%);
-  margin: 0 auto;
-  padding: 16px 20px 20px;
+  padding: 16px 20px 18px 18px;
+}
+
+.app-container > * {
+  grid-area: 1 / 1;
 }
 </style>

@@ -2,20 +2,7 @@
   <section class="sv-panel" aria-labelledby="sv-title">
     <header class="sv-header">
       <h1 id="sv-title" class="sv-title">{{ $t('sessionViewer.title') }}</h1>
-      <div class="sv-header-actions">
-        <div class="sv-segmented" role="radiogroup" :aria-label="$t('sessionViewer.filterLabel')">
-          <label
-            v-for="option in providerOptions"
-            :key="option.value"
-            class="sv-seg"
-            :class="{ active: filterProvider === option.value, disabled: deletionPending }"
-            :title="option.title"
-          >
-            <input v-model="filterProvider" class="sv-sr-only" type="radio" :value="option.value" :disabled="deletionPending" />
-            <span>{{ option.label }}</span>
-            <span v-if="option.version" class="sv-seg-version">{{ option.version }}</span>
-          </label>
-        </div>
+      <div class="sv-header-tools">
         <div class="sv-search">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></svg>
           <input
@@ -26,89 +13,113 @@
             :disabled="deletionPending"
           />
         </div>
-        <label class="sv-chip" :title="$t('sessionViewer.hideIndexOnlyHint')">
-          <input v-model="hideIndexOnly" type="checkbox" :disabled="deletionPending" />
-          <span>{{ $t('sessionViewer.hideIndexOnly') }}</span>
-        </label>
-        <button class="sv-btn" :disabled="actionsBusy" @click="scanSessions(cleanOptions.usageMonitor)">
+        <div ref="menuRoot" class="sv-menu" @keydown.esc="closeMenu(true)">
+          <button ref="menuButton" class="sv-btn" :aria-expanded="menuOpen" aria-controls="sv-options-menu" @click="menuOpen = !menuOpen">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.75h6.5M12.25 4.75h1M2.75 11.25h1M6.75 11.25h6.5" /><circle cx="10.75" cy="4.75" r="1.5" /><circle cx="5.25" cy="11.25" r="1.5" /></svg>
+            <span>{{ $t('sessionViewer.options') }}</span>
+            <span v-if="activeOptionCount" class="sv-btn-count">{{ activeOptionCount }}</span>
+          </button>
+          <div v-show="menuOpen" id="sv-options-menu" class="sv-menu-panel">
+            <label class="sv-menu-item" :title="$t('sessionViewer.hideIndexOnlyHint')">
+              <input v-model="hideIndexOnly" type="checkbox" :disabled="deletionPending" />
+              <span>{{ $t('sessionViewer.hideIndexOnly') }}</span>
+            </label>
+            <div class="sv-menu-heading">{{ $t('sessionViewer.cleanOptions') }}</div>
+            <label class="sv-menu-item" :title="$t('sessionViewer.optionAppCacheHint')">
+              <input v-model="cleanOptions.appCache" type="checkbox" :disabled="actionsBusy" />
+              <span>{{ $t('sessionViewer.optionAppCache') }}</span>
+            </label>
+            <label class="sv-menu-item" :title="$t('sessionViewer.optionCcSwitchHint')">
+              <input v-model="cleanOptions.ccSwitch" type="checkbox" :disabled="actionsBusy" />
+              <span>{{ $t('sessionViewer.optionCcSwitch') }}</span>
+            </label>
+            <label class="sv-menu-item" :title="$t('sessionViewer.optionUsageMonitorHint')">
+              <input v-model="cleanOptions.usageMonitor" type="checkbox" :disabled="actionsBusy" />
+              <span>{{ $t('sessionViewer.optionUsageMonitor') }}</span>
+            </label>
+            <template v-if="magpieStoreAvailable">
+              <div class="sv-menu-divider"></div>
+              <button class="sv-menu-item sv-menu-action" :disabled="actionsBusy" @click="closeMenu(true); cleanMagpieProbes()">
+                {{ $t('sessionViewer.cleanMagpieProbes') }}
+              </button>
+            </template>
+          </div>
+        </div>
+        <button class="sv-btn" :disabled="actionsBusy" @click="refreshSessions">
           <svg :class="{ spinning: isScanning }" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.25 8A5.25 5.25 0 1 1 11.7 4.3" /><path d="M13.25 2.5v2.75H10.5" /></svg>
           <span>{{ $t('sessionViewer.refresh') }}</span>
         </button>
       </div>
     </header>
 
-    <div class="sv-options">
-      <span class="sv-options-label">{{ $t('sessionViewer.cleanOptions') }}</span>
-      <label class="sv-chip" :title="$t('sessionViewer.optionAppCacheHint')">
-        <input v-model="cleanOptions.appCache" type="checkbox" :disabled="actionsBusy" />
-        <span>{{ $t('sessionViewer.optionAppCache') }}</span>
-      </label>
-      <label class="sv-chip" :title="$t('sessionViewer.optionCcSwitchHint')">
-        <input v-model="cleanOptions.ccSwitch" type="checkbox" :disabled="actionsBusy" />
-        <span>{{ $t('sessionViewer.optionCcSwitch') }}</span>
-      </label>
-      <label class="sv-chip" :title="$t('sessionViewer.optionUsageMonitorHint')">
-        <input v-model="cleanOptions.usageMonitor" type="checkbox" :disabled="actionsBusy" />
-        <span>{{ $t('sessionViewer.optionUsageMonitor') }}</span>
-      </label>
-      <button
-        v-if="magpieStoreAvailable"
-        class="sv-btn sv-options-action"
-        :disabled="actionsBusy"
-        @click="cleanMagpieProbes"
+    <div class="sv-tabs" role="radiogroup" :aria-label="$t('sessionViewer.filterLabel')">
+      <label
+        v-for="option in originOptions"
+        :key="option.value"
+        class="sv-tab"
+        :class="{ active: filterOrigin === option.value, disabled: deletionPending }"
+        :title="option.title"
       >
-        <span>{{ $t('sessionViewer.cleanMagpieProbes') }}</span>
-      </button>
+        <input v-model="filterOrigin" class="sv-sr-only" type="radio" :value="option.value" :disabled="deletionPending" />
+        <span>{{ option.label }}</span>
+        <span v-if="option.version" class="sv-tab-version">{{ option.version }}</span>
+        <span class="sv-tab-count">{{ option.count }}</span>
+      </label>
     </div>
 
-    <div v-if="scanError" class="sv-feedback sv-error" role="alert">
-      {{ $t('sessionViewer.scanFailed', { error: scanError }) }}
-    </div>
-    <div v-if="ccSwitchVerificationPending" class="sv-feedback sv-notice" role="status">
-      {{ $t('sessionViewer.ccSwitchVerificationPending') }}
-    </div>
-    <div v-if="usageMonitorCleanupPending" class="sv-feedback sv-notice" role="status">
-      {{ $t('sessionViewer.usageMonitorCleanupPending') }}
-    </div>
-    <div v-if="scanWarnings.length" class="sv-feedback sv-error" role="alert">
-      <div>{{ $t('sessionViewer.recoveryPending') }}</div>
-      <ul>
-        <li v-for="warning in scanWarnings" :key="warning">{{ warning }}</li>
-      </ul>
-    </div>
-    <div v-if="confirmationError" class="sv-feedback sv-error" role="alert">
-      {{ $t('sessionViewer.confirmFailed', { error: confirmationError }) }}
-    </div>
-    <div
-      v-if="magpieFeedback"
-      class="sv-feedback"
-      :class="magpieFeedback.error ? 'sv-error' : 'sv-notice'"
-      :role="magpieFeedback.error ? 'alert' : 'status'"
-    >
-      {{ magpieFeedback.text }}
-    </div>
-    <div
-      v-if="deleteResult"
-      class="sv-feedback"
-      :class="deleteResult.failures.length || deleteResult.warnings.length ? 'sv-error' : 'sv-success'"
-    >
-      <div role="status">
-        {{ $t('sessionViewer.deleteResult', { deleted: deleteResult.deleted, failed: deleteResult.failures.length }) }}
-        <div v-if="deleteResult.orphanIndexesDeleted">
-          {{ $t('sessionViewer.orphanIndexesDeleted', { count: deleteResult.orphanIndexesDeleted }) }}
-        </div>
+    <div ref="feedbackStack" class="sv-feedback-stack" role="region" :aria-label="$t('sessionViewer.feedbackLabel')" tabindex="0">
+      <!-- Action results come before standing scan notices, newest action first -->
+      <div v-if="confirmationError" ref="confirmBanner" class="sv-feedback sv-error" role="alert">
+        {{ $t('sessionViewer.confirmFailed', { error: confirmationError }) }}
       </div>
-      <ul v-if="deleteResult.failures.length">
-        <li v-for="failure in deleteResult.failures" :key="failure.key" :title="failure.sourcePath">
-          {{ $t('sessionViewer.deleteFailed', { name: failure.name, error: failure.error }) }}
-        </li>
-      </ul>
-      <template v-if="deleteResult.warnings.length">
-        <div>{{ $t('sessionViewer.deleteWarnings') }}</div>
-        <ul>
-          <li v-for="warning in deleteResult.warnings" :key="warning">{{ warning }}</li>
+      <div
+        v-if="magpieFeedback"
+        ref="magpieBanner"
+        class="sv-feedback"
+        :class="magpieFeedback.error ? 'sv-error' : 'sv-notice'"
+        :role="magpieFeedback.error ? 'alert' : 'status'"
+      >
+        {{ magpieFeedback.text }}
+      </div>
+      <div
+        v-if="deleteResult"
+        ref="deleteBanner"
+        class="sv-feedback"
+        :class="deleteResult.failures.length || deleteResult.warnings.length ? 'sv-error' : 'sv-success'"
+      >
+        <div role="status">
+          {{ $t('sessionViewer.deleteResult', { deleted: deleteResult.deleted, failed: deleteResult.failures.length }) }}
+          <div v-if="deleteResult.orphanIndexesDeleted">
+            {{ $t('sessionViewer.orphanIndexesDeleted', { count: deleteResult.orphanIndexesDeleted }) }}
+          </div>
+        </div>
+        <ul v-if="deleteResult.failures.length">
+          <li v-for="failure in deleteResult.failures" :key="failure.key" :title="failure.sourcePath">
+            {{ $t('sessionViewer.deleteFailed', { name: failure.name, error: failure.error }) }}
+          </li>
         </ul>
-      </template>
+        <template v-if="deleteResult.warnings.length">
+          <div>{{ $t('sessionViewer.deleteWarnings') }}</div>
+          <ul>
+            <li v-for="warning in deleteResult.warnings" :key="warning">{{ warning }}</li>
+          </ul>
+        </template>
+      </div>
+      <div v-if="scanError" ref="scanErrorBanner" class="sv-feedback sv-error" role="alert">
+        {{ $t('sessionViewer.scanFailed', { error: scanError }) }}
+      </div>
+      <div v-if="scanWarnings.length" ref="recoveryBanner" class="sv-feedback sv-error" role="alert">
+        <div>{{ $t('sessionViewer.recoveryPending') }}</div>
+        <ul>
+          <li v-for="warning in scanWarnings" :key="warning">{{ warning }}</li>
+        </ul>
+      </div>
+      <div v-if="ccSwitchVerificationPending" ref="ccSwitchBanner" class="sv-feedback sv-notice" role="status">
+        {{ $t('sessionViewer.ccSwitchVerificationPending') }}
+      </div>
+      <div v-if="usageMonitorCleanupPending" ref="usageMonitorBanner" class="sv-feedback sv-notice" role="status">
+        {{ $t('sessionViewer.usageMonitorCleanupPending') }}
+      </div>
     </div>
 
     <div class="sv-body">
@@ -129,43 +140,57 @@
             {{ $t(sessions.length ? 'sessionViewer.noMatches' : 'sessionViewer.noSessions') }}
           </template>
         </div>
-        <ul v-else class="sv-list">
-          <li
-            v-for="session in filteredSessions"
-            :key="sessionKey(session)"
-            class="sv-item"
-            :class="{ active: selectedKey === sessionKey(session), checked: checkedSessions.has(sessionKey(session)) }"
-          >
-            <input
-              type="checkbox"
-              class="sv-item-checkbox"
-              :aria-label="$t('sessionViewer.selectSession', { name: sessionName(session) })"
-              :checked="checkedSessions.has(sessionKey(session))"
-              :disabled="actionsBusy"
-              @change="toggleCheck(sessionKey(session))"
-            />
-            <button
-              class="sv-item-open"
-              :aria-current="selectedKey === sessionKey(session) ? 'true' : undefined"
-              :title="session.sourcePath"
-              :disabled="deletionPending"
-              @click="selectSession(session)"
-            >
-              <span class="sv-item-title" :title="sessionName(session)">{{ sessionName(session) }}</span>
-              <span class="sv-item-sub">
-                <span
-                  :class="['sv-provider-badge', 'sv-provider-' + session.providerId]"
-                  :title="$t('sessionViewer.providers.' + session.providerId)"
+        <div v-else class="sv-list">
+          <section v-for="group in groupedSessions" :key="group.key" class="sv-group" :aria-labelledby="'sv-group-' + group.key">
+            <h3 :id="'sv-group-' + group.key" class="sv-group-label">
+              {{ $t('sessionViewer.groups.' + group.key) }}
+              <span class="sv-group-count">{{ group.items.length }}</span>
+            </h3>
+            <ul>
+              <li
+                v-for="session in group.items"
+                :key="sessionKey(session)"
+                class="sv-item"
+                :class="{ active: selectedKey === sessionKey(session), checked: checkedSessions.has(sessionKey(session)) }"
+              >
+                <input
+                  type="checkbox"
+                  class="sv-item-checkbox"
+                  :aria-label="$t('sessionViewer.selectSession', { name: sessionName(session) })"
+                  :checked="checkedSessions.has(sessionKey(session))"
+                  :disabled="actionsBusy"
+                  @change="toggleCheck(sessionKey(session))"
+                />
+                <button
+                  class="sv-item-open"
+                  :aria-current="selectedKey === sessionKey(session) ? 'true' : undefined"
+                  :title="session.sourcePath"
+                  :disabled="deletionPending"
+                  @click="selectSession(session)"
                 >
-                  {{ $t('sessionViewer.providersShort.' + session.providerId) }}
-                </span>
-                <span v-if="session.lastActiveAt">{{ formatRelativeTime(session.lastActiveAt) }}</span>
-                <span v-if="session.projectDir" class="sv-item-project">{{ pathBasename(session.projectDir) }}</span>
-                <span v-if="session.indexOnly" class="sv-index-only">{{ $t('sessionViewer.indexOnly') }}</span>
-              </span>
-            </button>
-          </li>
-        </ul>
+                  <span class="sv-item-head">
+                    <span class="sv-item-title" :title="sessionName(session)">{{ sessionName(session) }}</span>
+                    <span v-if="session.lastActiveAt" class="sv-item-time">{{ formatRelativeTime(session.lastActiveAt) }}</span>
+                  </span>
+                  <span v-if="session.summary && session.summary !== session.title" class="sv-item-summary">{{ session.summary }}</span>
+                  <span class="sv-item-sub">
+                    <span
+                      :class="['sv-provider-badge', 'sv-provider-' + session.origin]"
+                      :title="$t('sessionViewer.providers.' + session.origin)"
+                    >
+                      {{ $t('sessionViewer.providersShort.' + session.origin) }}
+                    </span>
+                    <span v-if="session.indexOnly" class="sv-index-only">{{ indexLabel(session) }}</span>
+                    <span v-if="session.projectDir" class="sv-item-project">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25c0-.83.67-1.5 1.5-1.5h3l1.5 1.75h5c.83 0 1.5.67 1.5 1.5v5.75c0 .83-.67 1.5-1.5 1.5h-9.5c-.83 0-1.5-.67-1.5-1.5z" /></svg>
+                      {{ pathBasename(session.projectDir) }}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </section>
+        </div>
         <Transition name="sv-slide">
           <div v-if="checkedCount" class="sv-batch-bar">
             <span class="sv-batch-count">{{ $t('sessionViewer.selectedCount', { count: checkedCount }) }}</span>
@@ -185,15 +210,43 @@
           <div class="sv-msg-header">
             <div class="sv-msg-title-row">
               <h2 class="sv-msg-session-title">{{ sessionName(selectedSession) }}</h2>
-              <button class="sv-danger-btn" :disabled="actionsBusy" @click="deleteSelectedSession">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.06.8.72 1.4 1.5 1.4h3.3c.78 0 1.44-.6 1.5-1.4l.6-8.6" /></svg>
-                {{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteSession') }}
-              </button>
+              <div class="sv-session-actions">
+                <span v-if="!selectedSession.indexOnly" class="sv-export-btn">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7.5m-3-3 3 3 3-3M2.5 10v3.5h11V10" /></svg>
+                  <span class="sv-btn-label" aria-hidden="true">{{ $t(isExporting && exportKey === selectedKey ? 'sessionViewer.exporting' : 'sessionViewer.exportSession') }}</span>
+                  <svg class="sv-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5" /></svg>
+                  <select :disabled="actionsBusy || isExporting || choosingDirectory" :aria-label="$t('sessionViewer.exportSession')" @change="exportSession">
+                    <option value="" disabled selected>{{ $t('sessionViewer.exportSession') }}</option>
+                    <option value="md" :disabled="!messages.length">{{ $t('sessionViewer.exportMarkdown') }}</option>
+                    <option value="zip">{{ $t('sessionViewer.exportArchive') }}</option>
+                    <optgroup :label="exportDirectory ? $t('sessionViewer.exportDestination', { path: exportDirectory.path }) : $t('sessionViewer.exportFolder')">
+                      <option value="folder">{{ $t('sessionViewer.chooseExportFolder') }}</option>
+                      <option v-if="exportDirectory?.custom" value="downloads">{{ $t('sessionViewer.useDownloads') }}</option>
+                    </optgroup>
+                  </select>
+                </span>
+                <button
+                  class="sv-danger-btn"
+                  :title="$t('sessionViewer.deleteSession')"
+                  :disabled="actionsBusy"
+                  @click="deleteSelectedSession"
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.06.8.72 1.4 1.5 1.4h3.3c.78 0 1.44-.6 1.5-1.4l.6-8.6" /></svg>
+                  <span class="sv-btn-label">{{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteSession') }}</span>
+                </button>
+              </div>
+            </div>
+            <div v-if="exportKey === selectedKey && exportPath" class="sv-export-result" role="status">
+              {{ $t('sessionViewer.exportSaved', { path: exportPath }) }}
+            </div>
+            <div v-if="exportKey === selectedKey && exportError" class="sv-error-text" role="alert">
+              {{ exportError }}
             </div>
             <div class="sv-msg-meta">
-              <span :class="['sv-provider-badge', 'sv-provider-' + selectedSession.providerId]">
-                {{ $t('sessionViewer.providers.' + selectedSession.providerId) }}
+              <span :class="['sv-provider-badge', 'sv-provider-' + selectedSession.origin]">
+                {{ $t('sessionViewer.providers.' + selectedSession.origin) }}
               </span>
+              <span v-if="selectedSession.indexOnly" class="sv-index-only">{{ indexLabel(selectedSession) }}</span>
               <button
                 v-if="selectedSession.projectDir"
                 class="sv-path-chip"
@@ -235,12 +288,15 @@
           </div>
           <div v-else-if="!messages.length" class="sv-empty-msg" role="status">
             {{ $t(selectedSession.indexOnly ? 'sessionViewer.indexOnlyHint' : 'sessionViewer.noMessages') }}
+            <button v-if="completeCopy" class="sv-btn" :disabled="deletionPending" @click="openCompleteCopy(completeCopy)">
+              {{ $t('sessionViewer.openCompleteCopy') }}
+            </button>
           </div>
           <SessionMessages
             v-else
             :key="sessionKey(selectedSession)"
             :messages="messages"
-            :provider-id="selectedSession.providerId"
+            :provider-id="selectedSession.origin"
           />
         </template>
       </div>
@@ -249,7 +305,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { SessionTarget } from '../navigation';
 import { ask } from '@tauri-apps/plugin-dialog';
@@ -257,12 +313,15 @@ import { useI18n } from 'vue-i18n';
 import SessionMessages from './SessionMessages.vue';
 
 const { t } = useI18n();
+const props = defineProps<{ active: boolean }>();
+const emit = defineEmits<{ count: [total: number] }>();
 
 /**
  * Metadata for a local session before its messages are loaded
  */
 interface SessionMeta {
-  providerId: string;
+  providerId: 'antigravity' | 'agy';
+  origin: Provider | 'unknown';
   sessionId: string;
   title: string | null;
   summary: string | null;
@@ -310,8 +369,8 @@ function loadCleanOptions(): CleanOptions {
   return options;
 }
 
-const providerIds = ['antigravity', 'agy'] as const;
-type Provider = typeof providerIds[number];
+const clientIds = ['antigravity', 'agy', 'vscode'] as const;
+type Provider = typeof clientIds[number];
 const versions = ref<Partial<Record<Provider, string | null>>>({});
 function sourceLabel(provider: Provider) {
   const name = t('sessionViewer.providers.' + provider);
@@ -325,15 +384,38 @@ async function refreshVersions() {
   const next = await invoke<Record<Provider, string | null>>('client_versions').catch(() => ({}));
   if (request === versionRequest) versions.value = next;
 }
-const providerOptions = computed(() => [
-  { value: '', label: t('sessionViewer.filterAll'), version: null, title: t('sessionViewer.filterAll') },
-  ...providerIds.map(provider => ({
-    value: provider,
-    label: t('sessionViewer.providersShort.' + provider),
-    version: versions.value[provider] ?? null,
-    title: sourceLabel(provider),
-  })),
-]);
+const originOptions = computed(() => {
+  const counts = new Map<string, number>();
+  for (const session of searchedSessions.value) counts.set(session.origin, (counts.get(session.origin) ?? 0) + 1);
+  return [
+    { value: '', label: t('sessionViewer.filterAll'), title: t('sessionViewer.filterAll'), version: null, count: searchedSessions.value.length },
+    ...clientIds.map(provider => ({
+      value: provider,
+      label: t('sessionViewer.providersShort.' + provider),
+      title: sourceLabel(provider),
+      version: versions.value[provider] ?? null,
+      count: counts.get(provider) ?? 0,
+    })),
+    ...(sessions.value.some(session => session.origin === 'unknown') ? [{
+      value: 'unknown', label: t('sessionViewer.providersShort.unknown'), title: t('sessionViewer.providers.unknown'),
+      version: null, count: counts.get('unknown') ?? 0,
+    }] : []),
+  ];
+});
+
+const menuOpen = ref(false);
+const menuRoot = ref<HTMLElement | null>(null);
+const menuButton = ref<HTMLButtonElement | null>(null);
+function closeMenu(restoreFocus = false) {
+  if (!menuOpen.value) return;
+  menuOpen.value = false;
+  if (restoreFocus) menuButton.value?.focus();
+}
+const activeOptionCount = computed(() =>
+  [hideIndexOnly.value, ...Object.values(cleanOptions.value)].filter(Boolean).length);
+function closeMenuOutside(event: PointerEvent) {
+  if (menuOpen.value && !menuRoot.value?.contains(event.target as Node)) menuOpen.value = false;
+}
 
 async function reveal(path: string) {
   try {
@@ -348,7 +430,7 @@ const sessions = ref<SessionMeta[]>([]);
 const messages = ref<SessionMessage[]>([]);
 const selectedSession = ref<SessionMeta | null>(null);
 const checkedSessions = ref(new Set<string>());
-const filterProvider = ref('');
+const filterOrigin = ref('');
 const searchQuery = ref('');
 const hideIndexOnly = ref(localStorage.getItem(HIDE_INDEX_ONLY_KEY) === 'true');
 const isScanning = ref(false);
@@ -362,12 +444,66 @@ const magpieFeedback = ref<{ text: string; error: boolean } | null>(null);
 const ccSwitchVerificationPending = ref(false);
 const usageMonitorCleanupPending = ref(false);
 const messageError = ref('');
+const isExporting = ref(false);
+interface ExportDirectory { path: string; custom: boolean }
+const exportDirectory = ref<ExportDirectory | null>(null);
+const choosingDirectory = ref(false);
+const exportKey = ref('');
+const exportPath = ref('');
+const exportError = ref('');
 const confirmationError = ref('');
 const deleteResult = ref<DeleteResult | null>(null);
+const feedbackStack = ref<HTMLElement | null>(null);
+const confirmBanner = ref<HTMLElement | null>(null);
+const magpieBanner = ref<HTMLElement | null>(null);
+const deleteBanner = ref<HTMLElement | null>(null);
+const scanErrorBanner = ref<HTMLElement | null>(null);
+const recoveryBanner = ref<HTMLElement | null>(null);
+const ccSwitchBanner = ref<HTMLElement | null>(null);
+const usageMonitorBanner = ref<HTMLElement | null>(null);
+let pendingBanner: HTMLElement | null = null;
+
+// Scroll the banner area just enough to show a new result, leaving older banners in place
+function revealPendingBanner() {
+  const stack = feedbackStack.value;
+  if (!props.active || !stack || !pendingBanner) return;
+  const banner = pendingBanner;
+  if (!stack.contains(banner)) {
+    pendingBanner = null;
+    return;
+  }
+  if (!stack.clientHeight) return;
+  pendingBanner = null;
+  const top = banner.offsetTop;
+  const bottom = top + banner.offsetHeight;
+  if (top < stack.scrollTop || banner.offsetHeight > stack.clientHeight) stack.scrollTop = top;
+  else if (bottom > stack.scrollTop + stack.clientHeight) stack.scrollTop = bottom - stack.clientHeight;
+}
+
+function showFeedback(banner: HTMLElement | null) {
+  if (!banner) return;
+  pendingBanner = banner;
+  revealPendingBanner();
+}
+
+watch(() => props.active, async active => {
+  if (!active) return;
+  await nextTick();
+  revealPendingBanner();
+});
+for (const [source, banner] of [
+  [confirmationError, confirmBanner],
+  [magpieFeedback, magpieBanner],
+  [deleteResult, deleteBanner],
+  [scanError, scanErrorBanner],
+] as const) {
+  watch(source, value => { if (value) showFeedback(banner.value); }, { flush: 'post' });
+}
 const cleanOptions = ref(loadCleanOptions());
 watch(cleanOptions, options => {
   localStorage.setItem(CLEAN_OPTIONS_KEY, JSON.stringify(options));
 }, { deep: true });
+watch(sessions, rows => emit('count', rows.length));
 watch(hideIndexOnly, hide => {
   localStorage.setItem(HIDE_INDEX_ONLY_KEY, String(hide));
 });
@@ -381,15 +517,25 @@ function sessionName(session: SessionMeta): string {
   return session.title || session.sessionId.slice(0, 12);
 }
 
+function indexLabel(session: SessionMeta): string {
+  return t('sessionViewer.indexOnly', { store: t('sessionViewer.stores.' + session.providerId) });
+}
+
 const selectedKey = computed(() => selectedSession.value ? sessionKey(selectedSession.value) : null);
+const completeCopy = computed(() => {
+  if (!selectedSession.value?.indexOnly) return null;
+  const id = selectedSession.value.sessionId.toLowerCase();
+  const copies = sessions.value.filter(row => !row.indexOnly && row.sessionId.toLowerCase() === id);
+  return copies.length === 1 ? copies[0] : null;
+});
 const checkedCount = computed(() => checkedSessions.value.size);
 const actionsBusy = computed(() => isScanning.value || deletionPending.value);
 
-const filteredSessions = computed(() => {
+// Every filter except the source, so the source tiles can show counts
+const searchedSessions = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
   const matchesId = query && sessions.value.some(session => session.sessionId.toLowerCase() === query);
   return sessions.value.filter(session => {
-    if (filterProvider.value && session.providerId !== filterProvider.value) return false;
     if (matchesId) return session.sessionId.toLowerCase() === query;
     if (hideIndexOnly.value && session.indexOnly) return false;
     if (!query) return true;
@@ -398,12 +544,32 @@ const filteredSessions = computed(() => {
   });
 });
 
+const filteredSessions = computed(() => filterOrigin.value
+  ? searchedSessions.value.filter(session => session.origin === filterOrigin.value)
+  : searchedSessions.value);
+
+const groupKeys = ['today', 'yesterday', 'week', 'earlier'] as const;
+const groupedSessions = computed(() => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const startOfToday = today.getTime();
+  const startOfYesterday = new Date(today).setDate(today.getDate() - 1);
+  const startOfWeek = new Date(today).setDate(today.getDate() - 6);
+  const groups = groupKeys.map(key => ({ key, items: [] as SessionMeta[] }));
+  for (const session of filteredSessions.value) {
+    const ts = session.lastActiveAt ?? 0;
+    const index = ts >= startOfToday ? 0 : ts >= startOfYesterday ? 1 : ts >= startOfWeek ? 2 : 3;
+    groups[index].items.push(session);
+  }
+  return groups.filter(group => group.items.length);
+});
+
 const isAllChecked = computed(() =>
   filteredSessions.value.length > 0 &&
   filteredSessions.value.every(session => checkedSessions.value.has(sessionKey(session))),
 );
 
-watch([filterProvider, searchQuery, hideIndexOnly], () => {
+watch([filterOrigin, searchQuery, hideIndexOnly], () => {
   checkedSessions.value.clear();
   if (selectedKey.value && !filteredSessions.value.some(session => sessionKey(session) === selectedKey.value)) {
     void selectSession(null);
@@ -418,9 +584,16 @@ function openSession(target: SessionTarget) {
 }
 
 defineExpose({ openSession });
-onMounted(() => void scanSessions());
+onMounted(() => {
+  document.addEventListener('pointerdown', closeMenuOutside);
+  void scanSessions();
+  void invoke<ExportDirectory>('get_export_directory').then(dir => {
+    exportDirectory.value ??= dir;
+  }).catch(() => { /* A new folder can still be selected */ });
+});
 onUnmounted(() => {
   detailRequest++;
+  document.removeEventListener('pointerdown', closeMenuOutside);
 });
 
 function errorMessage(error: unknown): string {
@@ -430,6 +603,22 @@ function errorMessage(error: unknown): string {
     return error.message;
   }
   return t('app.error.unknown');
+}
+
+async function refreshSessions() {
+  const previousWarnings = scanWarnings.value;
+  const ccSwitchWasPending = ccSwitchVerificationPending.value;
+  const usageMonitorWasPending = usageMonitorCleanupPending.value;
+  await scanSessions(cleanOptions.value.usageMonitor);
+  if (scanError.value) return;
+  await nextTick();
+  if (scanWarnings.value.some(warning => !previousWarnings.includes(warning))) {
+    showFeedback(recoveryBanner.value);
+  } else if (!ccSwitchWasPending && ccSwitchVerificationPending.value) {
+    showFeedback(ccSwitchBanner.value);
+  } else if (!usageMonitorWasPending && usageMonitorCleanupPending.value) {
+    showFeedback(usageMonitorBanner.value);
+  }
 }
 
 async function scanSessions(sweepUsageMonitor = false) {
@@ -446,6 +635,9 @@ async function scanSessions(sweepUsageMonitor = false) {
       usageMonitorCleanupPending: boolean;
     }>('scan_sessions', { sweepUsageMonitor });
     sessions.value = result.sessions;
+    if (filterOrigin.value === 'unknown' && !sessions.value.some(row => row.origin === 'unknown')) {
+      filterOrigin.value = '';
+    }
     magpieStoreAvailable.value = result.magpieStoreAvailable;
     scanWarnings.value = result.warnings;
     ccSwitchVerificationPending.value = result.ccSwitchVerificationPending;
@@ -458,15 +650,22 @@ async function scanSessions(sweepUsageMonitor = false) {
     const target = pendingSession;
     if (target) {
       pendingSession = null;
-      filterProvider.value = target.provider ?? '';
       searchQuery.value = target.id;
-      const matches = filteredSessions.value.filter(row => row.sessionId.toLowerCase() === target.id);
+      // Existing App and CLI links identify a physical store
+      const matches = sessions.value.filter(row => {
+        if (row.sessionId.toLowerCase() !== target.id) return false;
+        if (target.provider === 'vscode') return row.origin === 'vscode';
+        return !target.provider || row.providerId === target.provider;
+      });
       const fullCopies = matches.filter(row => !row.indexOnly);
       const candidates = fullCopies.length ? fullCopies : matches;
       const match = target.profile
         ? matches.find(row => row.sourcePath.split('\\').join('/').endsWith(
             '/.cc-switch/agy/' + target.profile + '/antigravity-cli/conversations/' + row.sessionId + '.db'))
         : candidates.length === 1 ? candidates[0] : undefined;
+      // A store link can match multiple indexes whose originating client differs from the store
+      filterOrigin.value = target.provider && match ? match.origin : '';
+      if (target.provider && !matches.length) filterOrigin.value = target.provider;
       void selectSession(match ?? null);
     } else if (selectedKey.value) {
       void selectSession(byKey.get(selectedKey.value) ?? null);
@@ -497,6 +696,70 @@ async function selectSession(session: SessionMeta | null) {
     if (request === detailRequest) messageError.value = errorMessage(error);
   } finally {
     if (request === detailRequest) isLoadingMessages.value = false;
+  }
+}
+
+function openCompleteCopy(session: SessionMeta) {
+  if (!filteredSessions.value.some(row => sessionKey(row) === sessionKey(session))) {
+    filterOrigin.value = session.origin;
+    searchQuery.value = session.sessionId;
+  }
+  void selectSession(session);
+}
+
+function transcriptMarkdown(session: SessionMeta, title: string) {
+  const sections = [
+    '# ' + title,
+    t('sessionViewer.providers.' + session.origin) + ' · ' + t('sessionViewer.sessionId', { id: session.sessionId }),
+  ];
+  for (const message of messages.value) {
+    const date = message.ts === null ? null : new Date(message.ts);
+    const time = date && Number.isFinite(date.getTime()) ? ' · ' + date.toISOString() : '';
+    sections.push('## ' + t('sessionViewer.roles.' + message.role) + time, message.content);
+  }
+  return sections.join('\n\n') + '\n';
+}
+
+async function exportSession(event: Event) {
+  const select = event.currentTarget as HTMLSelectElement;
+  const format = select.value;
+  select.value = '';
+  const session = selectedSession.value;
+  if (!session || session.indexOnly || actionsBusy.value || isExporting.value || choosingDirectory.value) return;
+  const key = sessionKey(session);
+  if (format === 'folder' || format === 'downloads') {
+    choosingDirectory.value = true;
+    exportError.value = '';
+    try {
+      const dir = await invoke<ExportDirectory | null>('configure_export_directory', { restoreDefault: format === 'downloads' });
+      if (dir) {
+        exportDirectory.value = dir;
+        exportPath.value = '';
+      }
+    } catch (error) {
+      exportKey.value = key;
+      exportPath.value = '';
+      exportError.value = t('sessionViewer.exportFolderFailed', { error: errorMessage(error) });
+    } finally {
+      choosingDirectory.value = false;
+    }
+    return;
+  }
+  if (format !== 'zip' && (format !== 'md' || !messages.value.length)) return;
+  exportKey.value = key;
+  isExporting.value = true;
+  exportPath.value = '';
+  exportError.value = '';
+  try {
+    const title = session.title?.replace(/\s+/g, ' ').trim() || session.sessionId;
+    const path = format === 'zip'
+      ? await invoke<string>('export_session_archive', { title, providerId: session.providerId, sourcePath: session.sourcePath })
+      : await invoke<string>('export_session_markdown', { title, markdown: transcriptMarkdown(session, title) });
+    exportPath.value = path;
+  } catch (error) {
+    exportError.value = t('sessionViewer.exportFailed', { error: errorMessage(error) });
+  } finally {
+    isExporting.value = false;
   }
 }
 
@@ -741,75 +1004,160 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px 16px;
+  gap: 8px 12px;
   flex-shrink: 0;
 }
 
 .sv-title {
-  font-size: 18px;
+  font-size: 17px;
+  line-height: 32px;
   font-weight: 650;
   letter-spacing: -0.01em;
   color: var(--ag-text-strong);
 }
 
-.sv-header-actions {
+.sv-header-tools {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  flex: 1;
-  gap: 8px;
+  flex: 0 1 auto;
   min-width: 0;
+  margin-inline-start: auto;
+  gap: 8px;
 }
 
-.sv-segmented {
-  display: inline-flex;
-  padding: 3px;
-  gap: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--ag-surface);
-  box-shadow: var(--ag-shadow-card), inset 0 0 0 1px var(--ag-border);
+.sv-header-tools > .sv-btn,
+.sv-menu {
+  flex-shrink: 0;
 }
 
-.sv-seg {
+.sv-tabs {
+  display: flex;
+  gap: 2px 18px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--ag-border);
+}
+
+.sv-tab {
   position: relative;
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
-  height: 26px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  line-height: 26px;
+  padding: 6px 0 8px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--ag-text-tertiary);
-  cursor: pointer;
   white-space: nowrap;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  cursor: pointer;
+  transition: color var(--transition-fast);
 }
 
-.sv-seg:hover:not(.disabled) {
+.sv-tab:hover:not(.disabled),
+.sv-tab.active {
   color: var(--ag-text-strong);
 }
 
-.sv-seg.active {
-  background: var(--ag-accent-solid);
-  color: #fff;
+.sv-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ag-accent);
 }
 
-.sv-seg.disabled {
+.sv-tab.disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.sv-seg:has(input:focus-visible) {
+.sv-tab:has(input:focus-visible) {
   outline: 2px solid var(--ag-accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
-.sv-seg-version {
+.sv-tab-version {
   font-size: 10.5px;
-  opacity: 0.62;
+  color: var(--ag-text-muted);
+}
+
+.sv-tab-count {
+  font-size: 11.5px;
+  color: var(--ag-text-muted);
+}
+
+.sv-tab.active .sv-tab-count {
+  color: var(--ag-text-secondary);
+}
+
+.sv-menu {
+  position: relative;
+}
+
+.sv-btn-count {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--ag-accent-solid);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  color: #fff;
+}
+
+.sv-menu-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(320px, 80vw);
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  background: var(--ag-surface-elevated);
+  box-shadow: var(--ag-shadow-lg), inset 0 0 0 1px var(--ag-border-hover);
+  animation: fadeIn 0.14s ease-out;
+}
+
+.sv-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--ag-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sv-menu-item:hover:not(:has(:disabled)):not(:disabled) {
+  background: var(--ag-hover);
+}
+
+.sv-menu-heading {
+  margin-top: 4px;
+  padding: 7px 10px 3px;
+  border-top: 1px solid var(--ag-border);
+  font-size: 11px;
+  color: var(--ag-text-tertiary);
+}
+
+.sv-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--ag-border);
+}
+
+.sv-menu-action {
+  color: var(--ag-error);
 }
 
 .sv-search {
@@ -818,7 +1166,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   align-items: center;
   width: 190px;
   min-width: 120px;
-  flex: 0 1 190px;
+  flex: 0 1 auto;
 }
 
 .sv-search svg {
@@ -879,74 +1227,24 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   animation: spin 0.9s linear infinite;
 }
 
-/* Cleanup options */
-.sv-options {
+/* Banners share one scroll area so they cannot squeeze out the sessions */
+.sv-feedback-stack {
+  /* Banner offsets are measured from the stack */
+  position: relative;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--ag-text-tertiary);
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
-.sv-options-label {
-  margin-right: 2px;
+.sv-feedback-stack:empty {
+  display: none;
 }
 
-.sv-options-action {
-  margin-inline-start: auto;
-}
-
-.sv-options .sv-chip,
-.sv-options-action {
-  white-space: nowrap;
-}
-
-.sv-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px 0 7px;
-  border-radius: var(--radius-pill);
-  background: var(--ag-hover);
-  color: var(--ag-text-secondary);
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.sv-chip:hover {
-  background: var(--ag-accent-subtle);
-}
-
-.sv-chip:has(input:checked) {
-  background: var(--ag-accent-subtle);
-  color: var(--ag-text-strong);
-}
-
-.sv-chip input {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-}
-
-.sv-chip input:checked::after {
-  left: 3.5px;
-  top: 0.5px;
-}
-
-.sv-header-actions .sv-chip {
-  height: 32px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-/* Feedback banners */
 .sv-feedback {
   flex-shrink: 0;
-  max-height: 20%;
-  overflow: auto;
   padding: 9px 14px 9px 16px;
   border-radius: var(--radius-md);
   background: var(--ag-success-subtle);
@@ -978,8 +1276,9 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 .sv-body {
   display: flex;
   gap: 12px;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
+  min-height: 210px;
+  height: 0;
 }
 
 .sv-card {
@@ -1053,14 +1352,42 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   padding: 0 8px 8px;
 }
 
-.sv-item {
+.sv-group + .sv-group {
+  margin-top: 4px;
+}
+
+.sv-group-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
+  gap: 6px;
+  padding: 6px 8px 4px;
+  background: var(--ag-surface);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ag-text-tertiary);
+}
+
+.sv-group-count {
+  font-weight: 500;
+  color: var(--ag-text-muted);
+}
+
+.sv-item {
+  display: flex;
+  align-items: flex-start;
   gap: 10px;
   padding-left: 8px;
   margin-bottom: 2px;
   border-radius: var(--radius-md);
   transition: background var(--transition-fast);
+}
+
+.sv-item-checkbox {
+  margin-top: 12px;
 }
 
 .sv-item:hover {
@@ -1092,9 +1419,18 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   outline-offset: -2px;
 }
 
+.sv-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
 .sv-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1.45;
   white-space: nowrap;
   overflow: hidden;
@@ -1102,10 +1438,27 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   color: var(--ag-text-strong);
 }
 
+.sv-item-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--ag-text-muted);
+  white-space: nowrap;
+}
+
+.sv-item-summary {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ag-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sv-item-sub {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   min-width: 0;
   font-size: 11px;
   color: var(--ag-text-tertiary);
@@ -1113,14 +1466,17 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 .sv-item-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.sv-item-project::before {
-  content: '·';
-  margin-right: 6px;
+.sv-item-project svg {
+  width: 11px;
+  height: 11px;
   color: var(--ag-text-muted);
 }
 
@@ -1145,6 +1501,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 .sv-provider-antigravity { background: var(--ag-accent-subtle); color: var(--ag-accent); }
 .sv-provider-agy { background: var(--ag-bronze-subtle); color: var(--ag-bronze); }
+.sv-provider-vscode { background: var(--ag-success-subtle); color: var(--ag-success); }
+.sv-provider-unknown { background: var(--ag-surface-2); color: var(--ag-text-secondary); }
 
 .sv-batch-bar {
   display: flex;
@@ -1177,6 +1535,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 /* Buttons */
+.sv-export-btn,
 .sv-danger-btn {
   display: inline-flex;
   align-items: center;
@@ -1184,8 +1543,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   height: 28px;
   padding: 0 12px;
   border-radius: var(--radius-pill);
-  box-shadow: inset 0 0 0 1px var(--ag-error-border);
-  color: var(--ag-error);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -1193,9 +1550,15 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
+.sv-export-btn svg,
 .sv-danger-btn svg {
   width: 13px;
   height: 13px;
+}
+
+.sv-danger-btn {
+  box-shadow: inset 0 0 0 1px var(--ag-error-border);
+  color: var(--ag-error);
 }
 
 .sv-danger-btn:hover:not(:disabled) {
@@ -1237,6 +1600,22 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 /* Session detail */
 .sv-msg-pane {
   flex: 1;
+  container-type: inline-size;
+}
+
+/* Icon-only actions leave the title a full row in a narrow pane */
+@container (max-width: 480px) {
+  .sv-session-actions .sv-btn-label { display: none; }
+  .sv-session-actions .sv-export-btn,
+  .sv-session-actions .sv-danger-btn { padding: 0 9px; }
+}
+
+/* Keep room for the transcript in short windows */
+@media (max-height: 600px) {
+  .sv-msg-header {
+    max-height: 45%;
+    overflow-y: auto;
+  }
 }
 
 .sv-empty-msg {
@@ -1277,11 +1656,12 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 .sv-msg-title-row {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
 }
 
 .sv-msg-session-title {
-  flex: 1;
+  flex: 1 1 12ch;
   min-width: 0;
   padding-top: 2px;
   overflow-wrap: anywhere;
@@ -1289,6 +1669,54 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   font-weight: 650;
   line-height: 1.4;
   color: var(--ag-text-strong);
+}
+
+.sv-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.sv-export-btn {
+  position: relative;
+  box-shadow: inset 0 0 0 1px var(--ag-border-hover);
+  color: var(--ag-accent);
+}
+
+.sv-export-btn .sv-caret {
+  width: 10px;
+  height: 10px;
+}
+
+.sv-export-btn select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.sv-export-btn:hover:not(:has(select:disabled)) {
+  background: var(--ag-accent-subtle);
+}
+
+.sv-export-btn:has(select:focus-visible) {
+  outline: 2px solid var(--ag-accent);
+  outline-offset: 2px;
+}
+
+.sv-export-btn:has(select:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sv-export-result {
+  user-select: text;
+  font-size: 12px;
+  color: var(--ag-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .sv-msg-meta {
@@ -1359,20 +1787,16 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 @media (max-width: 960px) {
-  .sv-search { flex-basis: 150px; }
-  .sv-options { column-gap: 4px; }
-  .sv-options .sv-chip { gap: 5px; padding-inline: 6px; }
-  .sv-options-action { padding-inline: 11px; }
+  .sv-search { width: 150px; }
 }
 
 @media (max-width: 760px) {
-  .sv-header-actions { flex-basis: 100%; }
   .sv-msg-ids { flex-wrap: wrap; }
   .sv-session-id { white-space: normal; overflow-wrap: anywhere; flex-shrink: 1; }
 }
 
 @media (max-width: 620px) {
-  .sv-search { flex: 1 1 120px; }
+  .sv-header-tools { flex-wrap: wrap; }
 
   .sv-body {
     flex-direction: column;

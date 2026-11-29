@@ -255,9 +255,9 @@ impl Running {
     fn require_closed(self) -> Result<Self> {
         let quit = match self.clients {
             [false, false] => return Ok(self),
-            [true, false] => "the Antigravity App and Antigravity CLI",
+            [true, false] => "the Antigravity App, CLI, and any VS Code window running the Antigravity extension",
             [false, true] => "Antigravity IDE",
-            [true, true] => "the Antigravity App, Antigravity CLI, and Antigravity IDE",
+            [true, true] => "the Antigravity App, CLI, IDE, and any VS Code window running the Antigravity extension",
         };
         Err(format!("Quit {quit} before cleaning sessions").into())
     }
@@ -815,7 +815,10 @@ pub(super) fn has_column(conn: &Connection, table: &str, column: &str) -> rusqli
     )
 }
 
-fn related_ids(conn: Option<&Connection>, selected: &[&str]) -> Result<BTreeSet<String>> {
+pub(super) fn related_ids(
+    conn: Option<&Connection>,
+    selected: &[&str],
+) -> Result<BTreeSet<String>> {
     let mut ids: BTreeSet<_> = selected.iter().map(|id| (*id).to_owned()).collect();
     let Some(conn) = conn else {
         return Ok(ids);
@@ -1139,6 +1142,28 @@ fn filtered_index(bytes: &[u8], ids: &BTreeSet<String>, desktop: bool) -> Result
         result.extend_from_slice(raw);
     }
     Ok((result.len() != bytes.len()).then_some(result))
+}
+
+pub(super) fn session_index_subset(
+    mut bytes: &[u8],
+    ids: &BTreeSet<String>,
+    desktop: bool,
+) -> Result<Vec<u8>> {
+    let mut subset = Vec::new();
+    while !bytes.is_empty() {
+        let (tag, body, raw) = next_field(&mut bytes).ok_or("Malformed summary index")?;
+        let key = summary_entry_id(tag, body, desktop).map_err(|_| "Malformed summary entry")?;
+        match key {
+            Some(id) if ids.contains(id) => subset.extend_from_slice(raw),
+            None if mentions(raw, ids) => {
+                return Err(
+                    "A selected conversation is referenced in an unsupported summary field".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(subset)
 }
 
 /// Decode the summary index without treating malformed entries as an empty store
@@ -3148,6 +3173,18 @@ mod tests {
     }
 
     #[test]
+    fn archive_rejects_an_unknown_summary_field_for_the_selected_id() {
+        let mut bytes = summary_entry(TARGET, false);
+        bytes[0] = 26;
+        assert!(session_index_subset(&bytes, &BTreeSet::from([TARGET.to_owned()]), true).is_err());
+        assert!(
+            session_index_subset(&bytes, &BTreeSet::from([FORK.to_owned()]), true)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn lists_and_cleans_a_record_that_only_the_summary_index_holds() {
         use super::super::antigravity_scan::scan;
         use super::super::antigravity_store::CLI;
@@ -3159,6 +3196,15 @@ mod tests {
         ] {
             let root = home.path().join(relative);
             fs::create_dir_all(&root).unwrap();
+            let entries = [
+                summary_entry(TARGET, timestamp),
+                summary_entry(FORK, timestamp),
+            ]
+            .concat();
+            let subset =
+                session_index_subset(&entries, &BTreeSet::from([TARGET.to_owned()]), timestamp)
+                    .unwrap();
+            assert_eq!(subset, summary_entry(TARGET, timestamp));
             fs::write(root.join(index), summary_entry(TARGET, timestamp)).unwrap();
             let rows = scan(home.path(), provider).unwrap();
             assert_eq!(rows.len(), 1);

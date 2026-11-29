@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 
 function navigationUrl(raw) {
   if (raw === 'antipower://plugins' || raw === 'antipower://plugins/') return 'antipower://plugins';
-  if (typeof raw !== 'string' || !/^antipower:\/\/session\/(?:(?:agy|antigravity)\/)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:\?profile=[^&#]+)?$/i.test(raw)) return null;
+  if (typeof raw !== 'string' || !/^antipower:\/\/session\/(?:(?:agy|antigravity|vscode)\/)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:\?profile=[^&#]+)?$/i.test(raw)) return null;
   const url = new URL(raw);
   const profile = url.searchParams.get('profile');
   if (profile && (!url.pathname.startsWith('/agy/') || /[\\/\x00-\x1f]/.test(profile) || profile === '.' || profile === '..')) return null;
