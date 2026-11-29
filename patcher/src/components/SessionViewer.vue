@@ -580,7 +580,8 @@ let pendingSession: SessionTarget | null = null;
 
 function openSession(target: SessionTarget) {
   pendingSession = target;
-  void scanSessions();
+  // Defer until the active preview, prompt, or deletion finishes
+  if (!deletionPending.value) void scanSessions();
 }
 
 defineExpose({ openSession });
@@ -878,6 +879,7 @@ async function cleanMagpieProbes() {
   } finally {
     isDeleting.value = false;
     deletionPending.value = false;
+    if (pendingSession) void scanSessions();
   }
 }
 
@@ -960,6 +962,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   } finally {
     isDeleting.value = false;
     deletionPending.value = false;
+    if (pendingSession) void scanSessions();
   }
 }
 </script>

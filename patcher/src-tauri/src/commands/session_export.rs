@@ -179,17 +179,43 @@ fn save_export(
     let mut temp = NamedTempFile::new_in(dir)?;
     write(temp.as_file_mut())?;
     temp.as_file().sync_all()?;
-    let mut path = dir.join(format!("{name}.{ext}"));
+    let mut filename = format!("{name}.{ext}");
     let mut n = 0u64;
     loop {
-        match temp.persist_noclobber(&path) {
+        let path = dir.join(&filename);
+        let published = match temp.persist_noclobber(&path) {
+            Err(e) if e.error.kind() == io::ErrorKind::Unsupported => {
+                persist_reserved(e.file, dir, &filename)
+            }
+            result => result,
+        };
+        match published {
             Ok(_) => return Ok(path),
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => temp = e.file,
             Err(e) => return Err(e.error.into()),
         }
         n += 1;
-        path = dir.join(format!("{name} ({n}).{ext}"));
+        filename = format!("{name} ({n}).{ext}");
     }
+}
+
+// Reserve an exact name on filesystems such as exFAT that lack exclusive rename
+fn persist_reserved(
+    temp: NamedTempFile,
+    dir: &Path,
+    filename: &str,
+) -> Result<File, tempfile::PersistError> {
+    let mut reservation = match tempfile::Builder::new()
+        .prefix(filename)
+        .rand_bytes(0)
+        .tempfile_in(dir)
+    {
+        Ok(file) => file.into_temp_path(),
+        Err(error) => return Err(tempfile::PersistError { error, file: temp }),
+    };
+    let file = temp.persist(&reservation)?;
+    reservation.disable_cleanup(true);
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -222,6 +248,29 @@ mod tests {
         assert!(!remembered.exists());
         set_directory(&config, None).unwrap();
         assert!(saved_directory(&config).unwrap().is_none());
+    }
+
+    #[test]
+    fn reserved_export_releases_its_name_on_failure_and_preserves_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "session.zip";
+        let path = dir.path().join(name);
+        let missing = NamedTempFile::new_in(dir.path()).unwrap();
+        fs::rename(missing.path(), dir.path().join("moved")).unwrap();
+        assert!(persist_reserved(missing, dir.path(), name).is_err());
+        assert!(!path.exists());
+
+        let mut temp = NamedTempFile::new_in(dir.path()).unwrap();
+        temp.write_all(b"export").unwrap();
+        fs::write(&path, b"existing").unwrap();
+        let collision = persist_reserved(temp, dir.path(), name).unwrap_err();
+        assert_eq!(collision.error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        persist_reserved(collision.file, dir.path(), "session (1).zip").unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("session (1).zip")).unwrap(),
+            b"export"
+        );
     }
 
     #[test]

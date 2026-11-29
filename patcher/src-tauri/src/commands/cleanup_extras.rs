@@ -4,6 +4,7 @@ use super::antigravity_clean::{store_read_lock, with_store_lock};
 use super::antigravity_scan::live_ids;
 use super::antigravity_store::{checked_path, strict_roots, APP_DATA, CLI, DESKTOP};
 use super::usage_ledger;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -157,6 +158,45 @@ pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Parse JSON written by Node, which keeps the lone surrogates of a truncated emoji
+pub(super) fn parse_node_json<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_slice(bytes).or_else(|error| {
+        let mut text = bytes.to_vec();
+        if replace_lone_surrogates(&mut text) {
+            serde_json::from_slice(&text)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+// Overwrite each unpaired surrogate escape with the equally long \ufffd
+fn replace_lone_surrogates(text: &mut [u8]) -> bool {
+    let unit = |text: &[u8], at: usize| {
+        let escape = text.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(escape).ok()?, 16).ok()
+    };
+    let mut changed = false;
+    let mut at = 0;
+    while at < text.len() {
+        if text[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        at += match unit(text, at) {
+            Some(0xD800..=0xDBFF) if matches!(unit(text, at + 6), Some(0xDC00..=0xDFFF)) => 12,
+            Some(0xD800..=0xDFFF) => {
+                text[at..at + 6].copy_from_slice(b"\\ufffd");
+                changed = true;
+                6
+            }
+            Some(_) => 6,
+            None => 2,
+        };
+    }
+    changed
+}
+
 // Chromium rebuilds these caches, which cannot be filtered by conversation
 fn remove_app_cache(home: &Path, name: &str) -> Result<()> {
     let Some(path) = checked_path(home, &Path::new(APP_DATA).join(name))? else {
@@ -178,6 +218,22 @@ mod tests {
 
     fn ids(list: &[&str]) -> BTreeSet<String> {
         list.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_node_json_with_a_truncated_emoji() {
+        let parse = |text: &str| parse_node_json::<Value>(text.as_bytes());
+        assert_eq!(
+            parse(r#"{"a":"x\ud83d…","b":"\ude00y","c":"\ud83d\ud83d\ude00"}"#).unwrap(),
+            serde_json::json!({"a":"x\u{fffd}…","b":"\u{fffd}y","c":"\u{fffd}😀"})
+        );
+        // An escaped backslash is not the start of a surrogate escape
+        assert_eq!(
+            parse(r#"["\\ud83d","\ud83d\ude00","\ud83d"]"#).unwrap(),
+            serde_json::json!(["\\ud83d", "😀", "\u{fffd}"])
+        );
+        assert!(parse(r#"{"a":"\ud83d","b":}"#).is_err());
+        assert!(parse(r#"{"a":"#).is_err());
     }
 
     fn app_storage() -> String {

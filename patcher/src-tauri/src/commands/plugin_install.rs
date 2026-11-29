@@ -303,8 +303,9 @@ pub fn launch_vscode_overlay(insiders: bool) -> std::result::Result<bool, String
         } else {
             ("Code", "com.microsoft.VSCode")
         };
+        // macOS pgrep skips ancestor processes without -a
         match Command::new("/usr/bin/pgrep")
-            .args(["-x", process])
+            .args(["-a", "-x", process])
             .output()
             .map_err(|error| error.to_string())?
             .status
@@ -349,7 +350,7 @@ pub fn launch_antigravity() -> std::result::Result<bool, String> {
             return Err("Install Usage Monitor first".into());
         }
         let running = Command::new("/usr/bin/pgrep")
-            .args(["-x", "Antigravity"])
+            .args(["-a", "-x", "Antigravity"])
             .output()
             .map_err(|e| e.to_string())?;
         match running.status.code() {

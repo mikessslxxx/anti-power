@@ -82,6 +82,7 @@ pub struct CleanOptions {
 
 /// Per-session deletion errors in order, plus post-commit cleanup warnings
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeleteReport {
     pub errors: Vec<Option<String>>,
     pub orphan_indexes_deleted: usize,
@@ -193,5 +194,18 @@ mod tests {
         let json = serde_json::to_value(response).unwrap();
         assert_eq!(json["magpieStoreAvailable"], true);
         assert!(json.get("magpie_store_available").is_none());
+    }
+
+    #[test]
+    fn delete_report_serializes_the_leftover_index_count_for_the_viewer() {
+        let report = DeleteReport {
+            errors: vec![None],
+            orphan_indexes_deleted: 2,
+            recovery: RecoveryStatus::default(),
+        };
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["orphanIndexesDeleted"], 2);
+        assert_eq!(json["usageMonitorCleanupPending"], false);
+        assert!(json.get("orphan_indexes_deleted").is_none());
     }
 }

@@ -17,7 +17,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub(super) const STAGE_PREFIX: &str = ".anti-power-clean-";
 const PREPARE_PREFIX: &str = ".anti-power-prepare-";
@@ -51,6 +51,18 @@ impl std::error::Error for StoreWide {}
 pub(super) fn store_wide(error: impl ToString) -> Box<dyn std::error::Error> {
     Box::new(StoreWide(error.to_string()))
 }
+
+// All transactions are settled, but a temporary directory could not be removed
+#[derive(Debug)]
+struct PurgePending(String);
+
+impl std::fmt::Display for PurgePending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PurgePending {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Client {
@@ -282,7 +294,18 @@ fn running_clients() -> Result<Running> {
         cc_switch: false,
         magpie: false,
     };
+    let own = sysinfo::get_current_pid().ok();
+    let started = own
+        .and_then(|pid| system.process(pid))
+        .map(Process::start_time);
     for process in system.processes().values() {
+        // Anti-Power's own `agy --version` probe is not a client
+        if own.is_some()
+            && process.parent() == own
+            && started.is_some_and(|started| process.start_time() >= started)
+        {
+            continue;
+        }
         let name = process
             .exe()
             .and_then(Path::file_name)
@@ -383,13 +406,17 @@ struct Receipt {
     ids: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     deleted_databases: BTreeSet<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    selected_ids: BTreeSet<String>,
     options: CleanOptions,
 }
 
 impl Receipt {
     fn read(path: &Path) -> Result<Self> {
         let receipt: Self = serde_json::from_reader(File::open(path)?)?;
-        if !receipt.ids.iter().all(|id| valid_id(id)) {
+        if !receipt.ids.iter().all(|id| valid_id(id))
+            || !receipt.selected_ids.is_subset(&receipt.ids)
+        {
             return Err("Invalid session ID in cleanup receipt".into());
         }
         Ok(receipt)
@@ -467,12 +494,21 @@ fn recover_store_with(
         Err(error) => return Err(error),
     };
     with_store_lock(root, |locked| {
+        let replay = || replay_extras(home, root, running.cc_switch, usage_monitor::writer_running);
         if !recovery_dirs(locked)?.is_empty() {
             let connection = open_index(locked)?;
-            recover_locked(locked, connection.as_ref())?;
-            compact(connection.as_ref());
+            match recover_locked(locked, connection.as_ref()) {
+                Ok(()) => compact(connection.as_ref()),
+                Err(error) if error.is::<PurgePending>() => {
+                    drop(connection);
+                    let mut status = replay().map_err(|other| format!("{error}\n{other}"))?;
+                    status.warnings.push(error.to_string());
+                    return Ok(status);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        replay_extras(home, root, running.cc_switch, usage_monitor::writer_running)
+        replay()
     })
 }
 
@@ -513,6 +549,7 @@ fn replay_extras(
                 }
             }
         }
+        receipt.selected_ids.retain(|id| receipt.ids.contains(id));
         let group = Cleaned {
             root: root.to_owned(),
             ids: receipt.ids,
@@ -531,11 +568,14 @@ fn replay_extras(
             warnings.extend(errors);
         }
         if receipt.options.usage_monitor && can_clean_targets {
-            match usage_monitor::clean(home, &group, monitor_running) {
+            match usage_monitor::clean(home, &group, &receipt.selected_ids, monitor_running) {
                 Ok(CacheCleanup::Complete) => receipt.options.usage_monitor = false,
                 Ok(CacheCleanup::Pending) => monitor_pending = true,
                 Err(error) => warnings.push(format!("Usage Monitor: {error}")),
             }
+        }
+        if !receipt.options.usage_monitor {
+            receipt.selected_ids.clear();
         }
         if can_clean_targets && receipt.options.cc_switch {
             // An in-flight import may write a cursor after our transaction
@@ -735,6 +775,14 @@ fn clean_locked(
     let stage = Stage::prepare(root, files, &replacements, tx.is_some())?;
     let receipt = Receipt {
         local_done: probes_only,
+        // Nested agent runs are part of the conversation the user selected
+        selected_ids: if options.usage_monitor
+            && matches!(scope, Scope::Selected | Scope::MatchingIndexes)
+        {
+            ids.clone()
+        } else {
+            BTreeSet::new()
+        },
         ids,
         deleted_databases: if probes_only {
             BTreeSet::new()
@@ -778,10 +826,8 @@ fn clean_locked(
             Ok(())
         }
         (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(format!(
-            "Cleanup committed, but temporary files could not be removed: {error}"
-        )
-        .into()),
+        // The caller retries recovery and reports any remaining work for this committed store
+        (Ok(()), Err(_)) => Ok(()),
         (Err(error), Err(recovery)) => Err(format!("{error}. Recovery failed: {recovery}").into()),
     }
 }
@@ -1313,8 +1359,12 @@ fn recover_locked(root: &Path, connection: Option<&Connection>) -> Result<()> {
             conn.execute(&format!("DROP TABLE IF EXISTS {COMMIT_TABLE}"), [])?;
         }
         for (_, dir) in dirs {
-            fs::remove_dir_all(&dir)
-                .map_err(|error| format!("Cleanup files remain at {}: {error}", dir.display()))?;
+            fs::remove_dir_all(&dir).map_err(|error| {
+                PurgePending(format!(
+                    "Cleanup files remain at {}: {error}",
+                    dir.display()
+                ))
+            })?;
         }
     }
     Ok(())
@@ -2035,6 +2085,7 @@ mod tests {
         stage
             .write_receipt(&Receipt {
                 ids: ids.clone(),
+                selected_ids: BTreeSet::new(),
                 options: CleanOptions::default(),
                 local_done: false,
                 deleted_databases: stage.deleted_databases(),
@@ -2720,12 +2771,28 @@ mod tests {
             &selected,
             &[],
             &preview,
-            CleanOptions::default(),
+            CleanOptions {
+                usage_monitor: true,
+                ..Default::default()
+            },
             || Ok(()),
         );
         assert_eq!(report.errors, [None]);
         assert!(report.recovery.warnings.is_empty());
         assert_eq!(report.orphan_indexes_deleted, 1);
+        let app_receipts = receipts(&app).unwrap();
+        let cli_receipts = receipts(&cli).unwrap();
+        assert_eq!(app_receipts.len(), 1);
+        assert_eq!(cli_receipts.len(), 1);
+        // The nested agent run is selected along with its parent
+        assert_eq!(
+            Receipt::read(&app_receipts[0]).unwrap().selected_ids,
+            [TARGET, NESTED].map(str::to_owned).into()
+        );
+        assert!(Receipt::read(&cli_receipts[0])
+            .unwrap()
+            .selected_ids
+            .is_empty());
         let remaining = store_index_ids(&cli, CLI).unwrap();
         assert_eq!(
             remaining,
@@ -2873,6 +2940,73 @@ mod tests {
         // One check for the batch and one for the only pass over the store
         assert_eq!(checks.get(), 2);
         assert_rows(&root, &[TARGET, FORK, NESTED]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_committed_cleanup_with_undeletable_staged_files_counts_as_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        fs::create_dir(home.join(".gemini")).unwrap();
+        let root = home.join(".gemini/antigravity");
+        fs::rename(store().keep(), &root).unwrap();
+        let locked = root.join("brain").join(TARGET).join("vendor");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("module"), b"example").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let can_purge = File::create_new(locked.join("probe")).is_ok();
+        let cache = home.join(APP_DATA).join("Cache");
+        fs::create_dir_all(&cache).unwrap();
+        let sessions = [TARGET, FORK].map(|id| SessionRef {
+            provider_id: DESKTOP.to_owned(),
+            source_path: root.join("conversations").join(format!("{id}.db")),
+            session_id: id.to_owned(),
+            index_only: false,
+        });
+
+        let (results, cleaned) = delete_with(
+            home,
+            &sessions,
+            CleanOptions {
+                app_cache: true,
+                ..Default::default()
+            },
+            Scope::Selected,
+            || Ok(()),
+        );
+        assert_eq!(results, [None, None]);
+        assert_eq!(cleaned, BTreeSet::from([root.clone()]));
+        assert_rows(&root, &[]);
+        let idle = || {
+            Ok(Running {
+                clients: [false; 2],
+                cc_switch: false,
+                magpie: false,
+            })
+        };
+        assert_eq!(receipts(&root).unwrap().len(), 1);
+        let status = recover_store_with(home, &root, false, idle).unwrap();
+        assert!(receipts(&root).unwrap().is_empty());
+        assert!(!cache.exists());
+        if can_purge {
+            assert!(status.warnings.is_empty());
+            return;
+        }
+        assert_eq!(status.warnings.len(), 1);
+        assert!(status.warnings[0].contains("Cleanup files remain at"));
+        let (_, purge) = recovery_dirs(&root).unwrap().pop().unwrap();
+        let locked = fs::read_dir(&purge)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("vendor"))
+            .find(|path| path.is_dir())
+            .unwrap();
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(recover_store_with(home, &root, false, idle)
+            .unwrap()
+            .warnings
+            .is_empty());
+        assert!(recovery_dirs(&root).unwrap().is_empty());
     }
 
     fn sidecar_event(root: &str, parent: &str, depth: u64) -> String {
@@ -3049,6 +3183,7 @@ mod tests {
         let cache = data.join("trajectory_usage_cache.json");
         let step = json!({"modelKey":"M", "inputTokens":70, "outputTokens":12, "cost":0.05});
         let mut original = json!({TARGET:{"title":"private title","steps":[step]}});
+        original[TARGET]["appSource"] = json!("ide");
         original[TARGET]["steps"][0]["turnPrompt"] = json!("private prompt");
         fs::write(&cache, serde_json::to_vec(&original).unwrap()).unwrap();
         let failed =

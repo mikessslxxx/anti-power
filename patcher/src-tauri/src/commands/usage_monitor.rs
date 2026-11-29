@@ -3,7 +3,7 @@
 use super::antigravity_clean::{store_read_lock, with_store_lock};
 use super::antigravity_scan::live_ids;
 use super::antigravity_store::{checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP};
-use super::cleanup_extras::{replace_file, Cleaned};
+use super::cleanup_extras::{parse_node_json, replace_file, Cleaned};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -50,18 +50,20 @@ pub(super) enum CacheCleanup {
 pub(super) fn clean(
     home: &Path,
     cleaned: &Cleaned,
+    selected_ids: &BTreeSet<String>,
     writer_running: fn() -> Result<bool>,
 ) -> Result<CacheCleanup> {
-    clean_caches(home, Some(cleaned), writer_running)
+    clean_caches(home, Some(cleaned), selected_ids, writer_running)
 }
 
 pub(super) fn sweep(home: &Path, writer_running: fn() -> Result<bool>) -> Result<CacheCleanup> {
-    clean_caches(home, None, writer_running)
+    clean_caches(home, None, &BTreeSet::new(), writer_running)
 }
 
 fn clean_caches(
     home: &Path,
     cleaned: Option<&Cleaned>,
+    selected_ids: &BTreeSet<String>,
     writer_running: fn() -> Result<bool>,
 ) -> Result<CacheCleanup> {
     let mut roots = strict_roots(home, DESKTOP)?;
@@ -99,6 +101,15 @@ fn clean_caches(
 
     let compatible = caches.values().any(|names| names.contains(&CACHE)) && reads_history(home);
     let mut sources = Sources {
+        selected: selected_ids
+            .iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect(),
+        deleted: cleaned
+            .into_iter()
+            .flat_map(|group| &group.ids)
+            .map(|id| id.to_ascii_lowercase())
+            .collect(),
         external_complete: compatible,
         ..Sources::default()
     };
@@ -132,34 +143,24 @@ fn clean_caches(
         }
     }
 
-    let selected: BTreeSet<_> = cleaned
-        .into_iter()
-        .flat_map(|group| &group.ids)
-        .map(|id| id.to_ascii_lowercase())
-        .collect();
     for (dir, files) in caches {
         let result = with_store_lock(&dir, |dir| {
-            let mut backup_ids = selected.clone();
+            // The ledger precedes its JSON backup in the file list
+            let mut ledger_ids = BTreeSet::new();
             for name in files {
                 let result = (|| {
                     let path = checked_file(dir, name)?.ok_or("Usage Monitor cache moved")?;
                     if name == LEDGER {
-                        let Some(ids) = clean_sqlite(&path, &sources, &selected, writer_running)?
-                        else {
+                        let Some(ids) = clean_sqlite(&path, &sources, writer_running)? else {
                             return Ok(CacheCleanup::Pending);
                         };
-                        backup_ids.extend(ids);
+                        ledger_ids = ids;
                         return Ok(CacheCleanup::Complete);
                     }
-                    let ids = if name == BACKUP {
-                        &backup_ids
-                    } else {
-                        &selected
-                    };
                     clean_json_cache(
                         &path,
                         &sources,
-                        ids,
+                        &ledger_ids,
                         name == CACHE && compatible,
                         writer_running,
                     )
@@ -196,13 +197,13 @@ fn cache_cleanup_result(errors: BTreeSet<String>) -> Result<CacheCleanup> {
 fn clean_json_cache(
     path: &Path,
     sources: &Sources,
-    ids: &BTreeSet<String>,
+    ledger_ids: &BTreeSet<String>,
     compatible: bool,
     writer_running: fn() -> Result<bool>,
 ) -> Result<CacheCleanup> {
     let bytes = fs::read(path)?;
-    let mut records: Map<String, Value> = serde_json::from_slice(&bytes)?;
-    if clean_records(&mut records, sources, ids, compatible) {
+    let mut records: Map<String, Value> = parse_node_json(&bytes)?;
+    if clean_records(&mut records, sources, ledger_ids, compatible) {
         if writer_running()? {
             return Ok(CacheCleanup::Pending);
         }
@@ -217,7 +218,6 @@ fn clean_json_cache(
 fn clean_sqlite(
     path: &Path,
     sources: &Sources,
-    selected: &BTreeSet<String>,
     writer_running: fn() -> Result<bool>,
 ) -> Result<Option<BTreeSet<String>>> {
     let dir = path.parent().ok_or("Invalid Usage Monitor ledger path")?;
@@ -254,9 +254,9 @@ fn clean_sqlite(
                 continue;
             }
             let archived: bool = row.get(1)?;
-            let meta: Value = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+            let meta: Value = parse_node_json(row.get_ref(2)?.as_bytes()?)?;
             let lower = id.to_ascii_lowercase();
-            if sources.missing(&lower, &meta, selected, archived) {
+            if sources.missing(&lower, &meta, false, archived) {
                 matched.insert(lower);
                 targets.push((id, archived, meta));
             }
@@ -405,6 +405,8 @@ fn redact(record: &mut Value) -> bool {
 
 #[derive(Default)]
 struct Sources {
+    deleted: BTreeSet<String>,
+    selected: BTreeSet<String>,
     live: HashSet<String>,
     dirs: HashSet<PathBuf>,
     app: bool,
@@ -414,13 +416,7 @@ struct Sources {
 }
 
 impl Sources {
-    fn missing(
-        &self,
-        id: &str,
-        record: &Value,
-        selected: &BTreeSet<String>,
-        archived: bool,
-    ) -> bool {
+    fn missing(&self, id: &str, record: &Value, ledger_match: bool, archived: bool) -> bool {
         if self.live.contains(id)
             || !record.is_object()
             || record
@@ -433,6 +429,8 @@ impl Sources {
             Some("cli") => self.cli,
             Some("standalone") => self.app,
             None | Some("") => self.app || self.cli,
+            // "ide" also covers out-of-scope IDE stores, so clean only selected IDs
+            Some("ide") if self.selected.contains(id) => false,
             _ => return false,
         };
         if let Some(dirs) = record.get("localStoreDirs") {
@@ -443,7 +441,8 @@ impl Sources {
                         .all(|d| d.as_str().is_some_and(|s| self.dirs.contains(Path::new(s))))
             });
         }
-        selected.contains(id)
+        self.deleted.contains(id)
+            || ledger_match
             || known_source
                 && (archived
                     || record["diskMtimeMs"].as_f64().is_some_and(|ms| ms > 0.0)
@@ -472,7 +471,7 @@ impl Sources {
 fn clean_records(
     records: &mut Map<String, Value>,
     sources: &Sources,
-    selected: &BTreeSet<String>,
+    ledger_ids: &BTreeSet<String>,
     compatible: bool,
 ) -> bool {
     let mut linked = HashSet::new();
@@ -508,7 +507,7 @@ fn clean_records(
     let mut mask = Vec::new();
     for (key, row) in records.iter().filter(|(key, _)| valid_id(key)) {
         let id = key.to_ascii_lowercase();
-        if !sources.missing(&id, row, selected, row["archived"] == true) {
+        if !sources.missing(&id, row, ledger_ids.contains(&id), row["archived"] == true) {
             continue;
         }
         if compatible
@@ -627,6 +626,7 @@ pub(super) fn writer_running() -> Result<bool> {
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet)
             .with_cwd(UpdateKind::OnlyIfNotSet),
     );
@@ -634,7 +634,13 @@ pub(super) fn writer_running() -> Result<bool> {
         return Err("Could not check Usage Monitor processes".into());
     }
     for process in system.processes().values() {
-        let executable = process.name().to_string_lossy().to_ascii_lowercase();
+        // Linux names a process after its main thread, which recent Node calls MainThread
+        let executable = process
+            .exe()
+            .and_then(Path::file_name)
+            .unwrap_or_else(|| process.name())
+            .to_string_lossy()
+            .to_ascii_lowercase();
         if !matches!(
             executable.trim_end_matches(".exe"),
             "node" | "nodejs" | "bun"
@@ -765,14 +771,11 @@ mod tests {
             live: [LIVE.to_owned()].into(),
             ..Default::default()
         };
-        assert!(clean_sqlite(
-            &path.canonicalize().unwrap(),
-            &sources,
-            &BTreeSet::new(),
-            || Ok(true),
-        )
-        .unwrap()
-        .is_none());
+        assert!(
+            clean_sqlite(&path.canonicalize().unwrap(), &sources, || Ok(true))
+                .unwrap()
+                .is_none()
+        );
         let db = Connection::open(&path).unwrap();
         let still_private: String = db
             .query_row(
@@ -825,10 +828,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(epoch, "2");
-        let after: Value = serde_json::from_slice(&fs::read(backup).unwrap()).unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
         assert_eq!(after[GONE]["title"], DELETED);
         assert_eq!(after[GONE]["steps"][0], json!({"inputTokens":19}));
         assert_eq!(after[LIVE], backup_row);
+
+        // A SQLite orphan does not authorize masking an IDE record in the migration backup
+        backup_row["appSource"] = "ide".into();
+        let ide_backup = json!({GONE:backup_row}).to_string();
+        fs::write(&backup, &ide_backup).unwrap();
+        sweep(home, || Ok(false)).unwrap();
+        assert_eq!(fs::read_to_string(backup).unwrap(), ide_backup);
     }
 
     #[test]
@@ -871,6 +881,59 @@ mod tests {
             &BTreeSet::new(),
             false
         ));
+    }
+
+    #[test]
+    fn cleans_a_vscode_session_only_when_it_was_selected() {
+        let (mut row, _) = fixture();
+        row["appSource"] = "ide".into();
+        let dir = PathBuf::from("app/conversations");
+        row["localStoreDirs"] = json!([dir]);
+        let mut entries = Map::from_iter([(GONE.into(), row.clone())]);
+        let mut sources = Sources {
+            deleted: [GONE.to_owned()].into(),
+            dirs: [dir].into(),
+            app: true,
+            ..Sources::default()
+        };
+        let ledger_ids = BTreeSet::from([GONE.to_owned()]);
+        for ids in [&BTreeSet::new(), &ledger_ids] {
+            assert!(!clean_records(&mut entries, &sources, ids, false));
+            assert_eq!(entries[GONE], row);
+        }
+        sources.selected.insert(GONE.to_owned());
+        assert!(clean_records(
+            &mut entries,
+            &sources,
+            &BTreeSet::new(),
+            false
+        ));
+        assert_eq!(entries[GONE]["title"], DELETED);
+        assert!(entries[GONE]["steps"][0].get("turnPrompt").is_none());
+        row["appSource"] = "ssh".into();
+        entries.insert(GONE.into(), row);
+        assert!(!clean_records(&mut entries, &sources, &ledger_ids, false));
+    }
+
+    #[test]
+    fn a_truncated_emoji_in_another_record_does_not_block_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(CACHE);
+        let (row, _) = fixture();
+        let live = row.to_string().replace("private title", r"cut \ud83d…");
+        fs::write(&path, format!(r#"{{"{GONE}":{row},"{LIVE}":{live}}}"#)).unwrap();
+        let sources = Sources {
+            live: [LIVE.into()].into(),
+            cli: true,
+            external_complete: true,
+            ..Sources::default()
+        };
+        let cleaned = clean_json_cache(&path, &sources, &BTreeSet::new(), false, || Ok(false));
+        assert!(matches!(cleaned.unwrap(), CacheCleanup::Complete));
+        let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after[GONE]["title"], DELETED);
+        assert_eq!(after[LIVE]["title"], "cut \u{fffd}…");
+        assert_eq!(after[LIVE]["steps"], row["steps"]);
     }
 
     #[test]
@@ -981,6 +1044,7 @@ mod tests {
                     root,
                     ids: [GONE.to_owned()].into(),
                 },
+                &[GONE.to_owned()].into(),
                 || Ok(false),
             )
             .unwrap();

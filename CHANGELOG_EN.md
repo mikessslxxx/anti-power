@@ -4,6 +4,25 @@
 
 ---
 
+## v5.5.1 (2026-11-29)
+
+### Session cleanup
+- Show the number of leftover index entries cleared alongside a deletion. If a temporary folder cannot be removed after commit, count the sessions as deleted, report the remaining folder, and continue follow-up cleanup
+- Fix false CLI-running warnings that could block recovery or cache cleanup while Anti-Power checked `agy --version`
+- Defer incoming `antipower://` session links while previewing, confirming, or deleting sessions, opening the latest one afterward
+
+### Usage records
+- With **Usage Monitor session history** enabled, deleting a VS Code extension session also clears titles and prompts for it and its deleted nested agents once no local copy remains, keeping usage and costs
+- Handle truncated emoji in titles or prompts when cleaning the Usage Monitor cache or ledger and the legacy Anti-Power Usage ledger
+- Ignore symlinked CC Switch profiles when no legacy Anti-Power Usage ledger exists, while still retrying on later scans if a profile is temporarily unreadable
+- On Linux, recognize Usage Monitor running under Node.js when its process name is `MainThread`, so cache cleanup waits for it to exit
+
+### macOS exports and launchers
+- Fix saving Markdown and ZIP exports to exFAT folders without overwriting existing files or leaving empty files on failure
+- Detect already-running VS Code or Antigravity instances in the overlay launcher when Anti-Power is started from their integrated terminal
+
+---
+
 ## v5.5.0 (2026-11-29)
 
 ### Session export

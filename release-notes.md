@@ -1,46 +1,42 @@
-# Release Notes / 发布说明 (v5.5.0)
+# Release Notes / 发布说明 (v5.5.1)
 
-## 会话导出
+## 会话清理
 
-- 会话详情新增 **导出会话**, 支持导出 Markdown 对话正文, 或将会话及子会话的数据, 索引和附件备份为可迁移的 ZIP (`manifest.json` 列出跳过的符号链接)
-- 默认保存到系统下载目录, 支持自选并记住导出目录
+- 删除结果显示一并清理的历史残留索引数. 删除已提交但临时目录无法移除时, 会话计为已删除, 界面提示残留目录, 后续清理继续执行
+- 修复 Anti-Power 检查 `agy --version` 时误报 CLI 正在运行, 导致会话恢复或缓存清理受阻的问题
+- 预览, 确认或执行删除期间收到的 `antipower://` 会话链接延后至操作结束打开 (多次收到时打开最后一个)
 
-## 会话与界面
+## 用量记录
 
-- 识别 Google Antigravity VS Code 扩展会话并在筛选器显示本机版本, 支持从 Usage Monitor 跳转到该会话 (macOS 已验证 1.13.0)
-- 仅索引记录标出所在存储并按同 ID 完整副本推断来源 (缺失或冲突时显示 "来源未知"), 支持一键 **打开完整会话**
-- 完整消息日志不可用时回退读取精简日志 `transcript.jsonl`
-- 新安装默认使用浅色主题; 优化顶栏换行, 最小窗口尺寸调整为 720 × 460
-- 新增侧边栏导航, Usage Monitor 由弹窗改为独立页面, 清理选项和 Magpie 清理移入工具栏 **选项** 菜单
-- 来源筛选显示会话数, 会话列表按今天, 昨天, 近 7 天和更早分组并显示摘要
+- 勾选 **Usage Monitor 会话记录** 后, 删除 VS Code 扩展会话 (含随删子代理) 且无本地副本留存时, 清除其标题和提问并保留用量与费用
+- 修复标题或提问含截断 emoji 时, Usage Monitor 缓存与账本及旧版 Anti-Power Usage 账本清理中断的问题
+- 无旧版 Anti-Power Usage 账本需处理时, 符号链接的 CC Switch 配置档不再导致清理挂起告警; 配置档暂时不可读时仍会在后续扫描重试
+- Linux 上即使 Node.js 进程名显示为 `MainThread`, 也能识别正在运行的 Usage Monitor, 待其退出后再清理缓存
 
-## VS Code 用量监控
+## macOS 导出与启动
 
-- 在 Usage Monitor v1.5.7 面板中点击 **Anti-Power** 可打开当前的本机 VS Code 会话, 已有安装可更新跳转补丁
-- 支持为已验证的 Google Antigravity VS Code 扩展 1.13.0 构建启用状态栏监控, 显示当前会话的输出速度, 首字延迟和上下文占用, 悬停查看各池额度与重置时间
-- macOS 支持从 Anti-Power 启动 VS Code 并挂载聊天区用量胶囊 (需要 Usage Monitor v1.5.7 及以上)
+- 修复向 exFAT 目录导出 Markdown 或 ZIP 失败的问题, 保留已有同名文件且失败时不留空文件
+- 从 VS Code 或 Antigravity 集成终端启动 Anti-Power 时, 挂载启动器能识别已运行的客户端
 
 ---
 
-## Session export
+## Session cleanup
 
-- Add **Export session** in session details to save a Markdown transcript or a portable ZIP backup of the session, nested agents, indexes, and attachments (`manifest.json` lists skipped symlinks)
-- Save exports to the system Downloads folder by default, with a remembered custom folder option
+- Show the number of leftover index entries cleared alongside a deletion. If a temporary folder cannot be removed after commit, count the sessions as deleted, report the remaining folder, and continue follow-up cleanup
+- Fix false CLI-running warnings that could block recovery or cache cleanup while Anti-Power checked `agy --version`
+- Defer incoming `antipower://` session links while previewing, confirming, or deleting sessions, opening the latest one afterward
 
-## Sessions and interface
+## Usage records
 
-- Identify Google Antigravity for VS Code sessions, show the installed extension version in the source filter, and open extension sessions from Usage Monitor links (verified with 1.13.0 on macOS)
-- Show each index-only record's store, infer its origin from matching complete copies ("Unknown origin" when missing or conflicting), and add **Open full session**
-- Fall back to the compact `transcript.jsonl` log when the full transcript is missing or empty
-- Default new installs to the light theme; refine toolbar wrapping, with a minimum window size of 720 × 460
-- Add sidebar navigation, move Usage Monitor to its own page, and move cleanup options and Magpie cleanup into the toolbar **Options** menu
-- Show session counts on source filters, and group the session list into Today, Yesterday, Last 7 days, and Earlier with summaries
+- With **Usage Monitor session history** enabled, deleting a VS Code extension session also clears titles and prompts for it and its deleted nested agents once no local copy remains, keeping usage and costs
+- Handle truncated emoji in titles or prompts when cleaning the Usage Monitor cache or ledger and the legacy Anti-Power Usage ledger
+- Ignore symlinked CC Switch profiles when no legacy Anti-Power Usage ledger exists, while still retrying on later scans if a profile is temporarily unreadable
+- On Linux, recognize Usage Monitor running under Node.js when its process name is `MainThread`, so cache cleanup waits for it to exit
 
-## VS Code usage monitoring
+## macOS exports and launchers
 
-- Open the current local VS Code session using the **Anti-Power** button in Usage Monitor v1.5.7. Existing installations can update the navigation patch
-- Add status bar monitoring for the verified Google Antigravity for VS Code 1.13.0 build, showing output speed, time to first token, and context usage for the current chat, with pool quotas and reset times on hover
-- Launch VS Code on macOS from Anti-Power with the chat quota capsule (requires Usage Monitor v1.5.7 or later)
+- Fix saving Markdown and ZIP exports to exFAT folders without overwriting existing files or leaving empty files on failure
+- Detect already-running VS Code or Antigravity instances in the overlay launcher when Anti-Power is started from their integrated terminal
 
 ---
 

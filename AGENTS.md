@@ -54,6 +54,8 @@ Last checked on macOS against Antigravity App 2.35.2, Antigravity CLI 1.5.18, an
 - After a selected deletion succeeds, clear matching index-only records in other sources and previewed leftover indexes (rechecking artifacts, migration archives, and protection markers across known local stores before commit).
 - Fail without changes when a summary index has an unknown layout.
 - Clean data outside the stores after the stores commit via persisted receipts (`.anti-power-extras-*`, `.anti-power-sync-pending`), retrying unfinished work on later scans and reporting failures as warnings.
+- Replay receipts once store transactions settle, even if removing a temporary directory fails (reported as a warning).
+- Redact Usage Monitor `appSource: "ide"` records only when no local copy remains and a deletion receipt lists the ID in `selected_ids` (selected sessions and their nested agents, never leftover-index cleanup or refresh sweeps).
 - Nested agent runs (`nesting_depth > 0`) go with their parent. Forks stay.
 - List all sessions from the App and CLI stores, including index-only records.
 

@@ -3,8 +3,10 @@
 //! Compatibility with ledgers written by the former bundled plugin
 
 use super::antigravity_clean::{conversation_db_id, store_read_lock, STAGE_PREFIX};
-use super::antigravity_store::{checked_file, checked_path, strict_roots, CLI, DESKTOP};
-use super::cleanup_extras::Cleaned;
+use super::antigravity_store::{
+    checked_file, checked_path, ledger_roots, strict_roots, CLI, DESKTOP,
+};
+use super::cleanup_extras::{parse_node_json, Cleaned};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +51,10 @@ pub(super) fn fold(
         .map(str::to_ascii_lowercase)
         .collect();
     let selected = store_key(home, &cleaned.root)?;
+    // A linked profile only blocks folding when there is a ledger to fold
+    if ledgers(home, &ledger_roots(home)?)?.is_empty() {
+        return Ok(());
+    }
     let mut stores = strict_roots(home, DESKTOP)?;
     stores.extend(strict_roots(home, CLI)?);
     for path in ledgers(home, &stores)? {
@@ -247,8 +253,7 @@ fn read_ledger(path: &Path) -> Result<Map<String, Value>> {
             path.display()
         )
     };
-    let ledger: Map<String, Value> =
-        serde_json::from_reader(fs::File::open(path)?).map_err(|_| invalid())?;
+    let ledger: Map<String, Value> = parse_node_json(&fs::read(path)?).map_err(|_| invalid())?;
     if !ledger.get("version").is_some_and(current_version)
         || !ledger
             .get("sessions")
@@ -561,6 +566,60 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read_to_string(data.join(LEDGER)).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_profile_does_not_block_cleanup_without_a_ledger() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let profiles = home.join(".cc-switch/agy");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::create_dir(home.join("relocated")).unwrap();
+        std::os::unix::fs::symlink(home.join("relocated"), profiles.join("work")).unwrap();
+        let app = home.join(".gemini/antigravity");
+        fs::create_dir_all(&app).unwrap();
+        fold(
+            home,
+            &deletion(&app, GONE),
+            &BTreeSet::from([database(GONE)]),
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retries_the_only_ledger_after_profile_permissions_are_restored() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app = home.join(".gemini/antigravity");
+        fs::create_dir_all(&app).unwrap();
+        let profile = home.join(".cc-switch/agy/work");
+        let store = profile.join("antigravity-cli");
+        let path = ledger_dir(&store).join(LEDGER);
+        let ledger = serde_json::json!({"version":1,"sessions":{GONE:{"store":"app","buckets":[]}},"deleted":[]});
+        fs::write(&path, ledger.to_string()).unwrap();
+        let permissions = fs::metadata(&profile).unwrap().permissions();
+        let clean = || {
+            fold(
+                home,
+                &deletion(&app, GONE),
+                &BTreeSet::from([database(GONE)]),
+            )
+        };
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o000)).unwrap();
+        let lookup = fs::symlink_metadata(&store);
+        let result = clean();
+        fs::set_permissions(profile, permissions).unwrap();
+        // Privileged processes may still traverse the profile
+        if lookup.is_err() {
+            assert!(result.is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), ledger.to_string());
+        }
+        clean().unwrap();
+        assert!(read_ledger(&path).unwrap()["sessions"].get(GONE).is_none());
     }
 
     #[test]

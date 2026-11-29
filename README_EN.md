@@ -65,9 +65,9 @@ Three cleanup options in the toolbar **Options** menu are off by default, and th
 
 - **Antigravity App browser cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. They cannot be filtered by session and may hold session IDs; the Antigravity App rebuilds them, so the next launch is a little slower.
 - **CC Switch sync records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
-- **Usage Monitor session history**: clears titles and prompts for App and CLI sessions with no local copy left across the SQLite ledger, JSON migration backup, and legacy JSON cache, keeping token and cost history. Quit Antigravity clients and standalone Usage Monitor, select this option, and click **Refresh** to clean up previously deleted sessions.
+- **Usage Monitor session history**: once no local copy remains, clears titles and prompts from the SQLite ledger, JSON migration backup, and legacy JSON cache for deleted App and CLI sessions and selected VS Code extension sessions (including nested agents deleted with them), keeping usage and cost history. Quit Antigravity clients and standalone Usage Monitor, then click **Refresh** to finish pending cleanup and sweep previously deleted App and CLI sessions.
 
-App data, CC Switch, and Usage Monitor cleanup runs after session deletion is committed; if it fails, the session stays deleted and the result lists what was not cleaned.
+After session deletion commits, the session counts as deleted even if a temporary folder cannot be removed, and cleanup continues for app data, CC Switch, and Usage Monitor. Any remaining folder or unfinished work is reported and retried on later scans.
 
 Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. Deletion cannot be undone.
 

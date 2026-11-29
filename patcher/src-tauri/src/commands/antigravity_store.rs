@@ -16,14 +16,29 @@ pub(super) const APP_DATA: &str = "AppData/Roaming/Antigravity";
 pub(super) const APP_DATA: &str = ".config/Antigravity";
 
 pub(super) fn roots(home: &Path, provider_id: &str) -> io::Result<Vec<PathBuf>> {
-    store_roots(home, provider_id, false)
+    store_roots(home, provider_id, ProfileScan::Listing)
 }
 
 pub(super) fn strict_roots(home: &Path, provider_id: &str) -> io::Result<Vec<PathBuf>> {
-    store_roots(home, provider_id, true)
+    store_roots(home, provider_id, ProfileScan::RequireAll)
 }
 
-fn store_roots(home: &Path, provider_id: &str, strict: bool) -> io::Result<Vec<PathBuf>> {
+// Linked profiles are outside ledger discovery, but inaccessible directories need a retry
+pub(super) fn ledger_roots(home: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut stores = roots(home, DESKTOP)?;
+    stores.extend(store_roots(home, CLI, ProfileScan::FindLedgers)?);
+    Ok(stores)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileScan {
+    Listing,
+    FindLedgers,
+    RequireAll,
+}
+
+fn store_roots(home: &Path, provider_id: &str, scan: ProfileScan) -> io::Result<Vec<PathBuf>> {
+    let strict = scan == ProfileScan::RequireAll;
     let gemini = home.join(".gemini");
     match provider_id {
         DESKTOP => Ok(vec![gemini.join("antigravity")]),
@@ -70,7 +85,9 @@ fn store_roots(home: &Path, provider_id: &str, strict: bool) -> io::Result<Vec<P
                             root.display()
                         )));
                     }
-                    Err(error) if !strict || error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error)
+                        if scan == ProfileScan::Listing
+                            || error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
             }
