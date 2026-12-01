@@ -8,7 +8,7 @@ use commands::{
     client_versions, configure_export_directory, delete_magpie_probes, delete_sessions,
     export_session_archive, export_session_markdown, get_export_directory, install_plugin,
     launch_antigravity, launch_vscode_overlay, load_session_messages, plugin_status,
-    preview_magpie_probes, preview_orphan_indexes, refresh_plugin_links, scan_sessions,
+    preview_magpie_probes, preview_session_deletion, refresh_plugin_links, scan_sessions,
     set_vscode_quota_patch, stop_orphan_hub, uninstall_plugin,
 };
 use tauri::Manager;
@@ -63,7 +63,7 @@ pub fn run() {
             configure_export_directory,
             export_session_markdown,
             export_session_archive,
-            preview_orphan_indexes,
+            preview_session_deletion,
             preview_magpie_probes,
             delete_magpie_probes,
             delete_sessions,

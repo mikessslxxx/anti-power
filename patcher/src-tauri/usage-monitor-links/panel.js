@@ -1,5 +1,5 @@
 // Mounted once per panel, including panels rendered inside a shadow root
-{
+try {
   const header = shellEl.querySelector('.session-right') || shellEl.querySelector('header');
   const settings = shellEl.querySelector('.cloud-actions-row') || shellEl.querySelector('.settings-view-root');
   function targetForSession(state, bridge) {
@@ -59,4 +59,6 @@
   }
   addLink(header, true);
   addLink(settings, false);
+} catch (error) {
+  console.warn('Anti-Power links', error);
 }

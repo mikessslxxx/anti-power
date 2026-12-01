@@ -1,512 +1,547 @@
-# 更新日志
+# Changelog
 
-[English](CHANGELOG_EN.md) | 中文
+English | [中文](CHANGELOG_ZH.md)
+
+---
+
+## v5.6.0 (2026-12-01)
+
+### Session cleanup
+- Preview nested subagents and related index-only records in other sources before deletion, asking again if more appear after confirmation
+- Fix incomplete deletions or stalled follow-up cleanup when `history.jsonl` has damaged rows, while keeping identifiable rows from other sessions
+- Unrelated malformed caches or indexes (window state, CC Switch, Usage Monitor) and single damaged cleanup records no longer block remaining cleanup
+- Interrupted cleanup recovery restores session files before reporting cache conflicts; a leftover temporary folder no longer blocks new deletions
+- Warn when a store or CC Switch profile cannot be read while still listing other sessions; also report cleanup recovery and Magpie lookup errors
+- Honor Usage Monitor migration protection markers inside CC Switch profiles so referenced source attachments are not deleted
+- List sessions remaining only in the parent-child index as index-only records
+
+### Usage records
+- Keep Usage Monitor titles and prompts on refresh for sessions still indexed by the legacy Antigravity IDE
+
+### Session export
+- Damaged history rows from other sessions (including non-UTF-8 bytes) no longer break ZIP exports, while damage in the selected session is reported; exports and deletions now match session IDs case-insensitively
+
+### Usage Monitor
+- Skip the Anti-Power buttons with a notice if the navigation patch no longer matches upstream code, without blocking installs or built-in updates; button script errors no longer affect the panel
+- Use separate connect and read timeouts for downloads to improve installation on slow networks
+- Uninstalling no longer fails if a temporary folder cannot be removed; leftovers are cleaned up on the next install or uninstall
+- Localize the uninstall confirmation buttons
+
+### Interface
+- Nest collapsible subagents under their parent session with filtering, final report viewing and export, parent/root navigation, and subagent shortcuts; source tabs become a segmented control
+- Render `file://` links to network shares as plain text and recheck local paths before opening, preventing credential leaks on Windows
+- Hide the unusable **Show in file manager** button for index-only sessions
+- Clear stale warnings and pending notices when a refresh fails
+- **Download** in **About** now opens the latest release page
+
+### Build
+- Lock the Vite dev port to avoid loading another service; verify release tag versions, default workflow permissions to read-only, standardize LF endings, and add `npm test`
 
 ---
 
 ## v5.5.2 (2026-11-30)
 
-### 会话清理
-- macOS 上打开会话管理或点击 **刷新** 时, 显示 VS Code 退出后残留的 Antigravity 后台进程和 PID. 在支持的 macOS 版本上, 可点击 **停止后台进程** 并确认, 通过进程身份和连接检查后请求退出, 随后自动刷新列表
-- 会话删除被拦截时, 显示阻塞清理的进程名称和 PID
+### Session cleanup
+- On macOS, opening session management or clicking **Refresh** shows the PIDs of Antigravity background processes left after VS Code quits. On supported macOS versions, select **Stop background process** and confirm. Anti-Power checks process identity and client connections before requesting shutdown, then refreshes the list
+- Show the names and PIDs of processes that block session deletion
 
 ---
 
 ## v5.5.1 (2026-11-29)
 
-### 会话清理
-- 删除结果显示一并清理的历史残留索引数. 删除已提交但临时目录无法移除时, 会话计为已删除, 界面提示残留目录, 后续清理继续执行
-- 修复 Anti-Power 检查 `agy --version` 时误报 CLI 正在运行, 导致会话恢复或缓存清理受阻的问题
-- 预览, 确认或执行删除期间收到的 `antipower://` 会话链接延后至操作结束打开 (多次收到时打开最后一个)
+### Session cleanup
+- Show the number of leftover index entries cleared alongside a deletion. If a temporary folder cannot be removed after commit, count the sessions as deleted, report the remaining folder, and continue follow-up cleanup
+- Fix false CLI-running warnings that could block recovery or cache cleanup while Anti-Power checked `agy --version`
+- Defer incoming `antipower://` session links while previewing, confirming, or deleting sessions, opening the latest one afterward
 
-### 用量记录
-- 勾选 **Usage Monitor 会话记录** 后, 删除 VS Code 扩展会话 (含随删子代理) 且无本地副本留存时, 清除其标题和提问并保留用量与费用
-- 修复标题或提问含截断 emoji 时, Usage Monitor 缓存与账本及旧版 Anti-Power Usage 账本清理中断的问题
-- 无旧版 Anti-Power Usage 账本需处理时, 符号链接的 CC Switch 配置档不再导致清理挂起告警; 配置档暂时不可读时仍会在后续扫描重试
-- Linux 上即使 Node.js 进程名显示为 `MainThread`, 也能识别正在运行的 Usage Monitor, 待其退出后再清理缓存
+### Usage records
+- With **Usage Monitor session history** enabled, deleting a VS Code extension session also clears titles and prompts for it and its deleted nested agents once no local copy remains, keeping usage and costs
+- Handle truncated emoji in titles or prompts when cleaning the Usage Monitor cache or ledger and the legacy Anti-Power Usage ledger
+- Ignore symlinked CC Switch profiles when no legacy Anti-Power Usage ledger exists, while still retrying on later scans if a profile is temporarily unreadable
+- On Linux, recognize Usage Monitor running under Node.js when its process name is `MainThread`, so cache cleanup waits for it to exit
 
-### macOS 导出与启动
-- 修复向 exFAT 目录导出 Markdown 或 ZIP 失败的问题, 保留已有同名文件且失败时不留空文件
-- 从 VS Code 或 Antigravity 集成终端启动 Anti-Power 时, 挂载启动器能识别已运行的客户端
+### macOS exports and launchers
+- Fix saving Markdown and ZIP exports to exFAT folders without overwriting existing files or leaving empty files on failure
+- Detect already-running VS Code or Antigravity instances in the overlay launcher when Anti-Power is started from their integrated terminal
 
 ---
 
 ## v5.5.0 (2026-11-29)
 
-### 会话导出
-- 会话详情新增 **导出会话**, 支持导出 Markdown 对话正文, 或将会话及子会话的数据, 索引和附件备份为可迁移的 ZIP (`manifest.json` 列出跳过的符号链接)
-- 默认保存到系统下载目录, 支持自选并记住导出目录
+### Session export
+- Add **Export session** in session details to save a Markdown transcript or a portable ZIP backup of the session, nested agents, indexes, and attachments (`manifest.json` lists skipped symlinks)
+- Save exports to the system Downloads folder by default, with a remembered custom folder option
 
-### 会话与界面
-- 识别 Google Antigravity VS Code 扩展会话并在筛选器显示本机版本, 支持从 Usage Monitor 跳转到该会话 (macOS 已验证 1.13.0)
-- 仅索引记录标出所在存储并按同 ID 完整副本推断来源 (缺失或冲突时显示 "来源未知"), 支持一键 **打开完整会话**
-- 完整消息日志不可用时回退读取精简日志 `transcript.jsonl`
-- 新安装默认使用浅色主题; 优化顶栏换行, 最小窗口尺寸调整为 720 × 460
-- 新增侧边栏导航, Usage Monitor 由弹窗改为独立页面, 清理选项和 Magpie 清理移入工具栏 **选项** 菜单
-- 来源筛选显示会话数, 会话列表按今天, 昨天, 近 7 天和更早分组并显示摘要
+### Sessions and interface
+- Identify Google Antigravity for VS Code sessions, show the installed extension version in the source filter, and open extension sessions from Usage Monitor links (verified with 1.13.0 on macOS)
+- Show each index-only record's store, infer its origin from matching complete copies ("Unknown origin" when missing or conflicting), and add **Open full session**
+- Fall back to the compact `transcript.jsonl` log when the full transcript is missing or empty
+- Default new installs to the light theme; refine toolbar wrapping, with a minimum window size of 720 × 460
+- Add sidebar navigation, move Usage Monitor to its own page, and move cleanup options and Magpie cleanup into the toolbar **Options** menu
+- Show session counts on source filters, and group the session list into Today, Yesterday, Last 7 days, and Earlier with summaries
 
-### VS Code 用量监控
-- 在 Usage Monitor v1.5.7 面板中点击 **Anti-Power** 可打开当前的本机 VS Code 会话, 已有安装可更新跳转补丁
-- 支持为已验证的 Google Antigravity VS Code 扩展 1.13.0 构建启用状态栏监控, 显示当前会话的输出速度, 首字延迟和上下文占用, 悬停查看各池额度与重置时间
-- macOS 支持从 Anti-Power 启动 VS Code 并挂载聊天区用量胶囊 (需要 Usage Monitor v1.5.7 及以上)
+### VS Code usage monitoring
+- Open the current local VS Code session using the **Anti-Power** button in Usage Monitor v1.5.7. Existing installations can update the navigation patch
+- Add status bar monitoring for the verified Google Antigravity for VS Code 1.13.0 build, showing output speed, time to first token, and context usage for the current chat, with pool quotas and reset times on hover
+- Launch VS Code on macOS from Anti-Power with the chat quota capsule (requires Usage Monitor v1.5.7 or later)
 
 ---
 
 ## v5.4.3 (2026-11-27)
 
-### 会话清理
-- 识别 Usage Monitor 1.5.6 清理迁移归档后保留的 `.protected.json` 保护标记, 拒绝删除源端残留并跳过其历史残留索引, 保留迁入会话可能引用的附件
+### Session cleanup
+- Recognize `.protected.json` markers left by Usage Monitor 1.5.6 after pruning migration archives, refusing to delete source leftovers and skipping their leftover indexes so migrated sessions keep their attachments
 
 ---
 
 ## v5.4.2 (2026-11-25)
 
-### 会话清理
-- 支持 Usage Monitor 1.5.5 的 SQLite 账本和 JSON 迁移备份, 清除已删会话的标题与提问, 保留用量和费用
-- 勾选 **Usage Monitor 会话记录** 后点击 **刷新**, 可补扫已删会话
+### Session cleanup
+- Support Usage Monitor 1.5.5's SQLite ledger and JSON migration backup, clearing titles and prompts for deleted sessions while keeping usage and costs
+- Select **Usage Monitor session history** and click **Refresh** to clean up previously deleted sessions
 
 ---
 
 ## v5.4.1 (2026-11-24)
 
-### 会话清理
-- 新增 **清理 Magpie 模型探测会话**, 可预览并批量删除 Magpie 独立 agy 存储中的空探测会话及其索引, 保留正常会话
-- 优先使用 `AGY_BRIDGE_GEMINI_DIR` 指定的独立存储, 未设置时使用 Magpie 默认路径
+### Session cleanup
+- Add **Clean Magpie model probes** to preview and batch-delete empty probe sessions and their indexes from Magpie's separate agy store, keeping regular sessions
+- Use the separate store configured in `AGY_BRIDGE_GEMINI_DIR` when set, or Magpie's default location otherwise
 
-### 界面
-- Magpie 清理按钮与刷新按钮右对齐; 窄窗口中清理选项自动换行, 最小窗口尺寸调整为 640 × 460
+### Interface
+- Align the Magpie cleanup and Refresh buttons on the right; wrap cleanup options in narrow windows, with a minimum window size of 640 × 460
 
 ---
 
 ## v5.4.0 (2026-11-24)
 
-### 界面
-- 顶部工具栏加双栏卡片布局, 深浅主题配色改为深蓝, 砖红, 铜棕
-- 会话来源改为分段切换并显示本机 App 和 CLI 版本; 会话列表在标题下方显示来源, 时间和项目; 支持隐藏仅索引会话 (按完整 ID 搜索时仍显示)
-- 会话详情支持在文件管理器中显示项目目录和会话文件
+### Interface
+- Redesign the window with a toolbar above two cards and a navy, rust, and bronze palette across dark and light themes
+- Switch session sources with a segmented control showing installed App and CLI versions, and list each session's source, time, and project under its title; add a toggle to hide index-only sessions (full-ID search still shows matches)
+- Reveal the project directory and session file in the file manager from session details
 
-### 会话内容
-- 助手回复按 Markdown 渲染 (标题, 列表, 任务列表, 表格, 代码块); 原始 HTML 显示为文本, 不加载远程图片
-- 本地文件链接显示为标签, 点击可在文件管理器中定位; 网页链接用系统浏览器打开
-- 用户消息改为右侧气泡, 连续回复合并显示; 长消息默认折叠, 离开底部时可跳到最新消息
+### Conversation view
+- Render assistant replies as Markdown (headings, lists, task lists, tables, code blocks); show raw HTML as text and never load remote images
+- Render local file links as chips that reveal in the file manager, and open web links in the system browser
+- Show user messages as right-aligned bubbles and group consecutive replies; collapse long messages by default and offer a jump to the latest message when scrolled away
 
-### 会话清理
-- 删除完整会话后一并清理其他来源中同 ID 的仅索引记录, 并在确认后清理各本地来源均无会话文件, 附件和迁移归档的历史残留索引
-- Usage Monitor 完整迁移会话后拒绝删除源端残留, 以保留迁入会话可能引用的附件; 迁移失败的归档不影响删除, 自定义 `--data-dir` 不在检查范围内
+### Session cleanup
+- Clear matching index-only records in other sources after deleting a complete session, and clear confirmed leftover indexes that have no session files, attachments, or migration archive in any local source
+- Refuse to delete source leftovers after a full Usage Monitor migration so migrated sessions keep their attachments; archives from failed moves do not block deletion, and custom `--data-dir` paths are not checked
 
 ---
 
 ## v5.3.0 (2026-11-22)
 
-### 用量插件
-- 标题栏弹窗改为从 GitHub 下载安装或卸载上游 [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 最新正式版; 在 Antigravity 的 **Customizations → Installed** 中启用后可查看缓存命中率及账号的 5 小时和每周额度
-- 安装时为官方插件添加两个 Anti-Power 按钮: 面板顶栏打开当前本地会话, 设置页打开 **Usage Monitor** 弹窗; 插件通过内置 ZIP 更新时会重新应用按钮补丁
-- 卸载保留 Antigravity 数据目录中的设置和用量历史; 若安装目录含 Git 仓库或插件本地数据, 会备份整个目录并显示保存位置
-- 从 v5.1–5.2 切换时, 可先用旧版卸载 Anti-Power Usage 以还原 CLI 状态栏; 原账本保留在本机, Usage Monitor 不会导入
+### Usage Monitor
+- Install or uninstall the latest official [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) release from GitHub via the title bar dialog; enable it under **Customizations → Installed** in Antigravity to view cache hit rates and 5-hour/weekly quotas
+- Add two Anti-Power buttons to the official plugin on install: the panel header opens the current local session, and Settings opens the **Usage Monitor** dialog; the built-in ZIP updater reapplies them
+- Keep settings and usage history in Antigravity's data directory on uninstall; back up the plugin folder and report its path when it contains a Git checkout or local plugin data
+- When switching from v5.1–5.2, uninstall Anti-Power Usage with the older Anti-Power first to restore its CLI status line; the existing ledger stays on disk and is not imported
 
-### 会话清理
-- 新增默认关闭的 **Usage Monitor 会话记录** 选项: 清除已无本地副本会话的缓存标题与提问并保留用量和费用; 已安装的插件具备匹配的独立用量记录时移除原对话条目
+### Session cleanup
+- Add an optional **Usage Monitor session history** cleanup that clears cached titles and prompts for sessions with no local copy left while preserving token counts and costs, removing the entry when the installed plugin has a matching independent usage record
 
 ---
 
 ## v5.2.1 (2026-11-22)
 
-### Anti-Power Usage 用量插件
-- 修复 Antigravity App 启用顶栏挂载后不显示用量指标的问题: 窗口右上角显示当前会话的输出速度, 首字延迟和上下文占比, 随会话切换更新, 收起侧栏后仍可见
-- CLI 状态栏分别保留当前会话最近一次实测的速度和首字延迟, 暂无测速时显示活动状态; 新会话建库完成前跳过读取以避免争锁
+### Anti-Power Usage
+- Fix the missing title-bar usage strip in the Antigravity App: each window's upper-right corner shows the current conversation's output speed, time to first token, and context usage, following conversation switches and staying visible with the side panel closed
+- Keep the current conversation's latest measured speed and first-token latency in the CLI status line, showing the activity state until speed is available; skip uninitialized SQLite files to avoid lock contention
 
 ---
 
 ## v5.2.0 (2026-11-22)
 
-### Anti-Power Usage 用量插件
-- 修复 Antigravity App 侧栏打开显示空白的问题; 窄侧栏中会话和请求明细按字段分行显示, 图表随宽度自适应
-- 当前会话指标栏显示最近一次模型请求的速度, 首字延迟和上下文占比, 展开可查看已用 token, 窗口上限和分类构成 (会话压缩后按保留内容和摘要计算)
-- Antigravity CLI 状态栏居中显示这三项指标, 两侧保留快捷键提示与模式, 模型, 推理档位; macOS 和 Linux 安装时自动为已有 CLI 配置 (已有其他配置或已关闭时需勾选替换, 卸载时自动还原)
+### Anti-Power Usage
+- Fix a blank side panel in the Antigravity App; narrow panels show session and request details as labeled fields, and charts resize with the panel
+- Show the latest request's speed, time to first token, and context utilization in the session strip; expand for used tokens, window limit, and category breakdown (accounting for retained content and summary after compaction)
+- Center the same three metrics in the Antigravity CLI footer between the shortcut hint and the active mode, model, and effort; on macOS and Linux, installing configures an existing CLI profile unless another or disabled status line is set (opt in to replace, restored on uninstall)
 
-### 客户端版本与启动
-- 会话来源选择器显示本机检测到的 Antigravity App 和 Antigravity CLI 版本
-- macOS 用量插件弹窗新增 **启动 Antigravity 并启用挂载**: 退出 App 后以本机随机调试端口启动, 供桌面顶栏挂载使用 (侧栏和 CLI 状态栏无需此项)
+### Client versions and launch options
+- Show detected Antigravity App and Antigravity CLI versions in the session source selector
+- Add **Launch Antigravity with debugging** on macOS: quit the app and launch with a random loopback debugging port for desktop overlays (the side panel and CLI status line work without it)
 
 ---
 
 ## v5.1.0 (2026-11-22)
 
-### 用量插件
-- 随附 **Anti-Power Usage**: 从标题栏弹窗安装, 升级, 卸载或更新价格表, 在 Antigravity App 的 **Customizations → Installed** 中启用; 卸载保留已记录用量
-- 后台自动采集本地请求, 可在侧边栏按日期, 模型, 来源或会话查看 token 用量, 缓存命中率和估算费用, 并展开查看每轮输入, 回复, 思考, 工具调用, 首字延迟和输出速度 (对话正文按需从本机库读取)
-- 同一会话的多个本地副本合并计量; 删除最后一份副本后, 已记录用量和费用并入匿名的 "已删除会话" (外部移走文件在确认缺失满 60 秒后归并)
+### Usage Plugin
+- Bundle **Anti-Power Usage**: install, upgrade, uninstall, or update prices from the title bar dialog, then enable under **Customizations → Installed** in the Antigravity App; uninstalling preserves recorded usage
+- Collect local requests in the background and view token usage, cache hit rate, and estimated cost by date, model, source, or session; open a session to inspect each turn's prompt, reply, thinking, tool calls, time to first token, and output speed (content is read on demand from local stores)
+- Count multiple local copies of a session once, and fold recorded usage and cost into anonymous "Deleted sessions" totals after the last copy is deleted (or confirmed missing for 60 seconds)
 
-### 会话清理
-- 勾选 **CC Switch 同步记录** 时一并清理本地存储中已消失会话在 CC Switch 主库和备份中的残留同步进度 (保留用量和费用历史); 支持在 CC Switch 运行时清理, 退出后刷新即可完成复查
-- 删除会话后若窗口状态, 用量汇总, 缓存或同步记录未清理完, 重新打开 Anti-Power 或刷新列表会继续处理
+### Session Cleanup
+- **CC Switch sync records** also clears leftover sync cursors for sessions already gone from local stores across the main database and backups (preserving usage and cost history), and works while CC Switch is open (refresh after it exits to finish verification)
+- Reopening Anti-Power or refreshing the session list retries any unfinished window state, usage ledger, cache, or sync cleanup
 
-### 许可证
-- 自 v5.1.0 起采用 GPL-3.0-only; v5.0.1 及更早版本的 MIT 声明保留在 `LICENSE-MIT`, 插件上游来源见 `plugin/NOTICE.md`
+### License
+- Switch to GPL-3.0-only starting with v5.1.0; the MIT notice for v5.0.1 and earlier stays in `LICENSE-MIT`, and upstream plugin credits are in `plugin/NOTICE.md`
 
 ---
 
 ## v5.0.1 (2026-11-20)
 
-### 新功能
-- 删除会话时一并清理插件 `sidecar_data/` 下的事件, Usage Monitor 缓存条目和相关日志行, 与会话文件在同一可恢复清理中提交
-- 同步清理 Antigravity App `app_storage.json` 中的窗口布局和侧栏状态
-- 新增两个默认关闭的可选项, 勾选状态会被记住:
-  - **CC Switch 同步记录**: 删除 `~/.cc-switch/` 下的 `cc-switch.db` 及 `backups/*.db` 中的会话文件同步进度, 保留用量和费用历史 (需先退出 CC Switch)
-  - **Antigravity App 浏览器缓存**: 清空 `Cache/` 和 `Code Cache/`, 其中可能留有会话 ID, 会自动重建
-- 应用数据目录和 CC Switch 的清理若失败, 会话不会回滚, 结果中会列出未清理项
+### New Features
+- Deleting a session also removes its plugin `sidecar_data/` events, Usage Monitor cache entry, and matching log lines as part of the same recoverable cleanup
+- Also removes the session's window layout and side panel state from the Antigravity App's `app_storage.json`
+- Two new options, off by default and remembered:
+  - **CC Switch sync records**: removes session file sync progress from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/`, keeping usage and cost history (quit CC Switch first)
+  - **Antigravity App browser cache**: empties `Cache/` and `Code Cache/`, which can hold session IDs and are rebuilt automatically
+- If app data or CC Switch cleanup fails, the session stays deleted and the result lists what was not cleaned
 
 ---
 
 ## v5.0.0 (2026-11-19)
 
-### 新功能
-- 项目转为 Antigravity App 和 Antigravity CLI (`agy`) 的本地会话管理工具, 支持查看, 搜索, 单条和批量删除
-- 按来源和会话 ID 清理会话正文, 日志, 注解, 占用锁, 摘要数据库, 全文索引 (删除后重建 FTS5, 压缩数据库并执行 WAL 检查点), protobuf 摘要索引, 最近会话, 摘要缓存和 Antigravity CLI 输入历史, 清理后 CC Switch 不再列出
-- 支持清理中断后的自动恢复: 重新打开应用或刷新列表时, 已提交的清理继续收尾, 未提交的清理自动还原
-- 列出并可清理只剩索引的残留记录, 包括只存在于 protobuf 摘要索引里的记录
-- 批量删除时每个存储目录只处理一遍, 单条失败不影响同批其他会话
-- 识别 CC Switch 的 Antigravity CLI 配置目录
+### New Features
+- Anti-Power is now a local session manager for the Antigravity App and the Antigravity CLI (`agy`): browse, search, and delete single or multiple sessions
+- Scoped cleanup removes conversation data, logs, annotations, presence lock, summary database rows, full-text index (with FTS5 rebuild, database compaction, and WAL checkpoint), protobuf summary index entries, recent-session/summary caches, and Antigravity CLI prompt history entries for one source and session ID, so CC Switch no longer lists the session
+- Automatic recovery for interrupted cleanups: reopening the app or refreshing the list finalizes committed deletions and restores uncommitted ones
+- Lists and cleans index-only leftovers, including records present only in the protobuf summary index
+- Batch deletion cleans each store in one pass, and one failed session does not block the rest of the batch
+- Detects CC Switch profile directories for the Antigravity CLI
 
-### 移除
-- 侧边栏和 Manager 补丁 (Markdown 复制, LaTeX, Mermaid, 表格配色), 补丁安装器和脚本. Google Antigravity 已内置相关能力, 需要补丁请使用 v4.0.0
-- Claude Code, Codex, Gemini CLI, OpenCode, OpenClaw 的对话浏览和缓存清理
+### Removed
+- Sidebar and Manager patches (Markdown copy, LaTeX, Mermaid, table colors), the patch installer, and the scripts. Google Antigravity now handles these natively; use v4.0.0 if you need the patches
+- Session browsing and cache cleanup for Claude Code, Codex, Gemini CLI, OpenCode, and OpenClaw
 
-### 依赖
-- 升级到 Tauri 2.12, Vite 8, TypeScript 6, vue-i18n 11, rusqlite 0.43, sysinfo 0.40
-- 移除 Tailwind CSS, 改用轻量基础样式重置
-- 需要 Node.js 22.12+ 和 Rust 1.95+
+### Dependencies
+- Upgraded to Tauri 2.12, Vite 8, TypeScript 6, vue-i18n 11, rusqlite 0.43, and sysinfo 0.40
+- Removed Tailwind CSS in favor of a minimal base style reset
+- Requires Node.js 22.12+ and Rust 1.95+
 
-### 文档
-- README / Changelog / Release Notes 同步至 v5.0.0, 已核对版本更新至 Antigravity App 2.33.0 与 Antigravity CLI 1.5.12 (macOS)
+### Documentation
+- Synced README / Changelog / Release Notes to v5.0.0; verified against Antigravity App 2.33.0 and Antigravity CLI 1.5.12 on macOS
 
 ---
 
 ## v4.0.0 (2026-05-23)
 
-### 新功能
-- 识别新版 `Antigravity IDE` 的安装路径和数据目录命名，覆盖 Windows、macOS、Linux 及安装和清理脚本
-- 支持版本更新至 `Antigravity IDE v2.0.6`
+### New Features
+- Detects new `Antigravity IDE` install paths and data directory names on Windows, macOS, and Linux, including in install and cleanup scripts
+- Updated the supported version to `Antigravity IDE v2.0.6`
 
-### 优化
-- 优化 Sidebar/Manager 的消息内容识别, 兼容新版 DOM 结构并减少对输入框, 按钮等控制区的误绑定
-- 复制包含 KaTeX/MathJax 公式的选区时自动还原 LaTeX 源码, 旧版侧边栏, 新版侧边栏和 Manager 一致生效
-- 清理工具新增对 `.gemini/antigravity-ide` 对话缓存目录的支持
+### Improvements
+- Improved Sidebar/Manager message content discovery for newer DOM structures and reduced accidental binding inside inputs, buttons, and control areas
+- Copying a selection that contains KaTeX/MathJax formulas now restores their LaTeX source in both Sidebar variants and the Manager
+- Cleanup now also covers `.gemini/antigravity-ide` conversation cache directories
 
-### 修复
-- 修复新版 IDE 缺少旧版 `extensions/antigravity` 目录时安装校验过严的问题
+### Fixes
+- Fixed overly strict install validation for newer IDE builds without the legacy `extensions/antigravity` directory
 
-### 文档
-- README/Changelog/Release Notes 同步至 v4.0.0
-- README 支持的 Antigravity IDE 版本更新至 v2.0.6
+### Documentation
+- Synced README/Changelog/Release Notes to v4.0.0
+- Updated the supported Antigravity IDE version in README to v2.0.6
 
 ---
 
 ## v3.3.2 (2026-03-13)
 
-### 修复
-- 修复最新 Antigravity + 最新插件激活后 Manager 显示异常 (图标文字化, 布局异常), 同步 `workbench-jetski-agent.html` 入口模板的 CSP/Trusted Types 与上游保持一致
-- 同步新版侧边栏 `workbench.html` 入口模板 CSP 白名单, 避免同类字体/图标资源策略变更导致的异常
+### Fixes
+- Fixed abnormal Manager UI rendering on the latest Antigravity (icons showing raw ligature names and layout issues) by syncing the patched `workbench-jetski-agent.html` CSP/Trusted Types allowlists to upstream
+- Synced modern Sidebar `workbench.html` CSP allowlists to upstream to prevent similar font/icon resource regressions
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.3.2
+### Documentation
+- Synced README/Changelog/Release Notes to v3.3.2
 
 ---
 
 ## v3.3.1 (2026-03-10)
 
-### 修复
-- 修复侧边栏, Manager 与旧版侧边栏中代码块字号的回归问题; 当面板自定义字号小于编辑器字号时, 代码块现在会优先跟随面板字号, 不再被更大的编辑器字号锁定
+### Fixes
+- Fixed the code-block font-size regression in the modern Sidebar, Manager, and legacy Sidebar. When the panel custom font size is smaller than the editor font size, code blocks now respect the panel font size instead of being locked to the larger editor size
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.3.1
-- README 支持的 Antigravity 版本更新至 v1.20.5
+### Documentation
+- Synced README/Changelog/Release Notes to v3.3.1
+- Updated supported Antigravity version in README to v1.20.5
 
 ---
 
 ## v3.3.0 (2026-03-09)
 
-### 新功能
-- 安装器新增对话浏览器, 支持查看与删除 Claude Code, Codex, Gemini CLI, OpenCode, OpenClaw 的本地对话记录
-- 支持选择多条对话并批量删除
+### New Features
+- Added a Session Viewer to the installer for viewing and deleting local conversations from Claude Code, Codex, Gemini CLI, OpenCode, and OpenClaw
+- Added batch deletion for selected sessions
 
-### 优化
-- 清理工具新增对 OpenCode 和 OpenClaw 的支持
-- 侧边栏与 Manager 的代码块字号现在会跟随面板字号与编辑器字号, 提升不同字号配置下的代码可读性
-- 补充高亮代码节点样式覆盖, 统一旧版侧边栏, 新版侧边栏与 Manager 的代码显示效果
+### Improvements
+- Added OpenCode and OpenClaw support to the cleanup tool
+- Code block font size in the Sidebar and Manager now follows the panel font size and editor font size for better readability under custom size settings
+- Expanded highlighted-code style coverage so legacy Sidebar, modern Sidebar, and Manager keep consistent code rendering
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.3.0
-- README 支持的 Antigravity 版本更新至 v1.20.4
+### Documentation
+- Synced README/Changelog/Release Notes to v3.3.0
+- Updated supported Antigravity version in README to v1.20.4
 
 ---
 
 ## v3.2.3 (2026-03-02)
 
-### 优化
-- Windows 清理工具新增 `sqlite3` 可执行文件自动解析, 除 PATH 外支持 Chocolatey/Git for Windows/Scoop/WinGet 常见安装路径
-- 启动时优先对已保存的 Antigravity 路径做规范化与状态刷新, 减少路径已配置但状态未回填的问题
+### Improvements
+- Windows cleaning now auto-resolves the `sqlite3` executable, with support for common install locations beyond PATH (Chocolatey/Git for Windows/Scoop/WinGet)
+- On startup, the installer now normalizes the saved Antigravity path and refreshes install state first, reducing path-state mismatch issues
 
-### 修复
-- 自动检测路径失败时, 保留用户已保存路径, 避免启动后路径输入被清空
+### Fixes
+- Preserved the user-saved path when auto-detection fails, preventing the path field from being cleared on launch
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.2.3
+### Documentation
+- Synced README/Changelog/Release Notes to v3.2.3
 
 ---
 
 ## v3.2.2 (2026-02-27)
 
-### 优化
-- 复制提取新增内联 Markdown 语义保留, 支持加粗/斜体/删除线/链接/行内代码
-- 新增段落/块引用/水平分割线/显式换行转换规则, 提升复杂内容复制可读性
-- 当内容包含内联格式时禁用原始文本缓存直出, 避免格式丢失
-- 空行策略改为最多合并为一个空行, 保留段落与标题结构
+### Improvements
+- Added inline Markdown semantic preservation in copy extraction, including bold/italic/strikethrough/links/inline code
+- Added conversion rules for paragraphs/blockquotes/horizontal rules/explicit line breaks to improve readability for complex copied content
+- Disabled raw-text fast path when inline formatting exists to avoid losing formatting
+- Updated blank-line handling to collapse consecutive empty lines to at most one while preserving paragraph and heading structure
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.2.2
-- README 支持的 Antigravity 版本更新至 v1.19.6
+### Documentation
+- Synced README/Changelog/Release Notes to v3.2.2
+- Updated supported Antigravity version in README to v1.19.6
 
 ---
 
 ## v3.2.1 (2026-02-26)
 
-### 优化
-- LaTeX 渲染支持流式增量更新重渲染, 避免内容变化后无法刷新
-- 修复 `$...$` 公式内 `_`/`__` 被 Markdown 强调标签拆分导致的下划线丢失
-- Mermaid/KaTeX 资源加载失败后不再缓存失败状态, 后续扫描可自动重试
-- 复制反馈定时器去重, 减少连续点击时按钮状态闪烁
-- 移除 Sidebar/Manager Mermaid 调试日志, 降低控制台噪音
+### Improvements
+- LaTeX rendering now supports re-render on streaming incremental updates, avoiding stale output after content changes
+- Restored `_`/`__` inside `$...$` formulas when Markdown emphasis tags split underscore tokens
+- Mermaid/KaTeX load failures are no longer cached, so later scans can retry automatically
+- Deduplicated copy-success timers to reduce button flicker on rapid clicks
+- Removed Sidebar/Manager Mermaid debug logs to reduce console noise
 
-### 修复
-- 修复 Sidebar Mermaid Trusted Types policy 名称, 与 `sidebarPanel` CSP 白名单对齐
-- 修复 Unix 临时脚本/临时目录命名冲突风险, 提高并发与重复安装稳定性
-- 卸载恢复后自动清理 `.bak` 备份文件, 避免残留
-- 配置路径获取新增 `~/.config` 回退, 提升 Linux 环境兼容性
+### Fixes
+- Fixed Sidebar Mermaid Trusted Types policy name to match the `sidebarPanel` CSP allowlist
+- Fixed Unix temp script/temp directory naming collision risks for better repeated install stability
+- Auto-clean `.bak` backup files after uninstall restore
+- Added `~/.config` fallback when resolving config path for better Linux compatibility
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.2.1
+### Documentation
+- Synced README/Changelog/Release Notes to v3.2.1
 
 ---
 
 ## v3.2.0 (2026-02-24)
 
-### 新功能
-- 适配 Antigravity 新版侧边栏入口, 根据 `product.json` 中 `ideVersion` 自动切换旧版/新版补丁路径
+### New Features
+- Adapted to the new Antigravity sidebar entry, with automatic legacy/modern patch path switching based on `ideVersion` in `product.json`
 
-### 优化
-- 安装器界面新增 Antigravity 版本号显示
-- 确认安装弹窗根据侧边栏入口模式动态展示变更文件
-- 新版侧边栏样式与 Manager 样式对齐, 修复复制按钮显示细节
-- 修复补丁状态回填逻辑, 避免仅安装单模块时误判另一模块为启用
+### Improvements
+- Added Antigravity version display in the installer UI
+- Confirmation modal now shows file changes dynamically based on sidebar entry mode
+- Aligned modern sidebar styles with Manager styles and fixed copy-button display details
+- Fixed patch status state sync to avoid incorrectly enabling the other module in single-module installs
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.2.0
-- README 支持的 Antigravity 版本更新至 v1.18.4
+### Documentation
+- Synced README/Changelog/Release Notes to v3.2.0
+- Updated supported Antigravity version in README to v1.18.4
 
 ---
 
 ## v3.1.0 (2026-02-06)
 
-### 新功能
-- 清理工具新增 Windows 平台支持, 可清理 Antigravity, Gemini CLI, Codex 与 Claude Code 的对话缓存
+### New Features
+- Cleaning tool now supports Windows, including conversation cache cleanup for Antigravity, Gemini CLI, Codex and Claude Code.
 
-### 优化
-- 后端命令错误处理支持多语言, 根据当前界面语言返回错误信息
-- 前端向后端命令透传 locale, 统一跨平台错误提示体验
+### Improvements
+- Backend command error handling is now localized to match the current UI language.
+- Frontend now passes locale to backend commands for consistent cross-platform error messages.
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.1.0
+### Documentation
+- Synced README/Changelog/Release Notes to v3.1.0
 
 ---
 
 ## v3.0.1 (2026-02-05)
 
-### 新功能
-- 清理工具新增支持 Gemini CLI, Codex 和 Claude Code, 默认仅选 Antigravity
-- 清理工具新增启用开关, 防止误触
-- 新增英文版脚本 `anti-power.en.sh`/`anti-clean.en.sh`
+### New Features
+- Cleaning tool now supports Gemini CLI, Codex and Claude Code, with only Antigravity selected by default.
+- Cleaning tool now adds an enable switch to prevent accidental triggering.
+- Added English scripts `anti-power.en.sh`/`anti-clean.en.sh`
 
-### 修复
-- 修复英文模式下脚本输出为中文的问题
+### Fixes
+- Fixed Chinese output when running scripts in English mode
 
-### 文档
-- 手动安装说明补充英文脚本
-- README/Changelog/Release Notes 同步至 v3.0.1
+### Documentation
+- Manual install guide updated to include English scripts
+- Synced README/Changelog/Release Notes to v3.0.1
 
 ---
 
 ## v3.0.0 (2026-02-04)
 
-### 新功能
-- 中英文界面切换
-- 深浅色主题切换
-- 侧边栏与 Manager 功能卡片支持折叠/展开
+### New Features
+- UI language switch (Chinese/English)
+- Light/dark theme toggle
+- Collapsible feature cards for sidebar/Manager options
 
-### 优化
-- 安装器布局重构为双栏响应式，清理工具根据屏幕自动调整位置
-- 全面升级视觉样式（字体、色板、按钮、卡片、模态与动画）
+### Improvements
+- Installer layout redesigned with a responsive two-column view; clean tool placement adapts to screen size
+- Visual refresh across typography, color tokens, buttons, cards, modals, and animations
 
-### 修复
-- 修复清理工具（macOS/Linux）运行逻辑，确保执行前经过二次确认
+### Fixes
+- Fixed the execution logic of cleaning tools (macOS/Linux) to ensure secondary confirmation
 
-### 文档
-- README/Changelog/Release Notes 同步至 v3.0.0
-- README 更新支持的 Antigravity 版本至 v1.16.5，并统一 macOS 应用名为 `Anti-Power.app`
+### Documentation
+- Synced README/Changelog/Release Notes to v3.0.0
+- README: update supported Antigravity version to v1.16.5 and standardize macOS app name to `Anti-Power.app`
 
 ---
 
 ## v2.4.0 (2026-02-02)
 
-### 新功能
-- 支持 macOS 通用构建 (Universal Build)
-- 新增 `icon-gen` 图标生成工具脚本
-- 新增 `npm run clean` 清理命令
-- 依赖库升级
+### New Features
+- Added support for macOS universal builds
+- Added `icon-gen` icon generation script
+- Added `npm run clean` command
+- Dependency updates
 
-### 文档
-- 同步跨平台安装说明
-- 修正文档遗留问题
+### Documentation
+- Synced cross-platform installation instructions
+- Fixed legacy documentation issues
 
 ---
 
 ## v2.3.4 (2026-02-01)
 
-> 社区贡献: 感谢 [@mikessslxxx](https://github.com/mikessslxxx) 的 PR #18
+> Community contribution: Thanks to [@mikessslxxx](https://github.com/mikessslxxx) for PR #18
 
-### 新功能
-- macOS/Linux 跨平台支持
-- 跨平台路径规范化与检测
-- Unix 系统提权安装流程 (sudo/pkexec)
-- GitHub Actions 自动化构建与发布
+### New Features
+- macOS/Linux cross-platform support
+- Cross-platform path normalization and detection
+- Unix privileged installation flow (sudo/pkexec)
+- GitHub Actions automated build and release
 
-### 优化
-- 路径检测新增 Linux 支持
-- 前端适配 macOS Resources 路径
-- 调整窗口装饰以适配 macOS 系统标题栏
+### Improvements
+- Added Linux support to path detection
+- Frontend adapts to macOS Resources path
+- Adjusted window decorations to fit the macOS system title bar
 
 ---
 
 ## v2.3.3 (2026-01-31)
 
-### 修复
-- 修复数学公式渲染失效的严重 BUG
-- 临时回滚公式渲染机制至 v2.0.1 稳定版本逻辑
-- 新增公式渲染模式切换功能 (经典模式/延迟模式)
+### Fixes
+- Fix critical bug where math formula rendering fails
+- Temporarily restored the stable v2.0.1 formula rendering logic
+- Add formula rendering mode switch (Classic/Deferred)
 
 ---
 
 ## v2.3.2 (2026-01-31)
 
-> 社区贡献: 感谢 [@mikessslxxx](https://github.com/mikessslxxx)
+> Community contribution: Thanks to [@mikessslxxx](https://github.com/mikessslxxx)
 
-### 优化
-- 数学公式渲染优化
-- 复制按钮样式优化
+### Improvements
+- Math formula rendering optimization
+- Copy button style optimization
 
-### 新功能
-- 复制按钮提供更多自定义选项 (样式, 位置等)
+### New Features
+- Copy button offers more customization options (style, position, etc.)
 
-### 修复
-- 修复 Manager 补丁导致 "安装似乎损坏" 提示的问题
+### Fixes
+- Fix "Installation appears corrupted" prompt caused by Manager patch
 
 ---
 
 ## v2.3.1 (2026-01-31)
 
-> 社区贡献: 感谢 [@Sophomoresty](https://github.com/Sophomoresty) 的 PR
+> Community contribution: Thanks to [@Sophomoresty](https://github.com/Sophomoresty) for the PR
 
-### 新功能
-- 新增右下角常驻复制按钮
-- 开发者文档 (中英文双语)
+### New Features
+- Added an always-visible copy button in the bottom-right corner
+- Developer documentation (bilingual: English and Chinese)
 
-### 优化
-- KaTeX CSS 和 JS 并行加载, 加快首次公式渲染速度
-- 右上角悬停按钮上移, 避免遮挡文字内容
-- 代码块使用等宽字体栈 (Cascadia Code, Fira Code 等)
-- 清理复制内容中的多余空行
+### Improvements
+- KaTeX CSS and JS parallel loading for faster initial formula rendering
+- Top-right hover button moved up to avoid text obstruction
+- Code blocks use monospace font stack (Cascadia Code, Fira Code, etc.)
+- Remove excess empty lines in copied content
 
-### 修复
-- 嵌套列表中的代码块及语言标识符正确识别
-- 内联代码 (`pre.inline`) 正确提取为反引号格式
-- 过滤 SVG 标签, 避免复制内容包含图标代码
+### Fixes
+- Correctly identify code blocks and language identifiers in nested lists
+- Inline code (`pre.inline`) correctly extracted as backtick format
+- Filter SVG tags to avoid copying icon code
 
-### 变更
-- 移除 good/bad 反馈区域的复制按钮 (减少界面干扰)
-- Manager 功能 (mermaid, math) 默认启用
+### Changes
+- Removed copy button from good/bad feedback area (reduce UI clutter)
+- Manager features (mermaid, math) enabled by default
 
 ---
 
 ## v2.3.0 (2026-01-30)
 
-### 新功能
-- 复制功能支持 Markdown 格式保留 (标题/列表/加粗/斜体/链接等)
+### New Features
+- Copying preserves Markdown formatting, including headings, lists, bold, italics, and links
 
 ---
 
 ## v2.2.0 (2026-01-21)
 
-> 社区贡献: 感谢 [@mikessslxxx](https://github.com/mikessslxxx)
+> Community contribution: Thanks to [@mikessslxxx](https://github.com/mikessslxxx)
 
-### 新功能
-- Manager 窗口 Mermaid 渲染
-- Manager 窗口数学公式渲染
-- Manager 窗口对话宽度调节
-- Manager 窗口字号调节
+### New Features
+- Manager window Mermaid rendering
+- Manager window math formula rendering
+- Manager window conversation width adjustment
+- Manager window font size adjustment
 
 ---
 
 ## v2.1.0 (2026-01-19)
 
-### 新功能
-- 侧边栏字体大小调节
-- Manager 窗口一键复制
+### New Features
+- Sidebar font size adjustment
+- Manager window one-click copy
 
-### 优化
-- Mermaid 渲染报错提示优化
+### Improvements
+- Mermaid rendering error hint optimization
 
 ---
 
 ## v2.0.1 (2026-01-14)
 
-### 优化
-- 性能优化
+### Improvements
+- Performance optimization
 
 ---
 
 ## v2.0.0 (2026-01-14)
 
-### 新功能
-- 全新 Tauri 安装工具
-- 支持功能单独开关
+### New Features
+- New Tauri installation tool
+- Support for toggling individual features
 
 ---
 
 ## v1.2.1 (2026-01-13)
 
-### 修复
-- Bug 修复
+### Fixes
+- Bug fixes
 
 ---
 
 ## v1.2.0 (2026-01-13)
 
-### 新功能
-- Mermaid 流程图渲染
+### New Features
+- Mermaid flowchart rendering
 
 ---
 
 ## v1.1.0 (2026-01-13)
 
-> 社区贡献: 感谢 [@mikessslxxx](https://github.com/mikessslxxx)
+> Community contribution: Thanks to [@mikessslxxx](https://github.com/mikessslxxx)
 
-### 新功能
-- 数学公式渲染 (KaTeX)
+### New Features
+- Math formula rendering (KaTeX)
 
 ---
 
 ## v1.0.0 (2026-01-13)
 
-### 初始版本
-- 一键复制按钮
-- 表格颜色修复 (深色主题)
+### Initial Release
+- One-click copy button
+- Table color fix (dark theme)

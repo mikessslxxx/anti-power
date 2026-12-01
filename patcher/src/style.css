@@ -110,6 +110,10 @@
 
   --ag-bronze: rgb(192, 176, 134);
   --ag-bronze-subtle: rgba(192, 176, 134, 0.13);
+  --ag-rust: rgb(226, 128, 106);
+  --ag-rust-subtle: rgba(214, 102, 80, 0.14);
+  --ag-plum: rgb(196, 150, 210);
+  --ag-plum-subtle: rgba(196, 150, 210, 0.13);
 
   --ag-success: rgb(98, 196, 140);
   --ag-success-subtle: rgba(98, 196, 140, 0.11);
@@ -186,6 +190,10 @@
 
   --ag-bronze: rgb(118, 104, 68);
   --ag-bronze-subtle: rgba(132, 118, 82, 0.13);
+  --ag-rust: rgb(176, 59, 40);
+  --ag-rust-subtle: rgba(176, 59, 40, 0.09);
+  --ag-plum: rgb(122, 66, 132);
+  --ag-plum-subtle: rgba(122, 66, 132, 0.09);
 
   --ag-success: rgb(36, 138, 84);
   --ag-success-subtle: rgba(36, 138, 84, 0.09);

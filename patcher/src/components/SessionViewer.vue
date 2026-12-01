@@ -167,46 +167,108 @@
               <span class="sv-group-count">{{ group.items.length }}</span>
             </h3>
             <ul>
-              <li
-                v-for="session in group.items"
-                :key="sessionKey(session)"
-                class="sv-item"
-                :class="{ active: selectedKey === sessionKey(session), checked: checkedSessions.has(sessionKey(session)) }"
-              >
-                <input
-                  type="checkbox"
-                  class="sv-item-checkbox"
-                  :aria-label="$t('sessionViewer.selectSession', { name: sessionName(session) })"
-                  :checked="checkedSessions.has(sessionKey(session))"
-                  :disabled="actionsBusy"
-                  @change="toggleCheck(sessionKey(session))"
-                />
-                <button
-                  class="sv-item-open"
-                  :aria-current="selectedKey === sessionKey(session) ? 'true' : undefined"
-                  :title="session.sourcePath"
-                  :disabled="deletionPending"
-                  @click="selectSession(session)"
-                >
-                  <span class="sv-item-head">
-                    <span class="sv-item-title" :title="sessionName(session)">{{ sessionName(session) }}</span>
-                    <span v-if="session.lastActiveAt" class="sv-item-time">{{ formatRelativeTime(session.lastActiveAt) }}</span>
-                  </span>
-                  <span v-if="session.summary && session.summary !== session.title" class="sv-item-summary">{{ session.summary }}</span>
-                  <span class="sv-item-sub">
-                    <span
-                      :class="['sv-provider-badge', 'sv-provider-' + session.origin]"
-                      :title="$t('sessionViewer.providers.' + session.origin)"
+              <li v-for="family in group.items" :key="sessionKey(family.root)" class="sv-family">
+                <div class="sv-item" :class="rowClass(family.root)">
+                  <input
+                    type="checkbox"
+                    class="sv-item-checkbox"
+                    :aria-label="$t('sessionViewer.selectSession', { name: sessionName(family.root) })"
+                    :checked="checkedSessions.has(sessionKey(family.root))"
+                    :disabled="actionsBusy || !matchedSessions.has(family.root)"
+                    @change="toggleCheck(sessionKey(family.root))"
+                  />
+                  <button
+                    class="sv-item-open"
+                    :aria-current="selectedKey === sessionKey(family.root) ? 'true' : undefined"
+                    :title="family.root.sourcePath"
+                    :disabled="deletionPending"
+                    @click="selectSession(family.root)"
+                  >
+                    <span class="sv-item-head">
+                      <span class="sv-item-title" :title="sessionName(family.root)">{{ sessionName(family.root) }}</span>
+                      <span v-if="familyRowTime(family)" class="sv-item-time">{{ formatRelativeTime(familyRowTime(family)) }}</span>
+                    </span>
+                    <span v-if="family.root.summary && family.root.summary !== family.root.title" class="sv-item-summary">{{ family.root.summary }}</span>
+                    <span class="sv-item-sub">
+                      <span
+                        :class="['sv-provider-badge', 'sv-provider-' + family.root.origin]"
+                        :title="$t('sessionViewer.providers.' + family.root.origin)"
+                      >
+                        {{ $t('sessionViewer.providersShort.' + family.root.origin) }}
+                      </span>
+                      <span v-if="family.root.indexOnly" class="sv-index-only">{{ indexLabel(family.root) }}</span>
+                      <span v-if="family.root.subagent" :class="agentTagClass(family.root.subagent)" :title="agentTitle(family.root.subagent)">
+                        {{ agentLabel(family.root.subagent) }}
+                      </span>
+                      <span v-if="family.root.projectDir" class="sv-item-project">
+                        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25c0-.83.67-1.5 1.5-1.5h3l1.5 1.75h5c.83 0 1.5.67 1.5 1.5v5.75c0 .83-.67 1.5-1.5 1.5h-9.5c-.83 0-1.5-.67-1.5-1.5z" /></svg>
+                        {{ pathBasename(family.root.projectDir) }}
+                      </span>
+                    </span>
+                  </button>
+                </div>
+                <template v-if="family.members.length">
+                  <button
+                    class="sv-family-toggle"
+                    :class="{ open: isExpanded(family) }"
+                    :aria-expanded="isExpanded(family)"
+                    :disabled="deletionPending"
+                    @click="toggleFamily(family)"
+                  >
+                    <svg class="sv-family-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="m4.5 2.5 3.5 3.5-3.5 3.5" /></svg>
+                    <span class="sv-family-count">{{ $t('sessionViewer.subagentCount', { count: family.members.length }) }}</span>
+                    <span v-if="!isExpanded(family)" class="sv-family-names">
+                      <span v-for="name in familyNames(family)" :key="name" class="sv-family-name">
+                        <span :class="['sv-agent-dot', 'sv-tone-' + agentTone(name)]"></span>{{ name }}
+                      </span>
+                    </span>
+                    <span v-if="!isExpanded(family) && checkedMembers(family)" class="sv-family-checked">
+                      {{ $t('sessionViewer.selectedCount', { count: checkedMembers(family) }) }}
+                    </span>
+                  </button>
+                  <ul v-if="isExpanded(family)" class="sv-children">
+                    <li
+                      v-for="member in family.members"
+                      :key="sessionKey(member.row)"
+                      class="sv-item sv-child"
+                      :class="rowClass(member.row)"
+                      :style="{ '--depth': member.depth - 1 }"
                     >
-                      {{ $t('sessionViewer.providersShort.' + session.origin) }}
-                    </span>
-                    <span v-if="session.indexOnly" class="sv-index-only">{{ indexLabel(session) }}</span>
-                    <span v-if="session.projectDir" class="sv-item-project">
-                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25c0-.83.67-1.5 1.5-1.5h3l1.5 1.75h5c.83 0 1.5.67 1.5 1.5v5.75c0 .83-.67 1.5-1.5 1.5h-9.5c-.83 0-1.5-.67-1.5-1.5z" /></svg>
-                      {{ pathBasename(session.projectDir) }}
-                    </span>
-                  </span>
-                </button>
+                      <input
+                        type="checkbox"
+                        class="sv-item-checkbox"
+                        :aria-label="$t('sessionViewer.selectSession', { name: sessionName(member.row) })"
+                        :checked="checkedSessions.has(sessionKey(member.row))"
+                        :disabled="actionsBusy || !matchedSessions.has(member.row)"
+                        @change="toggleCheck(sessionKey(member.row))"
+                      />
+                      <button
+                        class="sv-item-open"
+                        :aria-current="selectedKey === sessionKey(member.row) ? 'true' : undefined"
+                        :title="sessionName(member.row)"
+                        :disabled="deletionPending"
+                        @click="selectSession(member.row)"
+                      >
+                        <span class="sv-item-head">
+                          <span v-if="member.row.subagent" :class="agentTagClass(member.row.subagent)" :title="agentTitle(member.row.subagent)">
+                            {{ member.row.subagent.name || $t('sessionViewer.subagent') }}
+                          </span>
+                          <span class="sv-item-title sv-child-title">{{ sessionName(member.row) }}</span>
+                          <span v-if="member.row.lastActiveAt" class="sv-item-time">{{ formatRelativeTime(member.row.lastActiveAt) }}</span>
+                        </span>
+                        <span v-if="member.row.indexOnly || member.row.origin !== family.root.origin" class="sv-item-sub">
+                          <span
+                            v-if="member.row.origin !== family.root.origin"
+                            :class="['sv-provider-badge', 'sv-provider-' + member.row.origin]"
+                          >
+                            {{ $t('sessionViewer.providersShort.' + member.row.origin) }}
+                          </span>
+                          <span v-if="member.row.indexOnly" class="sv-index-only">{{ indexLabel(member.row) }}</span>
+                        </span>
+                      </button>
+                    </li>
+                  </ul>
+                </template>
               </li>
             </ul>
           </section>
@@ -228,6 +290,30 @@
         </div>
         <template v-else>
           <div class="sv-msg-header">
+            <nav v-if="selectedSession.subagent" class="sv-crumbs" :aria-label="$t('sessionViewer.subagent')">
+              <template v-if="agentOwner">
+                <button
+                  v-if="agentOwner.session"
+                  class="sv-crumb"
+                  :disabled="deletionPending"
+                  :title="agentOwner.id"
+                  @click="openSessionRow(agentOwner.session)"
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5 2.75 7.25 6.5 11M3 7.25h6.5a3.75 3.75 0 0 1 3.75 3.75v1.5" /></svg>
+                  <span class="sv-crumb-label">{{ agentOwner.label }}</span>
+                  <span class="sv-crumb-name">{{ sessionName(agentOwner.session) }}</span>
+                </button>
+                <span v-else class="sv-crumb static" :title="agentOwner.id">
+                  <span class="sv-crumb-label">{{ agentOwner.label }}</span>
+                  <span class="sv-crumb-name mono">{{ agentOwner.id }}</span>
+                </span>
+                <svg class="sv-crumb-sep" viewBox="0 0 12 12" aria-hidden="true"><path d="m4.5 2.5 3.5 3.5-3.5 3.5" /></svg>
+              </template>
+              <span :class="agentTagClass(selectedSession.subagent)" :title="agentTitle(selectedSession.subagent)">
+                {{ agentLabel(selectedSession.subagent) }}
+              </span>
+              <span class="sv-crumb-hint">{{ agentTitle(selectedSession.subagent) }}</span>
+            </nav>
             <div class="sv-msg-title-row">
               <h2 class="sv-msg-session-title">{{ sessionName(selectedSession) }}</h2>
               <div class="sv-session-actions">
@@ -263,8 +349,11 @@
               {{ exportError }}
             </div>
             <div class="sv-msg-meta">
-              <span :class="['sv-provider-badge', 'sv-provider-' + selectedSession.origin]">
-                {{ $t('sessionViewer.providers.' + selectedSession.origin) }}
+              <span
+                :class="['sv-provider-badge', 'sv-provider-' + selectedSession.origin]"
+                :title="$t('sessionViewer.providers.' + selectedSession.origin)"
+              >
+                {{ $t('sessionViewer.providersShort.' + selectedSession.origin) }}
               </span>
               <span v-if="selectedSession.indexOnly" class="sv-index-only">{{ indexLabel(selectedSession) }}</span>
               <button
@@ -284,12 +373,28 @@
                 {{ $t('sessionViewer.messageCount', { count: messages.length }) }}
               </span>
             </div>
+            <div v-if="agentChildren.length" class="sv-agent-strip">
+              <span class="sv-agent-strip-label">{{ $t('sessionViewer.subagentCount', { count: agentChildren.length }) }}</span>
+              <button
+                v-for="child in agentChildren"
+                :key="sessionKey(child)"
+                class="sv-agent-chip"
+                :disabled="deletionPending"
+                :title="sessionName(child)"
+                @click="openSessionRow(child)"
+              >
+                <span :class="['sv-agent-dot', 'sv-tone-' + agentTone(child.subagent?.name ?? null)]"></span>
+                <span class="sv-agent-chip-name">{{ child.subagent?.name || $t('sessionViewer.subagent') }}</span>
+                <span v-if="child.lastActiveAt" class="sv-agent-chip-time">{{ formatRelativeTime(child.lastActiveAt) }}</span>
+              </button>
+            </div>
             <div class="sv-msg-ids">
               <span class="sv-session-id">{{ $t('sessionViewer.sessionId', { id: selectedSession.sessionId }) }}</span>
               <span class="sv-source-path" :title="selectedSession.sourcePath">
                 {{ $t('sessionViewer.sourcePath', { path: selectedSession.sourcePath }) }}
               </span>
               <button
+                v-if="!selectedSession.indexOnly"
                 class="sv-icon-btn"
                 :title="$t('sessionViewer.revealFile')"
                 :aria-label="$t('sessionViewer.revealFile')"
@@ -308,7 +413,7 @@
           </div>
           <div v-else-if="!messages.length" class="sv-empty-msg" role="status">
             {{ $t(selectedSession.indexOnly ? 'sessionViewer.indexOnlyHint' : 'sessionViewer.noMessages') }}
-            <button v-if="completeCopy" class="sv-btn" :disabled="deletionPending" @click="openCompleteCopy(completeCopy)">
+            <button v-if="completeCopy" class="sv-btn" :disabled="deletionPending" @click="openSessionRow(completeCopy)">
               {{ $t('sessionViewer.openCompleteCopy') }}
             </button>
           </div>
@@ -331,10 +436,18 @@ import type { SessionTarget } from '../navigation';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
 import SessionMessages from './SessionMessages.vue';
+import { agentTone, buildSessionTree, storeKey, type Family } from '../sessionTree';
 
 const { t } = useI18n();
 const props = defineProps<{ active: boolean }>();
 const emit = defineEmits<{ count: [total: number] }>();
+
+interface Subagent {
+  name: string | null;
+  parentId: string | null;
+  rootId: string | null;
+  withParent: boolean;
+}
 
 /**
  * Metadata for a local session before its messages are loaded
@@ -342,6 +455,7 @@ const emit = defineEmits<{ count: [total: number] }>();
 interface SessionMeta {
   providerId: 'antigravity' | 'agy';
   origin: Provider | 'unknown';
+  subagent: Subagent | null;
   sessionId: string;
   title: string | null;
   summary: string | null;
@@ -424,6 +538,8 @@ const originOptions = computed(() => {
       version: versions.value[provider] ?? null,
       count: counts.get(provider) ?? 0,
     })),
+    { value: 'subagents', label: t('sessionViewer.subagents'), title: t('sessionViewer.subagents'),
+      version: null, count: searchedSessions.value.filter(row => row.subagent).length },
     ...(sessions.value.some(session => session.origin === 'unknown') ? [{
       value: 'unknown', label: t('sessionViewer.providersShort.unknown'), title: t('sessionViewer.providers.unknown'),
       version: null, count: counts.get('unknown') ?? 0,
@@ -552,6 +668,47 @@ function sessionName(session: SessionMeta): string {
   return session.title || session.sessionId.slice(0, 12);
 }
 
+function agentLabel(agent: Subagent): string {
+  return agent.name ? t('sessionViewer.namedSubagent', { name: agent.name }) : t('sessionViewer.subagent');
+}
+
+function agentTitle(agent: Subagent): string {
+  return t(agent.withParent ? 'sessionViewer.subagentWithParent' : 'sessionViewer.subagentStandalone');
+}
+
+// Standalone agents get an outlined tag since they are not removed with their parent
+function agentTagClass(agent: Subagent) {
+  return ['sv-agent-tag', 'sv-tone-' + agentTone(agent.name), { standalone: !agent.withParent }];
+}
+
+function rowClass(session: SessionMeta) {
+  const key = sessionKey(session);
+  return {
+    active: selectedKey.value === key,
+    checked: checkedSessions.value.has(key),
+    context: !matchedSessions.value.has(session),
+  };
+}
+
+// Direct subagents of the selected session, from every listed source
+const agentChildren = computed(() => {
+  const selected = selectedSession.value;
+  if (!selected) return [];
+  const id = selected.sessionId.toLowerCase();
+  const store = storeKey(selected);
+  return sessions.value.filter(row => {
+    const owner = row.subagent && (row.subagent.parentId || row.subagent.rootId);
+    return row !== selected && owner?.toLowerCase() === id && storeKey(row) === store;
+  });
+});
+
+const sessionTree = computed(() => buildSessionTree(sessions.value));
+const agentOwner = computed(() => {
+  const selected = selectedSession.value;
+  const owner = selected && sessionTree.value.ownerOf(selected);
+  return owner && { ...owner, label: t(owner.isParent ? 'sessionViewer.parentSession' : 'sessionViewer.rootSession') };
+});
+
 function indexLabel(session: SessionMeta): string {
   return t('sessionViewer.indexOnly', { store: t('sessionViewer.stores.' + session.providerId) });
 }
@@ -574,14 +731,38 @@ const searchedSessions = computed(() => {
     if (matchesId) return session.sessionId.toLowerCase() === query;
     if (hideIndexOnly.value && session.indexOnly) return false;
     if (!query) return true;
-    return [session.title, session.summary, session.projectDir, session.sessionId]
+    return [session.title, session.summary, session.projectDir, session.sessionId, session.subagent?.name]
       .some(value => value?.toLowerCase().includes(query));
   });
 });
 
-const filteredSessions = computed(() => filterOrigin.value
-  ? searchedSessions.value.filter(session => session.origin === filterOrigin.value)
-  : searchedSessions.value);
+const filteredSessions = computed(() => {
+  if (filterOrigin.value === 'subagents') return searchedSessions.value.filter(row => row.subagent);
+  if (filterOrigin.value) return searchedSessions.value.filter(row => row.origin === filterOrigin.value);
+  return searchedSessions.value;
+});
+
+const matchedSessions = computed(() => new Set(filteredSessions.value));
+const searching = computed(() => Boolean(searchQuery.value.trim()));
+const treeRows = computed(() => {
+  if (!searching.value) return filteredSessions.value;
+  if (!hideIndexOnly.value) return sessions.value;
+  // An exact ID match can still reveal an index-only row
+  return sessions.value.filter(row => !row.indexOnly || matchedSessions.value.has(row));
+});
+const families = computed(() => {
+  const rows = treeRows.value;
+  const tree = rows.length === sessions.value.length ? sessionTree.value : buildSessionTree(rows);
+  return tree.families(matchedSessions.value);
+});
+const listedByKey = computed(() => {
+  const listed = new Map<string, SessionMeta>();
+  for (const { root, members } of families.value) {
+    listed.set(sessionKey(root), root);
+    for (const { row } of members) listed.set(sessionKey(row), row);
+  }
+  return listed;
+});
 
 const groupKeys = ['today', 'yesterday', 'week', 'earlier'] as const;
 const groupedSessions = computed(() => {
@@ -590,13 +771,39 @@ const groupedSessions = computed(() => {
   const startOfToday = today.getTime();
   const startOfYesterday = new Date(today).setDate(today.getDate() - 1);
   const startOfWeek = new Date(today).setDate(today.getDate() - 6);
-  const groups = groupKeys.map(key => ({ key, items: [] as SessionMeta[] }));
-  for (const session of filteredSessions.value) {
-    const ts = session.lastActiveAt ?? 0;
+  const groups = groupKeys.map(key => ({ key, items: [] as Family<SessionMeta>[] }));
+  for (const family of families.value) {
+    const ts = family.lastActiveAt ?? 0;
     const index = ts >= startOfToday ? 0 : ts >= startOfYesterday ? 1 : ts >= startOfWeek ? 2 : 3;
-    groups[index].items.push(session);
+    groups[index].items.push(family);
   }
   return groups.filter(group => group.items.length);
+});
+
+const familyOpen = ref(new Map<string, boolean>());
+const searchFamilyOpen = ref(new Map<string, boolean>());
+const currentFamilyOpen = computed(() => searching.value ? searchFamilyOpen.value : familyOpen.value);
+watch(searchQuery, () => searchFamilyOpen.value.clear(), { flush: 'sync' });
+function isExpanded(family: Family<SessionMeta>): boolean {
+  return currentFamilyOpen.value.get(sessionKey(family.root)) ?? searching.value;
+}
+function toggleFamily(family: Family<SessionMeta>) {
+  currentFamilyOpen.value.set(sessionKey(family.root), !isExpanded(family));
+}
+function familyRowTime(family: Family<SessionMeta>) {
+  return isExpanded(family) ? family.root.lastActiveAt : family.lastActiveAt;
+}
+function familyNames(family: Family<SessionMeta>): string[] {
+  const names = new Set(family.members.map(member => member.row.subagent?.name || t('sessionViewer.subagent')));
+  return [...names].slice(0, 3);
+}
+function checkedMembers(family: Family<SessionMeta>): number {
+  return family.members.filter(member => checkedSessions.value.has(sessionKey(member.row))).length;
+}
+// Reveal a selected subagent inside its family
+watch([selectedKey, families], ([key]) => {
+  const family = key && families.value.find(item => item.members.some(member => sessionKey(member.row) === key));
+  if (family) currentFamilyOpen.value.set(sessionKey(family.root), true);
 });
 
 const isAllChecked = computed(() =>
@@ -606,7 +813,7 @@ const isAllChecked = computed(() =>
 
 watch([filterOrigin, searchQuery, hideIndexOnly], () => {
   checkedSessions.value.clear();
-  if (selectedKey.value && !filteredSessions.value.some(session => sessionKey(session) === selectedKey.value)) {
+  if (selectedKey.value && !listedByKey.value.has(selectedKey.value)) {
     void selectSession(null);
   }
 }, { flush: 'sync' });
@@ -714,10 +921,14 @@ async function scanSessions(sweepUsageMonitor = false) {
       if (target.provider && !matches.length) filterOrigin.value = target.provider;
       void selectSession(match ?? null);
     } else if (selectedKey.value) {
-      void selectSession(byKey.get(selectedKey.value) ?? null);
+      void selectSession(listedByKey.value.get(selectedKey.value) ?? null);
     }
   } catch (error) {
     orphanHubs.value = [];
+    scanWarnings.value = [];
+    ccSwitchVerificationPending.value = false;
+    usageMonitorCleanupPending.value = false;
+    magpieStoreAvailable.value = false;
     scanError.value = errorMessage(error);
   } finally {
     isScanning.value = false;
@@ -776,8 +987,8 @@ async function selectSession(session: SessionMeta | null) {
   }
 }
 
-function openCompleteCopy(session: SessionMeta) {
-  if (!filteredSessions.value.some(row => sessionKey(row) === sessionKey(session))) {
+function openSessionRow(session: SessionMeta) {
+  if (!listedByKey.value.has(sessionKey(session))) {
     filterOrigin.value = session.origin;
     searchQuery.value = session.sessionId;
   }
@@ -789,6 +1000,7 @@ function transcriptMarkdown(session: SessionMeta, title: string) {
     '# ' + title,
     t('sessionViewer.providers.' + session.origin) + ' · ' + t('sessionViewer.sessionId', { id: session.sessionId }),
   ];
+  if (session.subagent) sections.push(agentLabel(session.subagent));
   for (const message of messages.value) {
     const date = message.ts === null ? null : new Date(message.ts);
     const time = date && Number.isFinite(date.getTime()) ? ' · ' + date.toISOString() : '';
@@ -965,25 +1177,25 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   confirmationError.value = '';
   magpieFeedback.value = null;
   try {
-    const selectedKeys = new Set(targets.map(sessionKey));
-    const fullIds = new Set(targets.filter(session => !session.indexOnly)
-      .map(session => session.sessionId.toLowerCase()));
-    const matchingIndexes = sessions.value.filter(session =>
-      session.indexOnly && fullIds.has(session.sessionId.toLowerCase()) &&
-      !selectedKeys.has(sessionKey(session)),
-    );
+    const sessionsToDelete = targets.map(({ providerId, sourcePath, sessionId, indexOnly }) => ({
+      providerId, sourcePath, sessionId, indexOnly,
+    }));
     const options = { ...cleanOptions.value };
-    let orphanScanError = '';
-    const orphanIndexes = await invoke<Pick<SessionMeta, 'providerId' | 'sourcePath' | 'sessionId'>[]>(
-      'preview_orphan_indexes', { selectedIds: targets.map(session => session.sessionId) },
-    ).catch(error => {
-      orphanScanError = errorMessage(error);
-      return [];
-    });
+    const preview = await invoke<{
+      subagentCount: number;
+      matchingIndexCount: number;
+      orphanIndexes: { sourcePath: string }[];
+      indexWarning: string | null;
+      cascadeWarnings: string[];
+      skippedMatching: string[];
+    }>('preview_session_deletion', { sessions: sessionsToDelete });
     const extras = [
-      matchingIndexes.length > 0 && t('sessionViewer.confirmMatchingIndexes', { count: matchingIndexes.length }),
-      orphanIndexes.length > 0 && t('sessionViewer.confirmOrphanIndexes', { count: orphanIndexes.length }),
-      orphanScanError && t('sessionViewer.orphanScanFailed', { error: orphanScanError }),
+      preview.subagentCount > 0 && t('sessionViewer.confirmSubagents', { count: preview.subagentCount }),
+      preview.matchingIndexCount > 0 && t('sessionViewer.confirmMatchingIndexes', { count: preview.matchingIndexCount }),
+      preview.orphanIndexes.length > 0 && t('sessionViewer.confirmOrphanIndexes', { count: preview.orphanIndexes.length }),
+      preview.cascadeWarnings.length > 0 && t('sessionViewer.cascadePreviewFailed', { error: preview.cascadeWarnings.join('\n') }),
+      preview.skippedMatching.length > 0 && t('sessionViewer.skippedMatching', { records: preview.skippedMatching.join('\n') }),
+      preview.indexWarning && t('sessionViewer.orphanScanFailed', { error: preview.indexWarning }),
       options.appCache && t('sessionViewer.confirmAppCache'),
       options.ccSwitch && t('sessionViewer.confirmCcSwitch'),
       options.usageMonitor && t('sessionViewer.confirmUsageMonitor'),
@@ -1005,13 +1217,16 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
         orphanIndexesDeleted: number;
         usageMonitorCleanupPending: boolean;
       }>('delete_sessions', {
-        sessions: targets.map(({ providerId, sourcePath, sessionId, indexOnly }) => ({
-          providerId, sourcePath, sessionId, indexOnly,
-        })),
-        matchingIndexes: matchingIndexes.map(({ providerId, sourcePath, sessionId }) => ({
-          providerId, sourcePath, sessionId,
-        })),
-        orphanIndexes,
+        sessions: sessionsToDelete,
+        preview,
+        changeDialog: {
+          title: t('sessionViewer.deleteConfirmTitle'),
+          sessions: t('sessionViewer.changedSubagents'),
+          indexes: t('sessionViewer.changedIndexes'),
+          confirm: t('sessionViewer.confirmDelete'),
+          cancel: t('sessionViewer.cancel'),
+          skipped: t('sessionViewer.changedDeleteSkipped'),
+        },
         options,
       });
       ({ errors, warnings, orphanIndexesDeleted } = result);
@@ -1035,6 +1250,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
     deleteResult.value = { deleted: deleted.size, orphanIndexesDeleted, failures, warnings };
     await scanSessions();
+  } catch (error) {
+    confirmationError.value = errorMessage(error);
   } finally {
     isDeleting.value = false;
     deletionPending.value = false;
@@ -1112,41 +1329,43 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 .sv-tabs {
   display: flex;
-  gap: 2px 18px;
+  align-self: flex-start;
   flex-wrap: wrap;
+  gap: 2px;
   flex-shrink: 0;
-  padding: 0 4px;
-  border-bottom: 1px solid var(--ag-border);
+  max-width: 100%;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--ag-surface-2);
+  box-shadow: inset 0 0 0 1px var(--ag-border);
 }
 
 .sv-tab {
   position: relative;
   display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 6px 0 8px;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--ag-text-tertiary);
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--transition-fast);
+  transition: color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.sv-tab:hover:not(.disabled),
-.sv-tab.active {
+.sv-tab:hover:not(.disabled):not(.active) {
   color: var(--ag-text-strong);
+  background: var(--ag-hover);
 }
 
-.sv-tab.active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--ag-accent);
+.sv-tab.active {
+  background: var(--ag-surface);
+  box-shadow: var(--ag-shadow-sm), inset 0 0 0 1px var(--ag-border);
+  color: var(--ag-text-strong);
+  font-weight: 600;
 }
 
 .sv-tab.disabled {
@@ -1156,22 +1375,31 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 .sv-tab:has(input:focus-visible) {
   outline: 2px solid var(--ag-accent);
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline-offset: 1px;
 }
 
 .sv-tab-version {
-  font-size: 10.5px;
+  font-family: var(--ag-font-mono);
+  font-size: 10px;
+  font-weight: 400;
   color: var(--ag-text-muted);
 }
 
 .sv-tab-count {
-  font-size: 11.5px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--ag-hover);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
   color: var(--ag-text-muted);
 }
 
 .sv-tab.active .sv-tab-count {
-  color: var(--ag-text-secondary);
+  background: var(--ag-accent-solid);
+  color: #fff;
 }
 
 .sv-menu {
@@ -1483,13 +1711,17 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 .sv-item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding-left: 8px;
-  margin-bottom: 2px;
   border-radius: var(--radius-md);
   transition: background var(--transition-fast);
+}
+
+.sv-family {
+  margin-bottom: 2px;
 }
 
 .sv-item-checkbox {
@@ -1504,9 +1736,20 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   background: var(--ag-accent-subtle);
 }
 
+/* Selected row accent bar */
 .sv-item.active {
   background: var(--ag-accent-subtle);
-  box-shadow: inset 0 0 0 1px var(--ag-border-active);
+}
+
+.sv-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ag-accent);
 }
 
 .sv-item-open {
@@ -1527,7 +1770,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 .sv-item-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
 }
@@ -1542,6 +1785,14 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--ag-text-strong);
+}
+
+.sv-item.active .sv-item-title {
+  font-weight: 600;
+}
+
+.sv-item.context:not(.active) .sv-item-title {
+  color: var(--ag-text-tertiary);
 }
 
 .sv-item-time {
@@ -1564,7 +1815,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px 6px;
+  gap: 3px 6px;
   min-width: 0;
   font-size: 11px;
   color: var(--ag-text-tertiary);
@@ -1585,6 +1836,163 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   height: 11px;
   color: var(--ag-text-muted);
 }
+
+/* Subagent families */
+.sv-family-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% - 34px);
+  min-width: 0;
+  height: 24px;
+  margin: 1px 0 2px 34px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--ag-text-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.sv-family-toggle:hover:not(:disabled) {
+  background: var(--ag-hover);
+  color: var(--ag-text-strong);
+}
+
+.sv-family-caret {
+  width: 10px;
+  height: 10px;
+  stroke-width: 1.8 !important;
+  transition: transform var(--transition-fast);
+}
+
+.sv-family-toggle.open .sv-family-caret {
+  transform: rotate(90deg);
+}
+
+.sv-family-count {
+  font-weight: 600;
+}
+
+.sv-family-names {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ag-text-muted);
+}
+
+.sv-family-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-family-checked {
+  margin-inline-start: auto;
+  padding-left: 6px;
+  color: var(--ag-accent);
+  font-weight: 600;
+}
+
+.sv-children {
+  position: relative;
+  margin: 0 0 4px 22px;
+  padding-left: 6px;
+}
+
+/* Rail joining the subagents to their parent */
+.sv-children::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 14px;
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--ag-border-hover);
+}
+
+.sv-child {
+  margin-left: calc(var(--depth, 0) * 14px);
+  margin-bottom: 1px;
+}
+
+.sv-child::after {
+  content: '';
+  position: absolute;
+  left: calc(-6px - var(--depth, 0) * 14px);
+  top: 14px;
+  width: calc(6px + var(--depth, 0) * 14px);
+  height: 1.5px;
+  background: var(--ag-border-hover);
+}
+
+.sv-child.active::before {
+  display: none;
+}
+
+.sv-child.active::after {
+  background: var(--ag-accent);
+}
+
+.sv-child .sv-item-checkbox {
+  margin-top: 6px;
+}
+
+.sv-child .sv-item-open {
+  padding-block: 5px;
+  gap: 2px;
+}
+
+.sv-child-title {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--ag-text-secondary);
+}
+
+.sv-child.active .sv-child-title {
+  color: var(--ag-text-strong);
+}
+
+/* Agent tags and tones */
+.sv-agent-tag {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 60%;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--tone-subtle);
+  color: var(--tone);
+}
+
+.sv-agent-tag.standalone {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 45%, transparent);
+}
+
+.sv-agent-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.sv-tone-0 { --tone: var(--ag-accent); --tone-subtle: var(--ag-accent-subtle); }
+.sv-tone-1 { --tone: var(--ag-rust); --tone-subtle: var(--ag-rust-subtle); }
+.sv-tone-2 { --tone: var(--ag-bronze); --tone-subtle: var(--ag-bronze-subtle); }
+.sv-tone-3 { --tone: var(--ag-plum); --tone-subtle: var(--ag-plum-subtle); }
 
 .sv-index-only {
   padding: 0 6px;
@@ -1757,6 +2165,134 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   padding: 14px 18px 12px 22px;
   border-bottom: 1px solid var(--ag-border);
   flex-shrink: 0;
+}
+
+.sv-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ag-text-tertiary);
+}
+
+.sv-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 55%;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--ag-hover);
+  color: var(--ag-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.sv-crumb.static {
+  cursor: default;
+}
+
+.sv-crumb svg {
+  width: 12px;
+  height: 12px;
+}
+
+button.sv-crumb:hover:not(:disabled) {
+  background: var(--ag-accent-subtle);
+  color: var(--ag-text-strong);
+}
+
+.sv-crumb-label {
+  flex-shrink: 0;
+  color: var(--ag-text-muted);
+}
+
+.sv-crumb-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-crumb-name.mono {
+  font-family: var(--ag-font-mono);
+  font-size: 10.5px;
+}
+
+.sv-crumb-sep {
+  width: 10px;
+  height: 10px;
+  color: var(--ag-text-muted);
+}
+
+.sv-crumbs .sv-agent-tag {
+  max-width: 40%;
+}
+
+.sv-crumb-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ag-text-muted);
+}
+
+.sv-agent-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  max-height: 58px;
+  overflow-y: auto;
+}
+
+.sv-agent-strip-label {
+  margin-inline-end: 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ag-text-tertiary);
+}
+
+.sv-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--ag-surface-2);
+  box-shadow: inset 0 0 0 1px var(--ag-border);
+  font-size: 11.5px;
+  color: var(--ag-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.sv-agent-chip:hover:not(:disabled) {
+  background: var(--ag-accent-subtle);
+  color: var(--ag-text-strong);
+}
+
+.sv-agent-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-agent-chip-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--ag-text-muted);
+}
+
+@container (max-width: 520px) {
+  .sv-crumb-hint { display: none; }
 }
 
 .sv-msg-title-row {

@@ -1,11 +1,12 @@
 //! Coordinate session deletion, index cleanup, and cleanup recovery
 
-use super::antigravity_scan::live_ids;
+use super::antigravity_scan::{contains_id, history_owner, live_ids};
 use super::antigravity_store::{
     checked_file, checked_path, locate, roots, valid_id, CLI, DESKTOP, INDEX_DB, METADATA,
 };
 use super::cc_switch;
 use super::cleanup_extras::{self, Cleaned};
+use super::deletion_preview::{DeletePreview, StoreIds};
 use super::index_only;
 use super::magpie_probes;
 use super::sessions::{CleanOptions, DeleteReport, RecoveryStatus, SessionRef};
@@ -78,6 +79,49 @@ enum Scope<'a> {
     HistoricalIndexes(&'a Path),
 }
 
+pub(super) type ConfirmChange<'a> = dyn Fn(&Path, &BTreeSet<String>, bool) -> Result<()> + 'a;
+
+#[derive(Debug)]
+struct NewChildren {
+    extra: BTreeSet<String>,
+    affected: BTreeSet<String>,
+}
+
+struct CascadeConsent<'a> {
+    ask: &'a ConfirmChange<'a>,
+    declined: StoreIds,
+}
+
+impl<'a> CascadeConsent<'a> {
+    fn new(ask: &'a ConfirmChange<'a>) -> Self {
+        Self {
+            ask,
+            declined: StoreIds::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RemovedSessions {
+    ids: BTreeSet<String>,
+    full_ids: BTreeSet<String>,
+}
+
+impl std::fmt::Display for NewChildren {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Additional nested sessions need confirmation")
+    }
+}
+
+impl std::error::Error for NewChildren {}
+
+#[derive(Clone, Copy)]
+struct ConfirmedTargets<'a> {
+    rows: &'a [(&'a str, bool)],
+    approved: &'a BTreeSet<String>,
+    declined: &'a BTreeSet<String>,
+}
+
 pub(super) fn delete_magpie_probes(home: &Path, ids: &[String]) -> Result<RecoveryStatus> {
     if ids.is_empty() {
         return Ok(RecoveryStatus::default());
@@ -91,7 +135,11 @@ pub(super) fn delete_magpie_probes(home: &Path, ids: &[String]) -> Result<Recove
     clean(
         &root,
         CLI_INDEX,
-        &targets,
+        ConfirmedTargets {
+            rows: &targets,
+            approved: &BTreeSet::new(),
+            declined: &BTreeSet::new(),
+        },
         CleanOptions::default(),
         Scope::MagpieProbes,
         || running_clients()?.require_magpie_closed().map(drop),
@@ -105,17 +153,17 @@ pub(super) fn delete_magpie_probes(home: &Path, ids: &[String]) -> Result<Recove
 pub(super) fn delete(
     home: &Path,
     sessions: &[SessionRef],
-    matching_indexes: &[SessionRef],
-    orphan_indexes: &[SessionRef],
+    preview: &DeletePreview,
     options: CleanOptions,
+    confirm: &ConfirmChange<'_>,
 ) -> DeleteReport {
     let (mut report, cleaned_roots) = delete_with_indexes(
         home,
         sessions,
-        matching_indexes,
-        orphan_indexes,
+        preview,
         options,
         require_clients_closed,
+        confirm,
     );
     for root in cleaned_roots {
         recover_store(home, &root, false, &mut report.recovery);
@@ -123,16 +171,29 @@ pub(super) fn delete(
     report
 }
 
-fn delete_with_indexes(
+pub(super) fn delete_with_indexes(
     home: &Path,
     sessions: &[SessionRef],
-    matching_indexes: &[SessionRef],
-    orphan_indexes: &[SessionRef],
+    preview: &DeletePreview,
     options: CleanOptions,
     check_clients: impl Fn() -> Result<()>,
+    confirm: &ConfirmChange<'_>,
 ) -> (DeleteReport, BTreeSet<PathBuf>) {
-    let (errors, mut cleaned) =
-        delete_with(home, sessions, options, Scope::Selected, &check_clients);
+    let mut consent = CascadeConsent::new(confirm);
+    let Batch {
+        full_ids,
+        errors,
+        mut cleaned,
+        mut removed,
+    } = delete_with(
+        home,
+        sessions,
+        options,
+        Scope::Selected,
+        &check_clients,
+        &preview.selected_children,
+        &mut consent,
+    );
     let mut report = DeleteReport {
         errors,
         recovery: RecoveryStatus::default(),
@@ -141,23 +202,46 @@ fn delete_with_indexes(
     if cleaned.is_empty() {
         return (report, cleaned);
     }
-    let targets = index_only::targets_after_deletion(
-        sessions,
-        &report.errors,
-        matching_indexes,
-        orphan_indexes,
-    );
-    for (indexes, scope) in [
-        (&targets.matching, Scope::MatchingIndexes),
-        (&targets.historical, Scope::HistoricalIndexes(home)),
+    // A child created after preview can have index-only copies in other stores
+    let new_full: BTreeSet<_> = full_ids.difference(&preview.full_ids).cloned().collect();
+    let mut matching = preview.matching_indexes.clone();
+    if !new_full.is_empty() {
+        let (late, warning) = index_only::discover(home, sessions, &new_full);
+        matching.extend(late.matching);
+        if let Some(error) = warning {
+            report.recovery.warnings.push(format!(
+                "Could not fully verify additional matching indexes: {error}"
+            ));
+        }
+    }
+    let targets =
+        index_only::targets_after_deletion(sessions, &full_ids, &matching, &preview.orphan_indexes);
+    for (mut indexes, scope) in [
+        (targets.matching, Scope::MatchingIndexes),
+        (targets.historical, Scope::HistoricalIndexes(home)),
     ] {
+        indexes.retain(|row| {
+            let root = row.source_path.parent().and_then(Path::parent);
+            !removed.contains(&row.source_path)
+                && !root
+                    .and_then(|root| consent.declined.get(root))
+                    .is_some_and(|ids| ids.contains(&row.session_id.to_ascii_lowercase()))
+        });
         if indexes.is_empty() {
             continue;
         }
-        let (index_errors, index_roots) =
-            delete_with(home, indexes, options, scope, &check_clients);
-        cleaned.extend(index_roots);
-        for (session, error) in indexes.iter().zip(index_errors) {
+        let batch = delete_with(
+            home,
+            &indexes,
+            options,
+            scope,
+            &check_clients,
+            &preview.matching_ids,
+            &mut consent,
+        );
+        cleaned.extend(batch.cleaned);
+        removed.extend(batch.removed);
+        for (session, error) in indexes.iter().zip(batch.errors) {
             if let Some(error) = error {
                 report.recovery.warnings.push(format!(
                     "Could not clean index at {}: {error}",
@@ -171,13 +255,24 @@ fn delete_with_indexes(
     (report, cleaned)
 }
 
+struct Batch {
+    full_ids: BTreeSet<String>,
+    errors: Vec<Option<String>>,
+    cleaned: BTreeSet<PathBuf>,
+    removed: BTreeSet<PathBuf>,
+}
+
 fn delete_with(
     home: &Path,
     sessions: &[SessionRef],
     options: CleanOptions,
     scope: Scope<'_>,
-    check_clients: impl Fn() -> Result<()>,
-) -> (Vec<Option<String>>, BTreeSet<PathBuf>) {
+    check_clients: &dyn Fn() -> Result<()>,
+    confirmed_ids: &StoreIds,
+    consent: &mut CascadeConsent<'_>,
+) -> Batch {
+    let mut full_ids = BTreeSet::new();
+    let mut removed = BTreeSet::new();
     let mut results = vec![None; sessions.len()];
     let mut cleaned = BTreeSet::new();
     let mut stores = BTreeMap::<_, Vec<_>>::new();
@@ -195,43 +290,85 @@ fn delete_with(
         for (i, _) in stores.into_values().flatten() {
             results[i] = Some(error.to_string());
         }
-        return (results, cleaned);
+        return Batch {
+            full_ids,
+            errors: results,
+            cleaned,
+            removed,
+        };
     }
     for ((root, index), group) in stores {
         let targets: Vec<_> = group.iter().map(|(_, target)| *target).collect();
-        let mut committed = false;
-        match clean(&root, index, &targets, options, scope, &check_clients) {
-            Ok(()) => committed = true,
-            Err(error) => {
-                // Retry sessions individually on failure, but skip retries for store-wide errors
-                let mut error =
-                    (group.len() == 1 || error.is::<StoreWide>()).then(|| error.to_string());
-                for (i, target) in &group {
-                    results[*i] = error.clone().or_else(|| {
-                        match clean(&root, index, &[*target], options, scope, &check_clients) {
-                            Ok(()) => {
-                                committed = true;
-                                None
-                            }
-                            Err(retry) => {
-                                if retry.is::<StoreWide>() {
-                                    error = Some(retry.to_string());
-                                }
-                                Some(retry.to_string())
-                            }
+        let mut approved = confirmed_ids.get(&root).cloned().unwrap_or_default();
+        let declined = consent.declined.entry(root.clone()).or_default();
+        let mut clean_group = |rows: &[(&str, bool)]| -> Result<()> {
+            loop {
+                match clean(
+                    &root,
+                    index,
+                    ConfirmedTargets {
+                        rows,
+                        approved: &approved,
+                        declined,
+                    },
+                    options,
+                    scope,
+                    check_clients,
+                ) {
+                    Ok(committed) => {
+                        full_ids.extend(committed.full_ids);
+                        cleaned.insert(root.clone());
+                        for id in committed.ids {
+                            removed.insert(root.join("conversations").join(format!("{id}.db")));
                         }
-                    });
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        let extra = error.downcast::<NewChildren>()?;
+                        // The database transaction and store lock have been released
+                        if let Err(error) = (consent.ask)(
+                            &root,
+                            &extra.extra,
+                            matches!(scope, Scope::MatchingIndexes),
+                        ) {
+                            declined
+                                .extend(extra.affected.iter().map(|id| id.to_ascii_lowercase()));
+                            return Err(store_wide(error));
+                        }
+                        approved.extend(extra.extra);
+                    }
                 }
             }
-        }
-        if committed {
-            cleaned.insert(root);
+        };
+        if let Err(error) = clean_group(&targets) {
+            // Retry sessions individually on failure, but skip retries for store-wide errors
+            let mut error =
+                (group.len() == 1 || error.is::<StoreWide>()).then(|| error.to_string());
+            for (i, target) in &group {
+                results[*i] = error.clone().or_else(|| match clean_group(&[*target]) {
+                    Ok(()) => None,
+                    Err(retry) => {
+                        if retry.is::<StoreWide>() {
+                            error = Some(retry.to_string());
+                        }
+                        Some(retry.to_string())
+                    }
+                });
+            }
         }
     }
-    (results, cleaned)
+    Batch {
+        full_ids,
+        errors: results,
+        cleaned,
+        removed,
+    }
 }
 
-fn locate_store(home: &Path, session: &SessionRef) -> std::result::Result<PathBuf, String> {
+pub(super) fn locate_store(
+    home: &Path,
+    session: &SessionRef,
+) -> std::result::Result<PathBuf, String> {
     let (root, id) = locate(home, &session.provider_id, &session.source_path)?;
     if id != session.session_id {
         return Err("Antigravity conversation ID does not match its source".into());
@@ -364,15 +501,19 @@ fn client(name: &str, path: &str) -> Option<Client> {
 fn clean(
     root: &Path,
     index: &str,
-    targets: &[(&str, bool)],
+    targets: ConfirmedTargets<'_>,
     options: CleanOptions,
     scope: Scope<'_>,
     check_clients: impl Fn() -> Result<()>,
-) -> Result<()> {
+) -> Result<RemovedSessions> {
     check_clients().map_err(store_wide)?;
     with_store_lock(root, |root| {
         let mut connection = open_index(root).map_err(store_wide)?;
-        recover_locked(root, connection.as_ref()).map_err(store_wide)?;
+        match recover_locked(root, connection.as_ref()) {
+            Ok(()) => {}
+            Err(error) if error.is::<PurgePending>() => {}
+            Err(error) => return Err(store_wide(error)),
+        }
         clean_locked(
             root,
             index,
@@ -387,12 +528,22 @@ fn clean(
 
 /// Finish or undo interrupted cleanups and name the stores that still need attention
 pub(super) fn recover_pending(home: &Path, provider_id: &str, recovery: &mut RecoveryStatus) {
-    for root in roots(home, provider_id).unwrap_or_default() {
+    let store_roots = match roots(home, provider_id) {
+        Ok(roots) => roots,
+        Err(error) => {
+            recovery.warnings.push(format!("{provider_id}: {error}"));
+            return;
+        }
+    };
+    for root in store_roots {
         let relative = root.strip_prefix(home).unwrap_or(&root);
-        let Ok(Some(root)) = checked_path(home, relative) else {
-            continue;
-        };
-        recover_store(home, &root, false, recovery);
+        match checked_path(home, relative) {
+            Ok(Some(root)) => recover_store(home, &root, false, recovery),
+            Ok(None) => {}
+            Err(error) => recovery
+                .warnings
+                .push(format!("{}: {error}", root.display())),
+        }
     }
 }
 
@@ -407,8 +558,13 @@ pub(super) fn sweep_usage_monitor(home: &Path, recovery: &mut RecoveryStatus) {
 }
 
 pub(super) fn recover_magpie_pending(home: &Path, recovery: &mut RecoveryStatus) -> bool {
-    let Ok(Some(root)) = magpie_probes::root(home) else {
-        return false;
+    let root = match magpie_probes::root(home) {
+        Ok(Some(root)) => root,
+        Ok(None) => return false,
+        Err(error) => {
+            recovery.warnings.push(format!("Magpie: {error}"));
+            return false;
+        }
     };
     recover_store(home, &root, true, recovery);
     true
@@ -544,89 +700,97 @@ fn replay_extras(
         CLI
     };
     for path in receipts {
-        let mut receipt = Receipt::read(&path)?;
-        // Recheck the store on replay in case the user has restored a backup
-        let mut can_clean_targets = true;
-        if !receipt.ids.is_empty()
-            && (!receipt.local_done || receipt.options.cc_switch || receipt.options.usage_monitor)
-        {
-            match live_ids(home, root, provider, Some(&receipt.ids)) {
-                Ok(live) => receipt
-                    .ids
-                    .retain(|id| !live.contains(&id.to_ascii_lowercase())),
-                Err(error) => {
-                    warnings.push(format!(
-                        "{}: could not recheck deleted sessions: {error}",
-                        root.display()
-                    ));
-                    can_clean_targets = false;
+        let outcome: Result<()> = (|| {
+            let mut receipt = Receipt::read(&path)?;
+            // Recheck the store on replay in case the user has restored a backup
+            let mut can_clean_targets = true;
+            if !receipt.ids.is_empty()
+                && (!receipt.local_done
+                    || receipt.options.cc_switch
+                    || receipt.options.usage_monitor)
+            {
+                match live_ids(home, root, provider, Some(&receipt.ids)) {
+                    Ok(live) => receipt
+                        .ids
+                        .retain(|id| !live.contains(&id.to_ascii_lowercase())),
+                    Err(error) => {
+                        warnings.push(format!(
+                            "{}: could not recheck deleted sessions: {error}",
+                            root.display()
+                        ));
+                        can_clean_targets = false;
+                    }
                 }
             }
-        }
-        receipt.selected_ids.retain(|id| receipt.ids.contains(id));
-        let group = Cleaned {
-            root: root.to_owned(),
-            ids: receipt.ids,
-        };
-        if can_clean_targets && !receipt.local_done {
-            let errors = cleanup_extras::clean_local(home, &group, &receipt.deleted_databases);
-            receipt.local_done = errors.is_empty();
-            warnings.extend(errors);
-        }
-        if receipt.local_done {
-            receipt.deleted_databases.clear();
-        }
-        if receipt.options.app_cache {
-            let errors = cleanup_extras::clean_caches(home);
-            receipt.options.app_cache = !errors.is_empty();
-            warnings.extend(errors);
-        }
-        if receipt.options.usage_monitor && can_clean_targets {
-            match usage_monitor::clean(home, &group, &receipt.selected_ids, monitor_running) {
-                Ok(CacheCleanup::Complete) => receipt.options.usage_monitor = false,
-                Ok(CacheCleanup::Pending) => monitor_pending = true,
-                Err(error) => warnings.push(format!("Usage Monitor: {error}")),
+            receipt.selected_ids.retain(|id| receipt.ids.contains(id));
+            let group = Cleaned {
+                root: root.to_owned(),
+                ids: receipt.ids,
+            };
+            if can_clean_targets && !receipt.local_done {
+                let errors = cleanup_extras::clean_local(home, &group, &receipt.deleted_databases);
+                receipt.local_done = errors.is_empty();
+                warnings.extend(errors);
             }
-        }
-        if !receipt.options.usage_monitor {
-            receipt.selected_ids.clear();
-        }
-        if can_clean_targets && receipt.options.cc_switch {
-            // An in-flight import may write a cursor after our transaction
-            if cc_running && !verify {
-                File::create_new(&pending)?.sync_all()?;
-                verify = true;
+            if receipt.local_done {
+                receipt.deleted_databases.clear();
             }
-            let result = cc_switch::clean(home, &group, cc_running);
-            swept = true;
-            receipt.options.cc_switch = !result.targets_done;
-            // An incomplete orphan sweep can retry without retaining selected IDs
-            if !result.warnings.is_empty() && !verify {
-                File::create_new(&pending)?.sync_all()?;
-                verify = true;
+            if receipt.options.app_cache {
+                let errors = cleanup_extras::clean_caches(home);
+                receipt.options.app_cache = !errors.is_empty();
+                warnings.extend(errors);
             }
-            if verify && !cc_running && result.warnings.is_empty() {
-                fs::remove_file(&pending)?;
-                verify = false;
+            if receipt.options.usage_monitor && can_clean_targets {
+                match usage_monitor::clean(home, &group, &receipt.selected_ids, monitor_running) {
+                    Ok(CacheCleanup::Complete) => receipt.options.usage_monitor = false,
+                    Ok(CacheCleanup::Pending) => monitor_pending = true,
+                    Err(error) => warnings.push(format!("Usage Monitor: {error}")),
+                }
             }
-            warnings.extend(result.warnings);
-        }
-        if receipt.local_done
-            && !receipt.options.app_cache
-            && !receipt.options.cc_switch
-            && !receipt.options.usage_monitor
-        {
-            fs::remove_file(path)?;
-        } else {
-            receipt.ids = if receipt.local_done
+            if !receipt.options.usage_monitor {
+                receipt.selected_ids.clear();
+            }
+            if can_clean_targets && receipt.options.cc_switch {
+                // An in-flight import may write a cursor after our transaction
+                if cc_running && !verify {
+                    File::create_new(&pending)?.sync_all()?;
+                    verify = true;
+                }
+                let result = cc_switch::clean(home, &group, cc_running);
+                swept = true;
+                receipt.options.cc_switch = !result.targets_done;
+                // An incomplete orphan sweep can retry without retaining selected IDs
+                if !result.warnings.is_empty() && !verify {
+                    File::create_new(&pending)?.sync_all()?;
+                    verify = true;
+                }
+                if verify && !cc_running && result.warnings.is_empty() {
+                    fs::remove_file(&pending)?;
+                    verify = false;
+                }
+                warnings.extend(result.warnings);
+            }
+            if receipt.local_done
+                && !receipt.options.app_cache
                 && !receipt.options.cc_switch
                 && !receipt.options.usage_monitor
             {
-                BTreeSet::new()
+                fs::remove_file(&path)?;
             } else {
-                group.ids
-            };
-            cleanup_extras::replace_file(&path, &serde_json::to_vec(&receipt)?)?;
+                receipt.ids = if receipt.local_done
+                    && !receipt.options.cc_switch
+                    && !receipt.options.usage_monitor
+                {
+                    BTreeSet::new()
+                } else {
+                    group.ids
+                };
+                cleanup_extras::replace_file(&path, &serde_json::to_vec(&receipt)?)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            warnings.push(format!("{}: {error}", path.display()));
         }
     }
     if verify && !swept {
@@ -688,19 +852,19 @@ pub(super) fn with_store_lock<T>(
 fn clean_locked(
     root: &Path,
     index: &str,
-    targets: &[(&str, bool)],
+    targets: ConfirmedTargets<'_>,
     options: CleanOptions,
     scope: Scope<'_>,
     check_clients: impl Fn() -> Result<()>,
     connection: Option<&mut Connection>,
-) -> Result<()> {
+) -> Result<RemovedSessions> {
     let mut connection = connection;
     let tx = connection
         .as_mut()
         .map(|conn| conn.transaction_with_behavior(TransactionBehavior::Immediate))
         .transpose()
         .map_err(store_wide)?;
-    let selected: Vec<_> = targets.iter().map(|(id, _)| *id).collect();
+    let selected: Vec<_> = targets.rows.iter().map(|(id, _)| *id).collect();
     let related = related_ids(tx.as_deref(), &selected)?;
     let probes_only = matches!(scope, Scope::MagpieProbes);
     if probes_only {
@@ -714,12 +878,50 @@ fn clean_locked(
     } else {
         related.clone()
     };
+    // A declined session may also be reachable through a matching or historical index
+    if ids
+        .iter()
+        .any(|id| targets.declined.contains(&id.to_ascii_lowercase()))
+    {
+        return Err("This cleanup includes a session whose deletion was canceled".into());
+    }
+    if matches!(scope, Scope::Selected | Scope::MatchingIndexes) {
+        let mut extra: BTreeSet<_> = related.difference(targets.approved).cloned().collect();
+        if matches!(scope, Scope::Selected) {
+            for (id, _) in targets.rows {
+                extra.remove(*id);
+            }
+        }
+        if !extra.is_empty() {
+            if matches!(scope, Scope::MatchingIndexes) {
+                index_only::require_no_session_data(root, &related)?;
+            }
+            return Err(Box::new(NewChildren {
+                extra,
+                affected: related,
+            }));
+        }
+    }
+    let mut full_ids = BTreeSet::new();
+    if matches!(scope, Scope::Selected) {
+        let index_only: BTreeSet<_> = targets
+            .rows
+            .iter()
+            .filter_map(|(id, index)| index.then_some(*id))
+            .collect();
+        for id in &ids {
+            if !index_only.contains(id.as_str()) && index_only::session_has_data(root, id)? {
+                full_ids.insert(id.to_ascii_lowercase());
+            }
+        }
+    }
     let presence = lock_presence(root, &ids)?;
     let only_indexes = matches!(scope, Scope::MatchingIndexes | Scope::HistoricalIndexes(_));
     let index_only_ids = if only_indexes {
         ids.clone()
     } else {
         targets
+            .rows
             .iter()
             .filter(|(_, index_only)| *index_only)
             .map(|(id, _)| (*id).to_owned())
@@ -805,7 +1007,7 @@ fn clean_locked(
         },
         options,
     };
-    let result = (move || -> Result<()> {
+    let result = (move || -> Result<RemovedSessions> {
         stage.write_receipt(&receipt)?;
         stage.apply(root, &replacements)?;
         check_clients().map_err(store_wide)?;
@@ -829,19 +1031,23 @@ fn clean_locked(
         };
         // Staging moved the source `.db`, so only an archive written during cleanup counts here
         usage_monitor::protect_new_archives(root, &attachment_ids, &archives)?;
-        stage.commit(tx)
+        stage.commit(tx)?;
+        Ok(RemovedSessions {
+            ids: receipt.ids,
+            full_ids,
+        })
     })();
     drop(presence);
 
     let recovery = recover_locked(root, connection.as_deref());
     match (result, recovery) {
-        (Ok(()), Ok(())) => {
+        (Ok(removed), Ok(())) => {
             compact(connection.as_deref());
-            Ok(())
+            Ok(removed)
         }
         (Err(error), Ok(())) => Err(error),
         // The caller retries recovery and reports any remaining work for this committed store
-        (Ok(()), Err(_)) => Ok(()),
+        (Ok(removed), Err(_)) => Ok(removed),
         (Err(error), Err(recovery)) => Err(format!("{error}. Recovery failed: {recovery}").into()),
     }
 }
@@ -879,40 +1085,57 @@ pub(super) fn related_ids(
     conn: Option<&Connection>,
     selected: &[&str],
 ) -> Result<BTreeSet<String>> {
-    let mut ids: BTreeSet<_> = selected.iter().map(|id| (*id).to_owned()).collect();
-    let Some(conn) = conn else {
-        return Ok(ids);
-    };
-    if !has_column(conn, "conversation_summaries", "nesting_depth")?
-        || !has_column(conn, "conversation_summaries", "parent_conversation_id")?
-    {
-        return Ok(ids);
-    }
+    Ok(NestedSessions::read(conn)?.related(selected))
+}
 
-    // Forks can have a parent too; only nested agent runs are part of the selected conversation
-    let mut children = BTreeMap::<String, Vec<String>>::new();
-    let mut statement = conn.prepare(
-        "SELECT parent_conversation_id, conversation_id FROM conversation_summaries
-         WHERE nesting_depth > 0 AND parent_conversation_id != ''",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for row in rows {
-        let (parent, child) = row?;
-        if valid_id(&child) {
-            children.entry(parent).or_default().push(child);
+// Parent UUIDs compare case-insensitively; child IDs retain their spelling on disk
+#[derive(Default)]
+pub(super) struct NestedSessions(BTreeMap<String, Vec<String>>);
+
+impl NestedSessions {
+    pub(super) fn read(conn: Option<&Connection>) -> Result<Self> {
+        let mut children = BTreeMap::<String, Vec<String>>::new();
+        let Some(conn) = conn else {
+            return Ok(Self(children));
+        };
+        if !has_column(conn, "conversation_summaries", "nesting_depth")?
+            || !has_column(conn, "conversation_summaries", "parent_conversation_id")?
+        {
+            return Ok(Self(children));
         }
-    }
-    let mut pending: Vec<_> = ids.iter().cloned().collect();
-    while let Some(parent) = pending.pop() {
-        for child in children.remove(&parent).unwrap_or_default() {
-            if ids.insert(child.clone()) {
-                pending.push(child);
+        let mut statement = conn.prepare(
+            "SELECT parent_conversation_id, conversation_id FROM conversation_summaries
+         WHERE nesting_depth > 0 AND parent_conversation_id != ''",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (parent, child) = row?;
+            if valid_id(&child) {
+                children
+                    .entry(parent.to_ascii_lowercase())
+                    .or_default()
+                    .push(child);
             }
         }
+        Ok(Self(children))
     }
-    Ok(ids)
+
+    pub(super) fn related(&self, selected: &[&str]) -> BTreeSet<String> {
+        let mut ids: BTreeSet<_> = selected.iter().map(|id| (*id).to_owned()).collect();
+        let mut pending: Vec<_> = ids.iter().cloned().collect();
+        while let Some(parent) = pending.pop() {
+            if let Some(children) = self.0.get(&parent.to_ascii_lowercase()) {
+                for child in children {
+                    if ids.insert(child.clone()) {
+                        pending.push(child.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
 }
 
 fn remove_index_rows(conn: &Connection, ids: &BTreeSet<String>) -> Result<()> {
@@ -1022,7 +1245,7 @@ fn mentions(bytes: &[u8], ids: &BTreeSet<String>) -> bool {
 
 // A cache in an unknown format blocks cleanup only when it names the conversation
 fn unrecognized(bytes: &[u8], ids: &BTreeSet<String>, name: &str) -> Result<Option<Vec<u8>>> {
-    if mentions(bytes, ids) {
+    if super::antigravity_scan::mentions_any(bytes, ids) {
         return Err(
             format!("A selected conversation is referenced in an unrecognized {name}").into(),
         );
@@ -1060,11 +1283,13 @@ fn filtered_metadata(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<
 fn filtered_history(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<u8>>> {
     let mut result = Vec::with_capacity(bytes.len());
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        let row = serde_json::from_slice::<serde_json::Value>(line).unwrap_or_default();
-        if !row["conversationId"]
-            .as_str()
-            .is_some_and(|id| ids.contains(id))
-        {
+        let drop_line = match serde_json::from_slice::<serde_json::Value>(line) {
+            Ok(row) => row["conversationId"]
+                .as_str()
+                .is_some_and(|id| contains_id(ids, id)),
+            Err(_) => history_owner(line).is_some_and(|owner| contains_id(ids, &owner)),
+        };
+        if !drop_line {
             result.extend_from_slice(line);
         }
     }
@@ -1272,7 +1497,7 @@ fn map_key(mut entry: &[u8], value_tag: u64) -> Option<&str> {
     key.filter(|_| value)
 }
 
-fn next_field<'a>(rest: &mut &'a [u8]) -> Option<(u64, &'a [u8], &'a [u8])> {
+pub(super) fn next_field<'a>(rest: &mut &'a [u8]) -> Option<(u64, &'a [u8], &'a [u8])> {
     let from = *rest;
     let tag = varint(rest)?;
     if tag >> 3 == 0 {
@@ -1293,7 +1518,7 @@ fn next_field<'a>(rest: &mut &'a [u8]) -> Option<(u64, &'a [u8], &'a [u8])> {
     Some((tag, body, &from[..from.len() - rest.len()]))
 }
 
-fn varint(rest: &mut &[u8]) -> Option<u64> {
+pub(super) fn varint(rest: &mut &[u8]) -> Option<u64> {
     let mut value = 0;
     for shift in (0..64).step_by(7) {
         let (byte, tail) = rest.split_first()?;
@@ -1601,6 +1826,7 @@ impl Stage {
     }
 
     fn restore(&self, root: &Path) -> Result<()> {
+        let mut conflicts = Vec::new();
         for (i, file) in self.plan.files.iter().enumerate().rev() {
             let Some(backup) = checked_path(&self.dir, Path::new(&format!("saved-{i}")))? else {
                 continue;
@@ -1616,15 +1842,19 @@ impl Stage {
                             .is_some_and(|(expected, bytes)| expected == bytes)
                     });
                 if !can_replace {
-                    return Err(format!(
-                        "Newer data exists at {}; recovery files are at {}",
-                        current.display(),
-                        self.dir.display()
-                    )
-                    .into());
+                    conflicts.push(current.display().to_string());
+                    continue;
                 }
             }
             fs::rename(backup, root.join(&file.path))?;
+        }
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "Newer data exists at {}; recovery files are at {}",
+                conflicts.join(", "),
+                self.dir.display()
+            )
+            .into());
         }
         Ok(())
     }
@@ -1663,11 +1893,82 @@ mod tests {
         super::clean(
             root,
             index,
-            &targets,
+            ConfirmedTargets {
+                rows: &targets,
+                approved: &BTreeSet::from([NESTED.to_owned()]),
+                declined: &BTreeSet::new(),
+            },
             options,
             Scope::Selected,
             check_clients,
         )
+        .map(drop)
+    }
+
+    fn fixture_children(home: &Path, rows: &[SessionRef]) -> StoreIds {
+        rows.iter()
+            .filter_map(|row| locate_store(home, row).ok())
+            .map(|root| (root, BTreeSet::from([NESTED.to_owned()])))
+            .collect()
+    }
+
+    fn delete_with_indexes(
+        home: &Path,
+        selected: &[SessionRef],
+        matching: &[SessionRef],
+        historical: &[SessionRef],
+        options: CleanOptions,
+        check_clients: impl Fn() -> Result<()>,
+    ) -> (DeleteReport, BTreeSet<PathBuf>) {
+        let mut preview = DeletePreview::default();
+        preview.matching_indexes.extend_from_slice(matching);
+        preview.orphan_indexes.extend_from_slice(historical);
+        preview.selected_children = fixture_children(home, selected);
+        preview.full_ids.extend(
+            selected
+                .iter()
+                .filter(|row| !row.index_only)
+                .map(|row| row.session_id.to_ascii_lowercase()),
+        );
+        preview.full_ids.insert(NESTED.to_owned());
+        preview.matching_ids = fixture_children(home, matching);
+        for row in matching {
+            if let Ok(root) = locate_store(home, row) {
+                preview
+                    .matching_ids
+                    .entry(root)
+                    .or_default()
+                    .insert(row.session_id.clone());
+            }
+        }
+        super::delete_with_indexes(
+            home,
+            selected,
+            &preview,
+            options,
+            check_clients,
+            &|_, _, _| panic!("Unexpected change"),
+        )
+    }
+
+    fn delete_with(
+        home: &Path,
+        selected: &[SessionRef],
+        options: CleanOptions,
+        scope: Scope<'_>,
+        check_clients: impl Fn() -> Result<()>,
+    ) -> (Vec<Option<String>>, BTreeSet<PathBuf>) {
+        let stores = fixture_children(home, selected);
+        let batch = super::delete_with(
+            home,
+            selected,
+            options,
+            scope,
+            &check_clients,
+            &stores,
+            &mut CascadeConsent::new(&|_, _, _| panic!("Unexpected change")),
+        );
+        (batch.errors, batch.cleaned)
     }
 
     fn store() -> tempfile::TempDir {
@@ -1773,6 +2074,30 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_selected_subagent_keeps_its_parent_and_fork() {
+        let store = store();
+        clean(
+            store.path(),
+            DESKTOP_INDEX,
+            &[NESTED],
+            CleanOptions::default(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_rows(store.path(), &[TARGET, FORK]);
+        for id in [TARGET, FORK] {
+            assert!(store
+                .path()
+                .join(format!("conversations/{id}.db"))
+                .is_file());
+        }
+        assert!(!store
+            .path()
+            .join(format!("conversations/{NESTED}.db"))
+            .exists());
+    }
+
+    #[test]
     fn keeps_migrated_source_attachments_and_deletes_other_selected_sessions() {
         let home = tempfile::tempdir().unwrap();
         let cli = home.path().join(".gemini/antigravity-cli");
@@ -1817,6 +2142,24 @@ mod tests {
             .join("attachment.png")
             .is_file());
         assert!(!cli.join("brain").join(FORK).exists());
+    }
+
+    #[test]
+    fn protects_profile_attachments_with_a_scoped_migration_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".cc-switch/agy/work");
+        let root = profile.join("antigravity-cli");
+        let brain = root.join("brain").join(TARGET);
+        let archive = profile.join(".um-session-migration-backups/archived-sources/cli");
+        fs::create_dir_all(&brain).unwrap();
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(brain.join("image.png"), b"attachment").unwrap();
+        fs::write(archive.join(format!("{TARGET}.protected.json")), "{}").unwrap();
+        let result = clean(&root, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
+            Ok(())
+        });
+        assert!(result.unwrap_err().to_string().contains("archived session"));
+        assert_eq!(fs::read(brain.join("image.png")).unwrap(), b"attachment");
     }
 
     #[test]
@@ -2710,7 +3053,11 @@ mod tests {
         let error = super::clean(
             root,
             CLI_INDEX,
-            &[(TARGET, true)],
+            ConfirmedTargets {
+                rows: &[(TARGET, true)],
+                approved: &BTreeSet::from([TARGET.to_owned()]),
+                declined: &BTreeSet::new(),
+            },
             CleanOptions::default(),
             Scope::MatchingIndexes,
             || {
@@ -2761,7 +3108,9 @@ mod tests {
             index_only: false,
         }];
 
-        let preview = index_only::preview(home, &[TARGET.into()]).unwrap();
+        let preview = index_only::discover(home, &selected, &BTreeSet::from([TARGET.to_owned()]))
+            .0
+            .historical;
         assert_eq!(preview.len(), 1);
         assert_eq!(preview[0].session_id, ORPHAN);
         write_index(&[TARGET, NESTED, FORK, ORPHAN, ARCHIVED, LATER]);
@@ -2776,7 +3125,10 @@ mod tests {
         assert!(report.recovery.warnings.is_empty());
         assert_eq!(report.orphan_indexes_deleted, 0);
         assert_eq!(
-            index_only::preview(home, &[TARGET.into()]).unwrap().len(),
+            index_only::discover(home, &selected, &BTreeSet::from([TARGET.to_owned()]))
+                .0
+                .historical
+                .len(),
             2
         );
 
@@ -2807,7 +3159,7 @@ mod tests {
             .unwrap()
             .selected_ids
             .is_empty());
-        let remaining = store_index_ids(&cli, CLI).unwrap();
+        let remaining = store_index_ids(&cli, CLI, None).unwrap();
         assert_eq!(
             remaining,
             [TARGET, NESTED, FORK, ARCHIVED, LATER]
@@ -2826,13 +3178,23 @@ mod tests {
         fs::create_dir_all(app.join("conversations")).unwrap();
         fs::create_dir_all(&cli).unwrap();
         fs::write(cli.join(CLI_INDEX), summary_entry(TARGET, false)).unwrap();
-        assert_eq!(index_only::preview(home, &[]).unwrap().len(), 1);
+        assert_eq!(
+            index_only::discover(home, &[], &BTreeSet::new())
+                .0
+                .historical
+                .len(),
+            1
+        );
         let checks = Cell::new(0);
         let conversation = app.join("conversations").join(format!("{TARGET}.db"));
         let error = super::clean(
             &cli,
             CLI_INDEX,
-            &[(TARGET, true)],
+            ConfirmedTargets {
+                rows: &[(TARGET, true)],
+                approved: &BTreeSet::new(),
+                declined: &BTreeSet::new(),
+            },
             CleanOptions::default(),
             Scope::HistoricalIndexes(home),
             || {
@@ -2852,9 +3214,9 @@ mod tests {
         assert_eq!(fs::read(conversation).unwrap(), b"newly synced");
 
         fs::create_dir(app.join(format!("{STAGE_PREFIX}interrupted"))).unwrap();
-        assert!(index_only::preview(home, &[])
-            .unwrap_err()
-            .to_string()
+        assert!(index_only::discover(home, &[], &BTreeSet::new())
+            .1
+            .unwrap()
             .contains("cleanup is in progress"));
     }
 
@@ -3431,7 +3793,11 @@ mod tests {
             super::clean(
                 &root,
                 CLI_INDEX,
-                &[(TARGET, false)],
+                ConfirmedTargets {
+                    rows: &[(TARGET, false)],
+                    approved: &BTreeSet::new(),
+                    declined: &BTreeSet::new(),
+                },
                 CleanOptions::default(),
                 Scope::MagpieProbes,
                 || Ok(()),
@@ -3451,11 +3817,186 @@ mod tests {
         attempt().unwrap();
 
         assert!(!empty.exists() && real.exists());
-        assert_eq!(store_index_ids(&root, CLI).unwrap().len(), 3);
+        assert_eq!(store_index_ids(&root, CLI, None).unwrap().len(), 3);
         assert_eq!(
             indexed_ids(&fs::read(root.join(CLI_INDEX)).unwrap(), false, false).unwrap(),
             [FORK]
         );
         assert!(magpie_probes::preview(root).unwrap().ids.is_empty());
+    }
+
+    #[test]
+    fn preexisting_torn_history_for_deleted_session_is_dropped_and_replay_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let cli = home.join(".gemini/antigravity-cli");
+        write_conversations(&cli, &[TARGET]);
+        let history_path = cli.join(HISTORY);
+        let torn_target = format!(
+            "{{\"conversationId\":\"{TARGET}\",\"display\":\"ab{{\"conversationId\":\"{FORK}\",\"display\":\"merged\"}}\n"
+        );
+        let kept = history(&[]);
+        fs::write(&history_path, format!("{torn_target}{kept}")).unwrap();
+
+        clean(
+            &cli,
+            CLI_INDEX,
+            &[TARGET],
+            CleanOptions {
+                cc_switch: false,
+                usage_monitor: false,
+                app_cache: false,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&history_path).unwrap(), kept);
+        assert!(replay_extras(home, &cli, false).unwrap().is_empty());
+        assert!(receipts(&cli).unwrap().is_empty());
+    }
+
+    #[test]
+    fn torn_history_mentioning_a_removed_session_keeps_the_other_owners_prompt() {
+        let line = format!(r#"{{"conversationId":"{FORK}","display":"Review {TARGET}"#);
+        let ids = BTreeSet::from([TARGET.to_owned()]);
+        assert!(filtered_history(line.as_bytes(), &ids).unwrap().is_none());
+    }
+
+    #[test]
+    fn torn_history_for_another_owner_mentioning_deleted_session_does_not_block_replay() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let cli = home.join(".gemini/antigravity-cli");
+        write_conversations(&cli, &[TARGET]);
+        let history_path = cli.join(HISTORY);
+        let other_torn = format!(
+            r#"{{"metadata":{{"conversationId":"{TARGET}"}},"conversationId":"{FORK}","display":"Review {TARGET}"#
+        );
+        fs::write(&history_path, format!("{}{other_torn}", history(&[TARGET]))).unwrap();
+
+        clean(
+            &cli,
+            CLI_INDEX,
+            &[TARGET],
+            CleanOptions {
+                cc_switch: false,
+                usage_monitor: false,
+                app_cache: false,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&history_path).unwrap(),
+            format!("{}{other_torn}", history(&[]))
+        );
+        let warnings = replay_extras(home, &cli, false).unwrap();
+        assert!(!warnings.iter().any(|warning| warning.contains(HISTORY)));
+        assert!(receipts(&cli).unwrap().is_empty());
+    }
+
+    #[test]
+    fn torn_history_with_complete_nonleading_owner_is_removed() {
+        let line = format!(r#"{{"display":"x","conversationId":"{TARGET}""#);
+        let ids = BTreeSet::from([TARGET.to_owned()]);
+        assert_eq!(
+            filtered_history(line.as_bytes(), &ids).unwrap(),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn unowned_torn_history_is_preserved_and_replay_resumes_after_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let cli = home.join(".gemini/antigravity-cli");
+        write_conversations(&cli, &[TARGET]);
+        let path = cli.join(HISTORY);
+        let torn = format!(r#"{{"display":"Review {TARGET}","#);
+        fs::write(&path, history(&[TARGET]) + &torn).unwrap();
+        clean(&cli, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), history(&[]) + &torn);
+        assert!(replay_extras(home, &cli, false)
+            .unwrap()
+            .iter()
+            .any(|warning| warning.contains(HISTORY)));
+        assert_eq!(receipts(&cli).unwrap().len(), 1);
+
+        let repaired = format!("{torn}\"conversationId\":\"{FORK}\"}}\n");
+        let expected = history(&[]) + &repaired;
+        fs::write(&path, &expected).unwrap();
+        assert!(replay_extras(home, &cli, false).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        assert!(receipts(&cli).unwrap().is_empty());
+    }
+
+    #[test]
+    fn zip_backs_up_the_same_mixed_case_history_that_cleanup_removes() {
+        use std::io::{Read, Seek};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let cli = home.join(".gemini/antigravity-cli");
+        let id = "abcdef12-abcd-4abc-8abc-abcdef123456";
+        let conversations = cli.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::write(conversations.join(format!("{id}.pb")), b"session").unwrap();
+        let row = format!(
+            "{{\"conversationId\":\"{}\",\"display\":\"prompt\"}}\n",
+            id.to_ascii_uppercase()
+        );
+        let other = history(&[FORK]);
+        fs::write(cli.join(HISTORY), other.clone() + &row).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        super::super::session_archive::write_archive(
+            home,
+            CLI,
+            &conversations.join(format!("{id}.db")),
+            home,
+            &mut file,
+        )
+        .unwrap();
+        file.rewind().unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut saved = String::new();
+        zip.by_name("antigravity-cli/history.jsonl")
+            .unwrap()
+            .read_to_string(&mut saved)
+            .unwrap();
+        assert_eq!(saved, row);
+        clean(&cli, CLI_INDEX, &[id], CleanOptions::default(), || Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(cli.join(HISTORY)).unwrap(), other);
+    }
+
+    #[test]
+    fn restore_puts_back_session_files_even_when_a_cache_conflicts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_conversations(root, &[TARGET]);
+        let db = root.join(format!("conversations/{TARGET}.db"));
+        let recents = root.join(RECENTS);
+        fs::create_dir_all(recents.parent().unwrap()).unwrap();
+        let original = format!(r#"{{"/work":"{TARGET}"}}"#).into_bytes();
+        let filtered = b"{}".to_vec();
+        fs::write(&recents, &original).unwrap();
+
+        let replacements = vec![Replacement {
+            path: recents.clone(),
+            original,
+            filtered,
+        }];
+        let stage = Stage::prepare(root, vec![db.clone()], &replacements, false).unwrap();
+        stage.apply(root, &replacements).unwrap();
+        assert!(!db.exists());
+
+        // Client rewrites cache before recovery
+        fs::write(&recents, format!(r#"{{"/work":"{FORK}"}}"#)).unwrap();
+        let error = stage.restore(root).unwrap_err().to_string();
+        assert!(error.contains("Newer data exists"));
+        assert!(db.is_file());
     }
 }

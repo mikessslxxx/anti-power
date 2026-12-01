@@ -20,7 +20,7 @@
         >
           {{ isCheckingUpdate ? $t('aboutModal.checking') : $t('aboutModal.checkUpdate') }}
         </button>
-        <button class="about-btn" @click="openGitHub">
+        <button class="about-btn" @click="openGitHub(githubUrl)">
           {{ $t('aboutModal.repo') }}
         </button>
       </div>
@@ -30,7 +30,7 @@
           <p class="update-available">
             {{ $t('aboutModal.newVersion', { version: updateInfo.latestVersion }) }}
           </p>
-          <button class="primary-btn update-btn" @click="openGitHub">
+          <button class="primary-btn update-btn" @click="openGitHub(githubUrl + '/releases/latest')">
             {{ $t('aboutModal.download') }}
           </button>
         </template>
@@ -91,15 +91,12 @@ function compareVersions(a: string, b: string): number {
 async function checkUpdate() {
   isCheckingUpdate.value = true;
   updateInfo.value = null;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
-    
     const res = await fetch(`https://api.github.com/repos/mikessslxxx/anti-power/releases/latest`, {
       signal: controller.signal
     });
-    clearTimeout(timeoutId);
-    
     if (res.ok) {
       const data = await res.json();
       const latestVersion = data.tag_name?.replace('v', '') || data.name;
@@ -114,18 +111,16 @@ async function checkUpdate() {
     console.error(t('aboutModal.error.checkUpdate'), e);
     updateInfo.value = { hasUpdate: false, error: 'aboutModal.networkError' };
   } finally {
+    clearTimeout(timeoutId);
     isCheckingUpdate.value = false;
     await nextTick();
     updateNotice.value?.scrollIntoView({ block: 'nearest' });
   }
 }
 
-/**
- * Open the repository in the system browser
- */
-async function openGitHub() {
+async function openGitHub(url: string) {
   const { openUrl } = await import('@tauri-apps/plugin-opener');
-  await openUrl(props.githubUrl);
+  await openUrl(url);
 }
 </script>
 

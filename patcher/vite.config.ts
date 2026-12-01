@@ -16,9 +16,9 @@ export default defineConfig(async () => ({
   clearScreen: false,
 
   server: {
-    // Vite can fall back if the Tauri devUrl port is busy
+    // The port must match Tauri's devUrl
     port: 5173,
-    strictPort: false,
+    strictPort: true,
     // Bind to the Tauri host for remote development
     host: host || false,
     // Enable remote hot reload when a Tauri host is set

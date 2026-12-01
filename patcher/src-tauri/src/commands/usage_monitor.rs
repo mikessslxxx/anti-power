@@ -1,6 +1,6 @@
 //! Protect migrated session attachments and clean Usage Monitor session data
 
-use super::antigravity_clean::{store_read_lock, with_store_lock};
+use super::antigravity_clean::{index_name, indexed_ids, store_read_lock, with_store_lock};
 use super::antigravity_scan::live_ids;
 use super::antigravity_store::{checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP};
 use super::cleanup_extras::{parse_node_json, replace_file, Cleaned};
@@ -129,6 +129,14 @@ fn clean_caches(
             if is_app { DESKTOP } else { CLI },
             None,
         )?);
+        if !is_app && !is_cli {
+            if let Some(path) = checked_file(&root, index_name(DESKTOP))? {
+                let ids = indexed_ids(&fs::read(path)?, true, true)?;
+                sources
+                    .live
+                    .extend(ids.into_iter().map(|id| id.to_ascii_lowercase()));
+            }
+        }
         if sources.external_complete && sources.read_external(&root).is_err() {
             sources.external_complete = false;
         }
@@ -550,8 +558,8 @@ pub(super) fn migration_archives(
     let Some(base) = root.parent() else {
         return Ok(archives);
     };
-    let archive = Path::new("session-migration-backups/archived-sources").join(source);
-    let data_dirs = [
+    let archive = Path::new("archived-sources").join(source);
+    let backup_dirs = [
         "antigravity",
         "antigravity-cli",
         "antigravity-ide",
@@ -561,9 +569,11 @@ pub(super) fn migration_archives(
     .flat_map(|store| PANEL_DATA_DIRS.map(|data| Path::new(store).join(data)))
     .chain([PathBuf::from(
         "config/plugins/usage-monitor/sidecars/panel/.data",
-    )]);
-    for data in data_dirs {
-        let Some(dir) = checked_path(base, &data.join(&archive))? else {
+    )])
+    .map(|dir| dir.join("session-migration-backups"))
+    .chain([PathBuf::from(".um-session-migration-backups")]);
+    for backup in backup_dirs {
+        let Some(dir) = checked_path(base, &backup.join(&archive))? else {
             continue;
         };
         for entry in fs::read_dir(dir)? {
@@ -881,6 +891,30 @@ mod tests {
             &BTreeSet::new(),
             false
         ));
+    }
+
+    #[test]
+    fn keeps_monitor_history_when_the_legacy_ide_still_indexes_the_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let data = home
+            .join(".gemini/antigravity-cli")
+            .join(PANEL_DATA_DIRS[0]);
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(home.join(".gemini/antigravity-cli/conversations")).unwrap();
+        let ide = home.join(".gemini/antigravity-ide");
+        fs::create_dir(&ide).unwrap();
+        let mut index = vec![10, 40, 10, 36];
+        index.extend_from_slice(LIVE.as_bytes());
+        index.extend([18, 0]);
+        fs::write(ide.join("agyhub_summaries_proto.pb"), index).unwrap();
+        let row = json!({"title":"Still indexed", "appSource":"cli", "diskMtimeMs":1});
+        let cache = data.join(CACHE);
+        fs::write(&cache, json!({LIVE:row, GONE:row}).to_string()).unwrap();
+        sweep(home, || Ok(false)).unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        assert_eq!(after[LIVE], row);
+        assert_eq!(after[GONE]["title"], DELETED);
     }
 
     #[test]

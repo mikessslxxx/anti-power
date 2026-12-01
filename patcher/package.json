@@ -3,11 +3,12 @@
   "description": "Local session manager for the Antigravity App, CLI, and VS Code extension",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "5.5.2",
+  "version": "5.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

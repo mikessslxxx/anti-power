@@ -6,6 +6,7 @@ mod antigravity_store;
 mod cc_switch;
 mod cleanup_extras;
 mod client_versions;
+mod deletion_preview;
 mod index_only;
 mod magpie_probes;
 mod orphan_hubs;
@@ -14,6 +15,7 @@ mod plugin_links;
 mod session_archive;
 mod session_export;
 mod sessions;
+mod subagents;
 mod usage_ledger;
 mod usage_monitor;
 mod vscode_quota_patch;
@@ -29,5 +31,5 @@ pub use session_export::{
 };
 pub use sessions::{
     delete_magpie_probes, delete_sessions, load_session_messages, preview_magpie_probes,
-    preview_orphan_indexes, scan_sessions, stop_orphan_hub,
+    preview_session_deletion, scan_sessions, stop_orphan_hub,
 };

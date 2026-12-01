@@ -6,8 +6,8 @@
 |------|------|
 | `patcher/package.json` | `version` (前端和 Tauri 应用版本均取自这里) |
 | `patcher/src-tauri/Cargo.toml` | `version` |
-| `README.md`, `README_EN.md` | 已核对的 Antigravity App, CLI, VS Code 扩展及 Usage Monitor 徽章与版本 |
-| `CHANGELOG.md`, `CHANGELOG_EN.md` | 新版本记录 |
+| `README.md`, `README_ZH.md` | 已核对的 Antigravity App, CLI, VS Code 扩展及 Usage Monitor 徽章与版本 |
+| `CHANGELOG.md`, `CHANGELOG_ZH.md` | 新版本记录 |
 | `release-notes.md` | 本次发布说明 (复用当期中英文更新日志) |
 
 改完版本号后在 `patcher/` 运行 `npm install`, 在 `patcher/src-tauri/` 运行 `cargo check`, 让两个 lock 文件同步.

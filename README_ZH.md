@@ -1,0 +1,141 @@
+<p align="center">
+  <img src="docs/assets/images/LOGO.png" alt="Anti-Power" width="120">
+</p>
+
+<h1 align="center">Anti-Power</h1>
+
+<p align="center">
+  <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
+  <img src="https://img.shields.io/badge/Antigravity_App-2.36.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.20-green.svg" alt="Antigravity CLI">
+  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity VS Code 扩展 1.13.0 (macOS 已验证)"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> | 中文
+</p>
+
+> 查看, 导出和清理 **Antigravity App**, **CLI** (`agy`) 和 **VS Code 扩展** 的本地会话, 支持安装 Usage Monitor.
+
+## 功能
+
+- 列出 Antigravity App 和 VS Code 扩展 (共用 `~/.gemini/antigravity`) 以及 Antigravity CLI (`~/.gemini/antigravity-cli`) 的会话, 也识别 CC Switch 的 `~/.cc-switch/agy/<profile>/antigravity-cli`
+- 按标题, 项目或会话 ID 搜索, 按来源 (显示检测到的客户端版本) 筛选并查看消息
+- 筛选子代理会话, 打开同存储中的父会话或根会话, 查看或导出最终答复
+- 通过 **导出会话** 将对话正文存为 Markdown, 或将原始会话及附件备份为 ZIP (默认存至下载目录, 可自选并记住导出目录)
+- 单条或批量删除, 逐条显示结果
+- 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
+- 预览并批量清理 Magpie 独立存储中的空模型探测会话
+
+已在 macOS 上用 Antigravity App 2.36.0, Antigravity CLI 1.5.20 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.13.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+
+## 导出与迁移
+
+Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 包含所选会话及子会话的数据库快照, 注解, 摘要索引, 相关缓存和 `brain/<id>/` 附件; 独立 fork 需单独导出, `manifest.json` 会列出跳过的符号链接.
+
+在新机器上恢复时先退出相关客户端, 将包内的 `antigravity/` 或 `antigravity-cli/` 放入 `~/.gemini/` 下的空目标目录 (CLI 配置档亦可放入 `~/.cc-switch/agy/<profile>/`); 覆盖已有存储会替换其摘要库. 工作区文件和原机绝对路径需另行处理.
+
+## 清理范围
+
+按来源和会话 ID 清理以下数据:
+
+| 位置 | 内容 |
+|------|------|
+| `conversations/<id>.db` 及 `-wal`, `-shm`, `-journal`, `<id>.pb` | 会话正文 |
+| `brain/<id>/` | 日志和产物 |
+| `annotations/<id>.pbtxt`, `presence/<id>.lock` | 注解和占用锁 |
+| `conversation_summaries.db` | 摘要, 全文索引, 父子关系 |
+| `agyhub_summaries_proto.pb`, `jetbox_summaries_proto.pb` | 摘要索引 |
+| `cache/last_conversations.json`, `cache/conversation_metadata.json` | 最近会话和摘要缓存 |
+| `history.jsonl` | Antigravity CLI 输入历史中属于该会话的条目 |
+| `sidecar_data/<插件>/<面板>/events/*.json` | 插件 sidecar 事件 |
+| `sidecar_data/<插件>/<面板>/logs/sidecar.log` | 已删会话的日志行 |
+| Antigravity App 数据目录的 `app_storage.json` | 窗口布局和侧栏状态 |
+| `sidecar_data/anti-power-usage/` 下的 `ledger.json` | 旧版 Anti-Power Usage 中该会话的合计, 并入匿名的 "已删除会话" |
+
+- 含父会话和嵌套层级的子代理随父会话一起删除或备份; 仅记录根会话的需单独选择. `/fork` 出的会话独立保留.
+- 确认后若发现新增子代理或索引, 列出 ID 并再次确认.
+- 删除完整会话 (含随删子代理) 时, 一并清理其他来源中同 ID 的仅索引记录 (仍含会话数据的保留); 多来源均有完整副本时需分别勾选.
+- 删除前扫描各本地来源, 将无会话文件, 附件和已知迁移归档的历史残留索引计入确认框, 并在删除成功后一并清理 (无法完成核对时跳过).
+- 源会话的 `.db` 已移除且 Usage Monitor 标准数据目录仍有迁移归档或保护标记时, 拒绝删除源端残留, 以保留迁入会话可能引用的附件 (不检查自定义 `--data-dir`, 删除前请确认附件未被引用).
+- Antigravity App 数据目录在 macOS 上是 `~/Library/Application Support/Antigravity`, Windows 上是 `%APPDATA%\Antigravity`, Linux 上是 `~/.config/Antigravity`.
+- 不清理运行日志 (`log/`), 也不清理写到 `/tmp` 或项目目录里的文件.
+- 清理后会压缩 `conversation_summaries.db` 以清除已删记录碎片 (若正被其他工具读取则延至下次清理); 已删文件不做磁盘级擦除.
+
+工具栏 **选项** 菜单中有三个默认关闭的清理选项, 勾选状态会被记住:
+
+- **Antigravity App 浏览器缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个目录无法按会话过滤, 可能留有会话 ID; Antigravity App 会自动重建, 下次启动稍慢.
+- **CC Switch 同步记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
+- **Usage Monitor 会话记录**: 无本地副本留存时, 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App, CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 保留用量和费用历史. 退出 Antigravity 客户端和独立运行的 Usage Monitor 后点击 **刷新**, 可继续待处理的清理并补扫已删的 App 和 CLI 会话.
+
+会话删除提交后, 即使临时目录无法移除, 会话仍计为已删除并继续清理应用数据目录, CC Switch 和 Usage Monitor. 残留目录和未完成项会在结果中列出, 后续扫描时重试.
+
+删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
+
+macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 退出后留下的 Antigravity 后台进程. 在支持的 macOS 版本上点击 **停止后台进程** 并确认后, Anti-Power 会核对进程身份与连接状态并请求其退出.
+
+如果清理中途退出, 关闭上述客户端后重新打开 Anti-Power 或刷新列表: 已提交的清理会继续收尾, 尚未提交的清理会还原; 无法恢复时列表上方会给出提示.
+
+### Magpie 模型探测会话
+
+检测到 Magpie 的独立 agy 存储时, **选项** 菜单中会显示 **清理 Magpie 模型探测会话** (确认框列出目录和数量). 退出 Magpie 和 Antigravity 客户端后, 可复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的会话及其索引, 保留同存储中的正常会话.
+
+优先使用 `AGY_BRIDGE_GEMINI_DIR` (绝对路径) 下的 `antigravity-cli/`, 未设置时在 `XDG_STATE_HOME` 或 `~/.local/state` 下查找 `magpie-agy-bridge/agy-home/antigravity-cli/`.
+
+## 用量插件
+
+在侧边栏的 **Usage Monitor** 页面可将 [Usage Monitor 最新正式版](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) 安装到 `~/.gemini/config/plugins/usage-monitor` 或卸载. 在 Antigravity 的 **Customizations → Installed** 中启用后即可查看缓存命中率和账号额度. 价格和 CLI 状态栏由插件自身管理 (若启用了 CLI 状态栏, 卸载前请先在插件内关闭).
+
+安装时会为官方插件添加两个 Anti-Power 按钮, 可从面板顶栏打开当前本地会话, 或从 **控制中心 → 常规** 打开 **Usage Monitor** 页面. 插件通过内置 ZIP 更新时会重新应用按钮补丁. 若插件代码不再匹配, 安装或更新会跳过按钮, 不影响插件本身. 已有安装可点击 **更新跳转补丁** 并重启插件生效.
+
+macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用挂载**, 使用顶栏或输入框中的用量胶囊.
+
+VS Code 扩展支持两种独立方式:
+
+- **启动 VS Code 并挂载胶囊** (macOS) 需要 Usage Monitor v1.5.7 及以上. 先退出 VS Code 再点击启动, 用量胶囊默认显示在聊天输入框旁, 面板顶栏可打开当前会话.
+- **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 启用, 更新或还原后重载对应窗口.
+
+如果之前用 v5.1–5.2 安装过 Anti-Power Usage, 可先在旧版中卸载它并还原 CLI 状态栏. 原账本保留在本机, Usage Monitor 不会导入.
+
+## 安装和运行
+
+在 [Releases](https://github.com/mikessslxxx/anti-power/releases) 下载对应平台的安装包:
+
+- **Windows**: `anti-power-windows.exe`
+- **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`)
+- **Linux**: `anti-power-linux.AppImage`
+
+从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
+
+```bash
+cd patcher
+npm install
+npm run tauri:dev
+```
+
+## 旧版补丁
+
+Google Antigravity 已内置 LaTeX 和 Mermaid 渲染, 补丁功能已移除. [v4.0.0](https://github.com/mikessslxxx/anti-power/releases/tag/v4.0.0) 是最后一个包含补丁的版本, 支持到 Antigravity IDE v2.0.6.
+
+## 文档
+
+- 更新日志: [CHANGELOG_ZH.md](CHANGELOG_ZH.md)
+- 发布指南: [release-guide.md](docs/guides/release-guide.md)
+
+## 贡献
+
+欢迎提交 Issue 和 Pull Request.
+
+## 致谢
+
+- [@daoif](https://github.com/daoif) (原作者)
+- [@syanle](https://github.com/syanle)
+- [@Sophomoresty](https://github.com/Sophomoresty)
+- [@Wusir7355608](https://github.com/Wusir7355608)
+- [@aiaiads](https://github.com/aiaiads)
+- 社区友链: [LINUX DO](https://linux.do/)
+
+## 许可证
+
+[GPL-3.0](LICENSE). v5.0.1 及更早版本以 MIT 许可发布, 相应声明保留在 [LICENSE-MIT](LICENSE-MIT).

@@ -42,19 +42,37 @@ export async function prepareUpdate(extractedRoot) {
   const manifest = JSON.parse(await readFile(join(root, 'plugin.json'), 'utf8'));
   if (manifest.name !== 'usage-monitor' || await realpath(panel) !== panel) throw Error('Invalid Usage Monitor archive');
   const hooks = JSON.parse(await readFile(join(assets, 'hooks.json'), 'utf8'));
+  const updates = new Map();
   for (const hook of hooks) {
     const file = resolve(panel, hook.path);
-    if (await realpath(file) !== file || !(await lstat(file)).isFile()) throw Error('Invalid Usage Monitor file: ' + hook.path);
-    const source = await readFile(file, 'utf8');
+    let target;
+    try {
+      target = await realpath(file);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+      throw error;
+    }
+    if (target !== file || !(await lstat(file)).isFile()) throw Error('Invalid Usage Monitor file: ' + hook.path);
+    const source = updates.has(file) ? updates.get(file) : await readFile(file, 'utf8');
     const matches = [...source.matchAll(new RegExp(hook.before || hook.after, 'g'))];
-    if (matches.length !== 1) throw Error('Incompatible Anti-Power link hook: ' + hook.path);
+    if (matches.length !== 1) return false;
     const code = hook.code === '@panel' ? await readFile(join(assets, 'panel.js'), 'utf8') : hook.code;
     const pos = matches[0].index + (hook.after ? matches[0][0].length : 0);
-    await writeFile(file, source.slice(0, pos) + '\n' + code + '\n' + source.slice(pos));
+    updates.set(file, source.slice(0, pos) + '\n' + code + '\n' + source.slice(pos));
   }
   const dest = join(panel, 'anti-power');
-  await mkdir(dest);
+  try {
+    await mkdir(dest);
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+  // Past this point, failures must abort the upstream update
   for (const name of ['hooks.json', 'panel.js', 'adapter.mjs']) {
     await cp(join(assets, name), join(dest, name), { force: false, errorOnExist: true });
   }
+  for (const [file, content] of updates) {
+    await writeFile(file, content);
+  }
+  return true;
 }

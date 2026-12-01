@@ -118,6 +118,7 @@ interface PluginStatus {
   vscodePatches: VsCodePatch[];
   vscodeOverlay: boolean;
   linkPatchOutdated: boolean;
+  linksSkipped: boolean;
 }
 
 interface VsCodePatch {
@@ -208,7 +209,13 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
     loading.value = false;
     statusError.value = '';
     status.value = current;
-    report(current.savedFolder ? t('pluginModal.savedFolder', { path: current.savedFolder }) : done);
+    report(
+      current.savedFolder
+        ? t('pluginModal.savedFolder', { path: current.savedFolder })
+        : current.linksSkipped
+          ? t('pluginModal.linksSkipped')
+          : done
+    );
   } catch (error) {
     report(String(error), true);
     await refreshStatus();
@@ -268,6 +275,8 @@ function uninstall() {
     const confirmed = await ask(t('pluginModal.uninstallConfirm'), {
       title: t('pluginModal.title'),
       kind: 'warning',
+      okLabel: t('pluginModal.uninstall'),
+      cancelLabel: t('sessionViewer.cancel'),
     });
     if (confirmed) return invoke<PluginStatus>('uninstall_plugin');
   }, t('pluginModal.uninstalled'));

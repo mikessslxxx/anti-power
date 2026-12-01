@@ -1,8 +1,10 @@
 //! Select and validate index-only cleanup targets
 
 use super::antigravity_clean::{session_files, store_read_lock, store_wide};
-use super::antigravity_scan::{require_idle_store, store_artifact_ids, store_index_ids};
-use super::antigravity_store::{checked_path, strict_roots, valid_id, CLI, DESKTOP};
+use super::antigravity_scan::{
+    cached_index, catalog_ids, mentions_id, require_idle_store, store_artifact_ids, CachedIndex,
+};
+use super::antigravity_store::{checked_path, roots, strict_roots, valid_id, CLI, DESKTOP};
 use super::sessions::SessionRef;
 use super::usage_monitor;
 use std::collections::{BTreeSet, HashSet};
@@ -16,56 +18,122 @@ pub(super) struct Targets {
     pub historical: Vec<SessionRef>,
 }
 
-/// Find index records with no artifacts or migration archive in the known local stores
-pub(super) fn preview(home: &Path, excluded: &[String]) -> Result<Vec<SessionRef>> {
-    let sources = orphan_sources(home)?;
-    let excluded: HashSet<_> = excluded.iter().map(|id| id.to_ascii_lowercase()).collect();
+/// Discover matching copies and historical indexes before asking for confirmation
+pub(super) fn discover(
+    home: &Path,
+    selected: &[SessionRef],
+    full_ids: &BTreeSet<String>,
+) -> (Targets, Option<String>) {
+    let mut targets = Targets {
+        matching: Vec::new(),
+        historical: Vec::new(),
+    };
+    let selected_ids: HashSet<_> = selected
+        .iter()
+        .map(|row| row.session_id.to_ascii_lowercase())
+        .collect();
+    let selected_paths: HashSet<_> = selected.iter().map(|row| &row.source_path).collect();
+    let mut sources = Vec::new();
+    let mut warning = None;
     let mut artifacts = HashSet::new();
-    let mut candidates = Vec::new();
-    for (root, provider) in &sources {
-        let Some(root) = existing_store(home, root)? else {
-            continue;
-        };
-        require_idle_store(&root)?;
-        artifacts.extend(store_artifact_ids(&root)?);
-        for id in store_index_ids(&root, provider)?
-            .into_iter()
-            .filter(|id| valid_id(id))
-        {
-            candidates.push(SessionRef {
-                provider_id: (*provider).to_owned(),
-                source_path: root.join("conversations").join(format!("{id}.db")),
-                session_id: id,
-                index_only: true,
-            });
+    for provider in [DESKTOP, CLI] {
+        let stores = strict_roots(home, provider).unwrap_or_else(|error| {
+            warning = Some(error.to_string());
+            roots(home, provider).unwrap_or_default()
+        });
+        for root in stores {
+            sources.push((root.clone(), provider));
+            let (local, ids) = match index_inventory(home, &root, provider, full_ids, &mut warning)
+            {
+                Ok(records) => records,
+                Err(error) => {
+                    warning = Some(format!("{}: {error}", root.display()));
+                    continue;
+                }
+            };
+            for id in ids.into_iter().filter(|id| valid_id(id)) {
+                let key = id.to_ascii_lowercase();
+                let row = SessionRef {
+                    provider_id: provider.to_owned(),
+                    source_path: root.join("conversations").join(format!("{id}.db")),
+                    session_id: id,
+                    index_only: true,
+                };
+                if full_ids.contains(&key) && !selected_paths.contains(&row.source_path) {
+                    if !local.contains(&key)
+                        || require_no_session_data(&root, &BTreeSet::from([row.session_id.clone()]))
+                            .is_ok()
+                    {
+                        targets.matching.push(row);
+                    }
+                } else if !selected_ids.contains(&key) {
+                    targets.historical.push(row);
+                }
+            }
+            artifacts.extend(local);
         }
     }
-    candidates.retain(|session| {
-        let id = session.session_id.to_ascii_lowercase();
-        !excluded.contains(&id) && !artifacts.contains(&id)
-    });
-    let ids = candidates
-        .iter()
-        .map(|session| session.session_id.to_ascii_lowercase())
-        .collect();
-    let archives = archived_ids(&sources, &ids)?;
-    candidates.retain(|session| !archives.contains(&session.session_id.to_ascii_lowercase()));
-    candidates.sort_by(|a, b| a.source_path.cmp(&b.source_path));
-    Ok(candidates)
+    targets
+        .historical
+        .retain(|row| !artifacts.contains(&row.session_id.to_ascii_lowercase()));
+    if warning.is_none() {
+        let ids = targets
+            .historical
+            .iter()
+            .map(|row| row.session_id.to_ascii_lowercase())
+            .collect();
+        match archived_ids(&sources, &ids) {
+            Ok(archives) => targets
+                .historical
+                .retain(|row| !archives.contains(&row.session_id.to_ascii_lowercase())),
+            Err(error) => warning = Some(error.to_string()),
+        }
+    }
+    // A missing source can hold a full copy of any historical candidate
+    if warning.is_some() {
+        targets.historical.clear();
+    }
+    targets
+        .matching
+        .sort_by(|a, b| a.source_path.cmp(&b.source_path));
+    targets
+        .historical
+        .sort_by(|a, b| a.source_path.cmp(&b.source_path));
+    (targets, warning)
+}
+
+fn index_inventory(
+    home: &Path,
+    root: &Path,
+    provider: &str,
+    full_ids: &BTreeSet<String>,
+    warning: &mut Option<String>,
+) -> Result<(HashSet<String>, HashSet<String>)> {
+    let Some(root) = existing_store(home, root)? else {
+        return Ok(Default::default());
+    };
+    require_idle_store(&root)?;
+    let artifacts = store_artifact_ids(&root)?;
+    let mut ids = catalog_ids(&root, provider)?;
+    match cached_index(&root)? {
+        CachedIndex::Ids(cached) => ids.extend(cached),
+        CachedIndex::Damaged(bytes, error) => {
+            // Only independently verified, unrelated matches can survive a damaged cache
+            ids.retain(|id| {
+                full_ids.contains(&id.to_ascii_lowercase()) && !mentions_id(&bytes, id)
+            });
+            *warning = Some(format!("{}: {error}", root.display()));
+        }
+    }
+    Ok((artifacts, ids))
 }
 
 pub(super) fn targets_after_deletion(
     sessions: &[SessionRef],
-    errors: &[Option<String>],
+    deleted_ids: &BTreeSet<String>,
     matching_indexes: &[SessionRef],
     orphan_indexes: &[SessionRef],
 ) -> Targets {
-    let deleted_ids: BTreeSet<_> = sessions
-        .iter()
-        .zip(errors)
-        .filter(|(session, error)| !session.index_only && error.is_none())
-        .map(|(session, _)| session.session_id.to_ascii_lowercase())
-        .collect();
     let mut selected_paths: BTreeSet<_> = sessions
         .iter()
         .map(|session| &session.source_path)
@@ -96,17 +164,37 @@ pub(super) fn targets_after_deletion(
     }
 }
 
-pub(super) fn require_no_session_data(root: &Path, ids: &BTreeSet<String>) -> Result<()> {
+pub(super) fn session_has_data(root: &Path, id: &str) -> Result<bool> {
+    Ok(session_data_path(root, &BTreeSet::from([id.to_owned()]))?.is_some())
+}
+
+fn session_data_path(root: &Path, ids: &BTreeSet<String>) -> Result<Option<PathBuf>> {
     let presence = root.join("presence");
     for path in session_files(root, ids)? {
         if path.parent() != Some(presence.as_path()) {
-            require_empty_path(&path)?;
+            if let Some(data) = nonempty_path(&path)? {
+                return Ok(Some(data));
+            }
         }
+    }
+    Ok(None)
+}
+
+pub(super) fn require_no_session_data(root: &Path, ids: &BTreeSet<String>) -> Result<()> {
+    if let Some(path) = session_data_path(root, ids)? {
+        return Err(format!("Session data is present at {}", path.display()).into());
     }
     Ok(())
 }
 
 pub(super) fn require_empty_path(path: &Path) -> Result<()> {
+    if let Some(data) = nonempty_path(path)? {
+        return Err(format!("Session data is present at {}", data.display()).into());
+    }
+    Ok(())
+}
+
+fn nonempty_path(path: &Path) -> Result<Option<PathBuf>> {
     let mut paths = vec![path.to_owned()];
     while let Some(path) = paths.pop() {
         let metadata = fs::symlink_metadata(&path)?;
@@ -115,10 +203,10 @@ pub(super) fn require_empty_path(path: &Path) -> Result<()> {
                 paths.push(entry?.path());
             }
         } else if !metadata.is_file() || metadata.len() != 0 {
-            return Err(format!("Session data is present at {}", path.display()).into());
+            return Ok(Some(path));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn lock_historical_sources(

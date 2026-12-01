@@ -53,6 +53,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { isLocalFilePath } from '../fileLink';
 import { renderMarkdown } from '../markdown';
 
 const props = defineProps<{
@@ -124,7 +125,7 @@ async function onLinkClick(event: MouseEvent) {
   const href = link.getAttribute('href') ?? '';
   try {
     const opener = await import('@tauri-apps/plugin-opener');
-    if (link.dataset.path) await opener.revealItemInDir(link.dataset.path);
+    if (link.dataset.path && isLocalFilePath(link.dataset.path)) await opener.revealItemInDir(link.dataset.path);
     else if (/^(https?:|mailto:)/i.test(href)) await opener.openUrl(href);
   } catch {
     // The file may no longer exist

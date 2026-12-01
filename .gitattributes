@@ -1,0 +1,6 @@
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.vue text eol=lf

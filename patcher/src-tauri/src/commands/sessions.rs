@@ -3,8 +3,10 @@
 //! Browse and clean local Antigravity sessions
 
 use super::antigravity_store::{CLI, DESKTOP};
+use super::deletion_preview::{self, DeletePreview};
 use super::orphan_hubs::{self, OrphanHub, StopOutcome};
-use super::{antigravity_clean, antigravity_scan, index_only, magpie_probes};
+use super::subagents::Subagent;
+use super::{antigravity_clean, antigravity_scan, magpie_probes};
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -29,6 +31,7 @@ pub struct SessionMeta {
     /// Physical store used for message loading and cleanup
     pub provider_id: String,
     pub origin: SessionOrigin,
+    pub subagent: Option<Subagent>,
     pub session_id: String,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -122,7 +125,10 @@ pub fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionList, S
     let mut recovery = RecoveryStatus::default();
     for provider in [DESKTOP, CLI] {
         antigravity_clean::recover_pending(&home, provider, &mut recovery);
-        sessions.append(&mut antigravity_scan::scan(&home, provider)?);
+        match antigravity_scan::scan(&home, provider) {
+            Ok(mut found) => sessions.append(&mut found),
+            Err(error) => recovery.warnings.push(format!("{provider}: {error}")),
+        }
     }
     antigravity_scan::resolve_index_origins(&mut sessions);
     sessions.sort_by_key(|session| Reverse(session.last_active_at));
@@ -157,26 +163,66 @@ pub fn load_session_messages(
     antigravity_scan::load_messages(&home_dir()?, &provider_id, Path::new(&source_path))
 }
 
-/// Preview historical indexes before the user confirms deletion
+/// Preview subagents and index targets before showing the deletion confirmation
 #[tauri::command(async)]
-pub fn preview_orphan_indexes(selected_ids: Vec<String>) -> Result<Vec<SessionRef>, String> {
-    index_only::preview(&home_dir()?, &selected_ids).map_err(|error| error.to_string())
+pub fn preview_session_deletion(sessions: Vec<SessionRef>) -> Result<DeletePreview, String> {
+    Ok(deletion_preview::preview(&home_dir()?, &sessions))
 }
 
-/// Delete sessions and the index records included in the confirmation
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDialog {
+    title: String,
+    sessions: String,
+    indexes: String,
+    confirm: String,
+    cancel: String,
+    skipped: String,
+}
+
+/// Delete confirmed sessions and indexes, asking again if more targets appear
 #[tauri::command(async)]
 pub fn delete_sessions(
+    window: tauri::Window,
     sessions: Vec<SessionRef>,
-    matching_indexes: Option<Vec<SessionRef>>,
-    orphan_indexes: Option<Vec<SessionRef>>,
+    preview: DeletePreview,
     options: Option<CleanOptions>,
+    change_dialog: ChangeDialog,
 ) -> Result<DeleteReport, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     Ok(antigravity_clean::delete(
         &home_dir()?,
         &sessions,
-        matching_indexes.as_deref().unwrap_or_default(),
-        orphan_indexes.as_deref().unwrap_or_default(),
+        &preview,
         options.unwrap_or_default(),
+        &|root, ids, indexes| {
+            let prompt = if indexes {
+                &change_dialog.indexes
+            } else {
+                &change_dialog.sessions
+            };
+            let list = ids
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let accepted = window
+                .dialog()
+                .message(format!("{prompt}\n\n{}\n{list}", root.display()))
+                .parent(&window)
+                .title(&change_dialog.title)
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    change_dialog.confirm.clone(),
+                    change_dialog.cancel.clone(),
+                ))
+                .blocking_show();
+            if accepted {
+                Ok(())
+            } else {
+                Err(change_dialog.skipped.clone().into())
+            }
+        },
     ))
 }
 

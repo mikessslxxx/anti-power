@@ -3,7 +3,9 @@
 use super::antigravity_clean::{
     index_name, related_ids, session_index_subset, store_read_lock, HISTORY, RECENTS,
 };
-use super::antigravity_scan::{checked_root, open_db, require_idle_store};
+use super::antigravity_scan::{
+    checked_root, contains_id, history_row_id, open_db, require_idle_store,
+};
 use super::antigravity_store::{checked_file, checked_path, locate, DESKTOP, INDEX_DB, METADATA};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use same_file::Handle;
@@ -265,18 +267,15 @@ fn add_session_caches(
     }
     if let Some(path) = checked_file(root, HISTORY)? {
         let mut started = false;
-        for line in BufReader::new(File::open(path)?).lines() {
+        for line in BufReader::new(File::open(path)?).split(b'\n') {
             let line = line?;
-            let row = serde_json::from_str::<Value>(&line).unwrap_or_default();
-            if row["conversationId"]
-                .as_str()
-                .is_some_and(|id| ids.contains(id))
-            {
+            if history_row_id(&line, Some(ids))?.is_some_and(|id| contains_id(ids, &id)) {
                 if !started {
                     zip.start_file_from_path(prefix.join(HISTORY), SimpleFileOptions::default())?;
                     started = true;
                 }
-                writeln!(zip, "{line}")?;
+                zip.write_all(&line)?;
+                zip.write_all(b"\n")?;
             }
         }
     }
@@ -447,7 +446,12 @@ mod tests {
             assert!(text.contains(MAIN) && !text.contains(FORK));
         }
         let rows = scan(restored.path(), CLI).unwrap();
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].session_id, CHILD);
+        assert_eq!(
+            rows[1].subagent.as_ref().unwrap().parent_id.as_deref(),
+            Some(MAIN)
+        );
         assert_eq!(rows[0].session_id, MAIN);
         let db_path = Path::new(&rows[0].source_path);
         assert_eq!(
@@ -467,6 +471,52 @@ mod tests {
             fs::read(copy.join(format!("conversations/{CHILD}.pb"))).unwrap(),
             b"legacy child"
         );
+    }
+
+    #[test]
+    fn exports_history_despite_an_unrelated_torn_row_and_reports_selected_damage() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let conversations = root.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::write(conversations.join(format!("{MAIN}.pb")), b"conversation").unwrap();
+        let source = conversations.join(format!("{MAIN}.db"));
+        let export = || {
+            let mut file = tempfile::tempfile().unwrap();
+            write_archive(home.path(), CLI, &source, home.path(), &mut file)?;
+            file.rewind()?;
+            Ok::<_, Box<dyn std::error::Error>>(zip::ZipArchive::new(file)?)
+        };
+        let row = format!("{{\"conversationId\":\"{MAIN}\",\"display\":\"prompt\"}}\n");
+        let mut history = row.as_bytes().to_vec();
+        history.extend(format!("{{\"conversationId\":\"{FORK}\",\"display\":\"").bytes());
+        history.push(0xff);
+        fs::write(root.join(HISTORY), history).unwrap();
+        let mut zip = export().unwrap();
+        let mut saved = String::new();
+        zip.by_name("antigravity-cli/history.jsonl")
+            .unwrap()
+            .read_to_string(&mut saved)
+            .unwrap();
+        assert_eq!(saved, row);
+        fs::write(
+            root.join(HISTORY),
+            format!("{row}{{\"conversationId\":\"{FORK}\",\"display\":\"Review {MAIN}"),
+        )
+        .unwrap();
+        let mut zip = export().unwrap();
+        saved.clear();
+        zip.by_name("antigravity-cli/history.jsonl")
+            .unwrap()
+            .read_to_string(&mut saved)
+            .unwrap();
+        assert_eq!(saved, row);
+        fs::write(
+            root.join(HISTORY),
+            format!("{row}{{\"conversationId\":\"{MAIN}\""),
+        )
+        .unwrap();
+        assert!(export().unwrap_err().to_string().contains(HISTORY));
     }
 
     #[test]

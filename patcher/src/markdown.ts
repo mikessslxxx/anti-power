@@ -1,32 +1,11 @@
 import DOMPurify from 'dompurify';
 import { Marked, type Tokens } from 'marked';
+import { fileLink } from './fileLink';
+
+export { fileLink } from './fileLink';
 
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
-
-// Parse a file:// URL into a local path and optional #L line
-export function fileLink(href: string): { path: string; line: string | null } | null {
-  if (!/^file:/i.test(href)) return null;
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-  let path = url.pathname;
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    // Keep the encoded form
-  }
-  const host = url.hostname && url.hostname.toLowerCase() !== 'localhost' ? url.hostname : '';
-  // file://server/share/x is a Windows network share
-  if (host) path = `\\\\${host}${path.replace(/\//g, '\\')}`;
-  // file:///C:/x on Windows
-  else if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
-  const line = /^#L(\d+)/i.exec(url.hash)?.[1] ?? null;
-  return path && path !== '/' ? { path, line } : null;
-}
 
 const fileIcon = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.75h5L12.25 5v9.25H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 1.75V5h3.25" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
 

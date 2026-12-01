@@ -13,7 +13,9 @@ Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
 - `patcher/src-tauri/src/commands/`: Rust 后端
   - `antigravity_store.rs`: 存储根目录, ID 校验, 不跟随符号链接的路径解析
   - `antigravity_scan.rs`: 会话列表和消息读取
+  - `subagents.rs`: 子代理身份与导航元数据
   - `session_export.rs`, `session_archive.rs`: 导出 Markdown 正文和可迁移的单会话 ZIP 备份
+  - `deletion_preview.rs`: 删除前子代理与索引预览
   - `antigravity_clean.rs`: 会话删除, 存储事务和恢复
   - `orphan_hubs.rs`: macOS 下 VS Code 扩展残留进程识别与安全退出
   - `index_only.rs`: 同 ID 与历史残留索引的筛选和复核
@@ -27,7 +29,7 @@ Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
   - `plugin_links.rs`: 为 Usage Monitor 注入 Anti-Power 跳转按钮
   - `vscode_quota_patch.rs`: 为已验证的 VS Code 扩展状态栏注入会话指标与额度补丁
   - `sessions.rs`: 会话 Tauri 命令及请求/响应类型
-- `patcher/src/`: Vue 前端, 主视图是 `components/SessionViewer.vue` 和 `components/UsageMonitorPage.vue`, 会话内容由 `components/SessionMessages.vue` 渲染 (Markdown 见 `markdown.ts`)
+- `patcher/src/`: Vue 前端, 主视图是 `components/SessionViewer.vue` (会话树见 `sessionTree.ts`) 和 `components/UsageMonitorPage.vue`, 会话内容由 `components/SessionMessages.vue` 渲染 (Markdown 见 `markdown.ts`, 本地链接见 `fileLink.ts`)
 - `patcher/src/locales/`: `zh-CN` 和 `en-US` 文案
 - `.github/workflows/release.yml`: Windows, macOS, Linux 安装包构建
 
@@ -66,6 +68,7 @@ Magpie 清理使用 README 所述独立 `antigravity-cli/` 存储, 共用 CLI �
 
 ```bash
 npm install
+npm test               # 前端单元测试
 npm run build          # 类型检查和前端构建
 npm run tauri:dev      # 运行应用
 cd src-tauri && cargo test && cargo clippy --all-targets
@@ -78,5 +81,5 @@ cd src-tauri && cargo test && cargo clippy --all-targets
 - 代码和文档保持精简.
 - 代码注释用英文, 注释符号后一个空格, 末尾不加句号.
 - 成对的中英文文档 (`AGENTS*`, `README*`, `CHANGELOG*`) 内容保持同步, 统一使用英文标点.
-- `release-notes.md` 复用 `CHANGELOG.md` 和 `CHANGELOG_EN.md` 的当期条目 (正文逐字一致); 已发布版本的条目保持原样.
+- `release-notes.md` 复用 `CHANGELOG.md` 和 `CHANGELOG_ZH.md` 的当期条目 (正文逐字一致); 已发布版本的条目保持原样.
 - 前端和 Tauri 从 `patcher/package.json` 读取版本号, `patcher/src-tauri/Cargo.toml` 中的 crate 版本需同步.

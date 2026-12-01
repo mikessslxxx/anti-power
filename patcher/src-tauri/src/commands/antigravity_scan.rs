@@ -3,7 +3,9 @@ use super::antigravity_store::{
     checked_file, checked_path, locate, roots, valid_id, DESKTOP, INDEX_DB, METADATA,
 };
 use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
+use super::subagents::AgentMetadata;
 use rusqlite::{types::ValueRef, Connection, OpenFlags, Row};
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
@@ -16,6 +18,7 @@ const PREVIEW_BYTES: u64 = 128 * 1024;
 
 #[derive(Default)]
 struct Candidate {
+    agent: AgentMetadata,
     title: Option<String>,
     summary: Option<String>,
     project_dir: Option<String>,
@@ -24,7 +27,6 @@ struct Candidate {
 }
 
 type Candidates = BTreeMap<String, Candidate>;
-type Parents = HashMap<String, String>;
 type ScanResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, String> {
@@ -34,10 +36,9 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
             continue;
         }
         let mut candidates = Candidates::new();
-        let mut parents = Parents::new();
         if let Ok(Some(path)) = checked_path(&root, Path::new(INDEX_DB)) {
             if let Ok(db) = open_db(&path) {
-                read_index(&db, &mut candidates, &mut parents);
+                read_index(&db, &mut candidates);
             }
         }
         read_metadata(&root, &mut candidates);
@@ -50,15 +51,7 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
         }
         collect_files(&root, &mut candidates);
 
-        let hidden: HashSet<_> = candidates
-            .keys()
-            .filter(|id| covered_by_parent(id, &candidates, &parents))
-            .cloned()
-            .collect();
         for (id, mut candidate) in candidates {
-            if hidden.contains(&id) {
-                continue;
-            }
             if candidate.title.is_none() {
                 if let Ok(preview) = transcript_messages(&root, &id, PREVIEW_BYTES) {
                     if let Some(message) = preview.iter().find(|message| message.role == "user") {
@@ -73,12 +66,13 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
             let origin = if index_only {
                 SessionOrigin::Unknown
             } else {
-                trajectory_origin(&root, &id, provider_id)
+                trajectory_origin(&root, &id, provider_id, &mut candidate.agent)
             };
             let source_path = conversation_path(&root, &id).to_string_lossy().into_owned();
             sessions.push(SessionMeta {
                 provider_id: provider_id.to_owned(),
                 origin,
+                subagent: candidate.agent.subagent(),
                 session_id: id,
                 title: candidate.title,
                 summary: candidate.summary,
@@ -94,23 +88,18 @@ pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, S
     Ok(sessions)
 }
 
-fn trajectory_origin(root: &Path, id: &str, provider_id: &str) -> SessionOrigin {
+fn trajectory_origin(
+    root: &Path,
+    id: &str,
+    provider_id: &str,
+    agent: &mut AgentMetadata,
+) -> SessionOrigin {
     let relative = Path::new("conversations").join(format!("{id}.db"));
     let source = checked_path(root, &relative)
         .ok()
         .flatten()
         .and_then(|path| open_db(&path).ok())
-        .and_then(|db| {
-            // Only consider CASCADE trajectories belonging to this conversation
-            db.query_row(
-                "SELECT MIN(source) FROM trajectory_meta
-                 WHERE cascade_id = ?1 COLLATE NOCASE AND trajectory_type = 4
-                 HAVING MIN(source) = MAX(source)",
-                [id],
-                |row| row.get::<_, i64>(0),
-            )
-            .ok()
-        });
+        .and_then(|db| agent.read_database(&db, id));
     match source {
         Some(22) => SessionOrigin::Vscode,
         Some(17) => SessionOrigin::Cli,
@@ -154,7 +143,55 @@ pub(super) fn load_messages(
     result.map_err(|error| error.to_string())
 }
 
-/// IDs with any trace in a store, including nested agent runs that the list hides
+pub(super) fn mentions_any(bytes: &[u8], ids: &BTreeSet<String>) -> bool {
+    ids.iter().any(|id| mentions_id(bytes, id))
+}
+
+pub(super) fn mentions_id(bytes: &[u8], id: &str) -> bool {
+    !id.is_empty()
+        && bytes
+            .windows(id.len())
+            .any(|part| part.eq_ignore_ascii_case(id.as_bytes()))
+}
+
+pub(super) fn contains_id(ids: &BTreeSet<String>, target: &str) -> bool {
+    ids.iter().any(|id| id.eq_ignore_ascii_case(target))
+}
+
+pub(super) fn history_owner(line: &[u8]) -> Option<String> {
+    // Keep only a complete top-level conversationId decoded before corruption
+    struct Owner<'a>(&'a mut Option<String>);
+    impl<'de> Visitor<'de> for Owner<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a history record")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<(), A::Error> {
+            while let Some(key) = fields.next_key::<String>()? {
+                if key == "conversationId" {
+                    if self.0.take().is_some() {
+                        break;
+                    }
+                    let id = fields.next_value::<String>()?;
+                    if !valid_id(&id) {
+                        break;
+                    }
+                    *self.0 = Some(id);
+                } else {
+                    fields.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut owner = None;
+    let _ = serde_json::Deserializer::from_slice(line).deserialize_map(Owner(&mut owner));
+    owner
+}
+
+/// IDs with any trace in a store, including nested agent runs
 pub(super) fn live_ids(
     home: &Path,
     root: &Path,
@@ -163,39 +200,52 @@ pub(super) fn live_ids(
 ) -> ScanResult<HashSet<String>> {
     checked_path(home, root.strip_prefix(home)?)?.ok_or("Antigravity store no longer exists")?;
     require_idle_store(root)?;
-    let mut ids = store_index_ids(root, provider_id)?;
+    let mut ids = store_index_ids(root, provider_id, selected)?;
     if let Some(path) = checked_path(root, Path::new(RECENTS))? {
-        let recent: BTreeMap<String, String> = serde_json::from_reader(File::open(path)?)?;
-        ids.extend(recent.into_values());
+        let bytes = fs::read(path)?;
+        match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
+            Ok(recent) => ids.extend(recent.into_values()),
+            Err(error) => {
+                if selected.is_none_or(|ids| mentions_any(&bytes, ids)) {
+                    return Err(error.into());
+                }
+            }
+        }
     }
     if let Some(path) = checked_file(root, HISTORY)? {
         for line in BufReader::new(File::open(path)?).split(b'\n') {
             let line = line?;
-            if line.iter().all(u8::is_ascii_whitespace) {
-                continue;
-            }
-            let row: Value = match serde_json::from_slice(&line) {
-                Ok(row) => row,
-                Err(error) => {
-                    // A committed receipt only needs to recheck the IDs it recorded
-                    if selected.is_none_or(|ids| {
-                        ids.iter().any(|id| {
-                            line.windows(id.len())
-                                .any(|part| part.eq_ignore_ascii_case(id.as_bytes()))
-                        })
-                    }) {
-                        return Err(format!("Invalid {HISTORY} row: {error}").into());
-                    }
-                    continue;
-                }
-            };
-            if let Some(id) = row["conversationId"].as_str() {
-                ids.insert(id.to_owned());
+            if let Some(id) = history_row_id(&line, selected)? {
+                ids.insert(id);
             }
         }
     }
     ids.extend(store_artifact_ids(root)?);
     Ok(ids.into_iter().map(|id| id.to_ascii_lowercase()).collect())
+}
+
+pub(super) fn history_row_id(
+    line: &[u8],
+    selected: Option<&BTreeSet<String>>,
+) -> ScanResult<Option<String>> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    match serde_json::from_slice::<Value>(line) {
+        Ok(row) => Ok(row["conversationId"].as_str().map(str::to_owned)),
+        Err(error) => {
+            if let Some(ids) = selected {
+                if let Some(owner) = history_owner(line) {
+                    if !contains_id(ids, &owner) {
+                        return Ok(Some(owner));
+                    }
+                } else if !mentions_any(line, ids) {
+                    return Ok(None);
+                }
+            }
+            Err(format!("Invalid {HISTORY} row: {error}").into())
+        }
+    }
 }
 
 pub(super) fn require_idle_store(root: &Path) -> ScanResult<()> {
@@ -212,7 +262,24 @@ pub(super) fn require_idle_store(root: &Path) -> ScanResult<()> {
     Ok(())
 }
 
-pub(super) fn store_index_ids(root: &Path, provider_id: &str) -> ScanResult<HashSet<String>> {
+pub(super) fn store_index_ids(
+    root: &Path,
+    provider_id: &str,
+    selected: Option<&BTreeSet<String>>,
+) -> ScanResult<HashSet<String>> {
+    let mut ids = catalog_ids(root, provider_id)?;
+    match cached_index(root)? {
+        CachedIndex::Ids(keys) => ids.extend(keys),
+        CachedIndex::Damaged(bytes, error) => {
+            if selected.is_none_or(|ids| mentions_any(&bytes, ids)) {
+                return Err(error);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+pub(super) fn catalog_ids(root: &Path, provider_id: &str) -> ScanResult<HashSet<String>> {
     let mut ids = HashSet::new();
     if let Some(path) = checked_file(root, INDEX_DB)? {
         let db = open_db(&path)?;
@@ -235,19 +302,36 @@ pub(super) fn store_index_ids(root: &Path, provider_id: &str) -> ScanResult<Hash
         }
     }
     if let Some(path) = checked_file(root, index_name(provider_id))? {
-        ids.extend(indexed_ids(&fs::read(path)?, provider_id == DESKTOP, true)?);
-    }
-    if let Some(path) = checked_file(root, METADATA)? {
-        let metadata: Value = serde_json::from_reader(File::open(path)?)?;
-        ids.extend(
-            metadata["conversations"]
-                .as_object()
-                .ok_or("Unknown session metadata format")?
-                .keys()
-                .cloned(),
-        );
+        let bytes = fs::read(path)?;
+        // Do not skip corrupt binary indexes via UUID scan; partial data may omit target IDs
+        ids.extend(indexed_ids(&bytes, provider_id == DESKTOP, true)?);
     }
     Ok(ids)
+}
+
+pub(super) enum CachedIndex {
+    Ids(Vec<String>),
+    Damaged(Vec<u8>, Box<dyn std::error::Error>),
+}
+
+pub(super) fn cached_index(root: &Path) -> ScanResult<CachedIndex> {
+    let Some(path) = checked_file(root, METADATA)? else {
+        return Ok(CachedIndex::Ids(Vec::new()));
+    };
+    let bytes = fs::read(path)?;
+    let parsed: ScanResult<Vec<String>> = (|| {
+        let metadata: Value = serde_json::from_slice(&bytes)?;
+        Ok(metadata["conversations"]
+            .as_object()
+            .ok_or("Unknown session metadata format")?
+            .keys()
+            .cloned()
+            .collect())
+    })();
+    Ok(match parsed {
+        Ok(ids) => CachedIndex::Ids(ids),
+        Err(error) => CachedIndex::Damaged(bytes, error),
+    })
 }
 
 pub(super) fn store_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
@@ -325,7 +409,7 @@ pub(super) fn open_db(path: &Path) -> Result<Connection, rusqlite::Error> {
     Ok(db)
 }
 
-fn read_index(db: &Connection, candidates: &mut Candidates, parents: &mut Parents) {
+fn read_index(db: &Connection, candidates: &mut Candidates) {
     if let Ok(mut query) = db.prepare("SELECT * FROM conversation_summaries") {
         if let Ok(mut rows) = query.query([]) {
             while let Ok(Some(row)) = rows.next() {
@@ -333,17 +417,9 @@ fn read_index(db: &Connection, candidates: &mut Candidates, parents: &mut Parent
                     continue;
                 };
                 if valid_id(&id) {
-                    if row
-                        .get::<_, i64>("nesting_depth")
-                        .is_ok_and(|depth| depth > 0)
-                    {
-                        if let Ok(parent) = row.get::<_, String>("parent_conversation_id") {
-                            if valid_id(&parent) && id != parent {
-                                parents.insert(id.clone(), parent);
-                            }
-                        }
-                    }
+                    let agent = AgentMetadata::from_summary(row, &id);
                     let candidate = candidates.entry(id).or_default();
+                    candidate.agent = agent;
                     candidate.title = index_text(row, "title")
                         .as_deref()
                         .and_then(user_text)
@@ -360,12 +436,16 @@ fn read_index(db: &Connection, candidates: &mut Candidates, parents: &mut Parent
             }
         }
     }
-    if let Ok(mut query) = db.prepare("SELECT DISTINCT conversation_id FROM conversations_fts") {
+    for table in ["conversations_fts", "conversation_parents"] {
+        let Ok(mut query) = db.prepare(&format!("SELECT DISTINCT conversation_id FROM {table}"))
+        else {
+            continue;
+        };
         if let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0)) {
             for id in rows.flatten().filter(|id| valid_id(id)) {
                 candidates.entry(id).or_default();
             }
-        }
+        };
     }
 }
 
@@ -430,24 +510,6 @@ fn workspace_dir(value: &str) -> Option<String> {
 fn file_uri_path(uri: &str) -> Option<String> {
     let path = tauri::Url::parse(uri).ok()?.to_file_path().ok()?;
     Some(path.to_string_lossy().into_owned())
-}
-
-fn covered_by_parent(id: &str, candidates: &Candidates, parents: &Parents) -> bool {
-    if parents
-        .get(id)
-        .is_none_or(|parent| !candidates.contains_key(parent))
-    {
-        return false;
-    }
-    let mut ancestors = HashSet::new();
-    let mut current = id;
-    while let Some(parent) = parents.get(current) {
-        if !ancestors.insert(current) {
-            return false;
-        }
-        current = parent;
-    }
-    true
 }
 
 fn collect_files(root: &Path, candidates: &mut Candidates) {
@@ -620,13 +682,29 @@ fn visible_message(row: &Value) -> Option<SessionMessage> {
         }
         _ => return None,
     };
-    let content = nested
+    let mut content = nested
         .get("content")
         .or_else(|| nested.get("parts"))
         .or_else(|| nested.get("text"))
         .or_else(|| row.get("content"))
-        .or_else(|| row.get("message").filter(|value| value.is_string()))?;
-    let content = visible_text(content);
+        .or_else(|| row.get("message").filter(|value| value.is_string()))
+        .map(visible_text)
+        .unwrap_or_default();
+    if row["type"] == "PLANNER_RESPONSE" {
+        for call in row["tool_calls"].as_array().into_iter().flatten() {
+            if !matches!(call["name"].as_str(), Some("finish" | "default_api:finish")) {
+                continue;
+            }
+            if let Some(result) = call["args"]["result"].as_str() {
+                if !result.trim().is_empty() && result.trim() != content.trim() {
+                    if !content.trim().is_empty() {
+                        content.push_str("\n\n");
+                    }
+                    content.push_str(result);
+                }
+            }
+        }
+    }
     let content = if role == "user" {
         user_text(&content)?
     } else {
@@ -782,6 +860,7 @@ fn clock_seconds(hour: i64, minute: i64, second: i64) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::antigravity_store::CLI;
     use super::*;
     use rusqlite::params;
 
@@ -890,6 +969,22 @@ mod tests {
         assert!(rows.iter().any(|row| row.session_id == PARENT
             && row.origin == SessionOrigin::Vscode
             && !row.index_only));
+    }
+
+    #[test]
+    fn lists_rows_found_only_in_the_parent_index() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let db = create_index(&root);
+        db.execute(
+            "INSERT INTO conversation_parents VALUES (?1, ?2)",
+            [FORK, MISSING],
+        )
+        .unwrap();
+        let rows = scan(home.path(), CLI).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, FORK);
+        assert!(rows[0].index_only);
     }
 
     #[test]
@@ -1002,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn hides_only_linked_nested_agents_in_the_same_store() {
+    fn lists_nested_agents_with_their_parent_and_keeps_forks_independent() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity-cli");
         let db = create_index(&root);
@@ -1026,7 +1121,88 @@ mod tests {
 
         let rows = scan(home.path(), "agy").unwrap();
         let ids: Vec<_> = rows.iter().map(|row| row.session_id.as_str()).collect();
-        assert_eq!(ids, [PARENT, FORK, ORPHAN]);
+        assert_eq!(ids, [PARENT, AGENT, FORK, ORPHAN]);
+        assert!(rows[0].subagent.is_none());
+        assert_eq!(
+            rows[1].subagent.as_ref().unwrap().parent_id.as_deref(),
+            Some(PARENT)
+        );
+        assert!(rows[1].subagent.as_ref().unwrap().with_parent);
+        assert!(rows[2].subagent.is_none());
+        assert_eq!(
+            rows[3].subagent.as_ref().unwrap().parent_id.as_deref(),
+            Some(MISSING)
+        );
+        assert!(rows[3].subagent.as_ref().unwrap().with_parent);
+    }
+
+    #[test]
+    fn lists_zero_depth_vscode_workers_and_loads_their_finish_result() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let index = create_index(&root);
+        index
+            .execute_batch(
+                "ALTER TABLE conversation_summaries ADD COLUMN agent_name TEXT;
+                             ALTER TABLE conversation_summaries ADD COLUMN raw_summary BLOB",
+            )
+            .unwrap();
+        // Trajectory metadata with named agent config (4) and a distinct root (6)
+        let mut meta = vec![34, 10, 10, 8];
+        meta.extend_from_slice(b"research");
+        meta.extend([50, 36]);
+        meta.extend_from_slice(PARENT.as_bytes());
+        let mut summary = vec![138, 1, meta.len() as u8];
+        summary.extend_from_slice(&meta);
+        for (id, raw) in [(AGENT, Some(&summary)), (PARENT, None)] {
+            index.execute("INSERT INTO conversation_summaries (conversation_id, nesting_depth, agent_name, raw_summary)
+                           VALUES (?1, 0, 'research', ?2)", params![id, raw]).unwrap();
+        }
+        fs::create_dir(root.join("conversations")).unwrap();
+        let path = conversation_path(&root, AGENT);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                          CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB);").unwrap();
+        db.execute("INSERT INTO trajectory_meta VALUES (?1, 4, 22)", [AGENT])
+            .unwrap();
+        db.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+            [&meta],
+        )
+        .unwrap();
+        let log = root.join("brain").join(AGENT).join(TRANSCRIPT);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(log, r#"{"step_index":0,"type":"USER_INPUT","content":"Review"}
+{"step_index":1,"type":"PLANNER_RESPONSE","thinking":"internal","tool_calls":[{"name":"read_file","args":{"result":"tool output"}}]}
+{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"finish","args":{"result":"Final report"}}]}"#).unwrap();
+        for db_only in [false, true] {
+            if db_only {
+                index
+                    .execute(
+                        "DELETE FROM conversation_summaries WHERE conversation_id=?1",
+                        [AGENT],
+                    )
+                    .unwrap();
+            }
+            let rows = scan(home.path(), DESKTOP).unwrap();
+            assert!(rows
+                .iter()
+                .find(|r| r.session_id == PARENT)
+                .unwrap()
+                .subagent
+                .is_none());
+            let worker = rows.iter().find(|r| r.session_id == AGENT).unwrap();
+            assert_eq!(worker.origin, SessionOrigin::Vscode);
+            let agent = worker.subagent.as_ref().unwrap();
+            assert!(!agent.with_parent);
+            assert_eq!(agent.name.as_deref(), Some("research"));
+            assert_eq!(agent.root_id.as_deref(), Some(PARENT));
+            assert_eq!(agent.parent_id, None);
+        }
+        let messages = load_messages(home.path(), DESKTOP, &path).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].content, "Final report");
     }
 
     #[test]
@@ -1170,5 +1346,21 @@ mod tests {
             ]
         );
         assert_eq!(messages[0].ts, Some(1_234));
+    }
+
+    #[test]
+    fn live_ids_tolerates_unmentioned_corrupt_metadata_only_for_selected_recheck() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let metadata = root.join(METADATA);
+        fs::create_dir_all(metadata.parent().unwrap()).unwrap();
+        fs::write(&metadata, b"").unwrap();
+        let selected = BTreeSet::from([PARENT.to_owned()]);
+
+        assert!(live_ids(home.path(), &root, CLI, Some(&selected)).is_ok());
+        assert!(live_ids(home.path(), &root, CLI, None).is_err());
+
+        fs::write(&metadata, format!("{{\"broken\":\"{PARENT}\"")).unwrap();
+        assert!(live_ids(home.path(), &root, CLI, Some(&selected)).is_err());
     }
 }

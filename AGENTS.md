@@ -13,7 +13,9 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
 - `patcher/src-tauri/src/commands/`: Rust backend
   - `antigravity_store.rs`: store roots, ID validation, symlink-safe path resolution
   - `antigravity_scan.rs`: session listing and message loading
+  - `subagents.rs`: subagent identity and navigation metadata
   - `session_export.rs`, `session_archive.rs`: Markdown exports and portable single-session ZIP backups
+  - `deletion_preview.rs`: pre-deletion subagent and index preview
   - `antigravity_clean.rs`: session deletion, store transactions, and recovery
   - `orphan_hubs.rs`: macOS detection and verified shutdown of leftover VS Code extension hubs
   - `index_only.rs`: matching and leftover index-only target selection and validation
@@ -27,7 +29,7 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
   - `plugin_links.rs`: patch Anti-Power navigation links into Usage Monitor
   - `vscode_quota_patch.rs`: patch session metrics and quota onto the verified VS Code extension status bar item
   - `sessions.rs`: session Tauri commands and request/response types
-- `patcher/src/`: Vue frontend; `components/SessionViewer.vue` and `components/UsageMonitorPage.vue` are the main views, `components/SessionMessages.vue` renders a conversation (Markdown via `markdown.ts`)
+- `patcher/src/`: Vue frontend; `components/SessionViewer.vue` (tree via `sessionTree.ts`) and `components/UsageMonitorPage.vue` are the main views, `components/SessionMessages.vue` renders a conversation (Markdown via `markdown.ts`, local links via `fileLink.ts`)
 - `patcher/src/locales/`: `zh-CN` and `en-US` strings
 - `.github/workflows/release.yml`: installer builds for Windows, macOS, and Linux
 
@@ -66,6 +68,7 @@ Run in `patcher/`:
 
 ```bash
 npm install
+npm test               # frontend unit tests
 npm run build          # type check and frontend build
 npm run tauri:dev      # run the app
 cd src-tauri && cargo test && cargo clippy --all-targets
@@ -78,5 +81,5 @@ Tests build synthetic stores in temporary directories. Never run cleanup against
 - Keep code and docs short.
 - Keep code comments in English, with one space after the comment marker and no trailing period.
 - Keep paired Chinese and English docs (`AGENTS*`, `README*`, `CHANGELOG*`) in sync, using English punctuation in both.
-- Reuse the current `CHANGELOG.md` and `CHANGELOG_EN.md` entries verbatim in `release-notes.md`; leave published entries as they are.
+- Reuse the current `CHANGELOG.md` and `CHANGELOG_ZH.md` entries verbatim in `release-notes.md`; leave published entries as they are.
 - The frontend and Tauri read the app version from `patcher/package.json`; keep the crate version in `patcher/src-tauri/Cargo.toml` in sync.

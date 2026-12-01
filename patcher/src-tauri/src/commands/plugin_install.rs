@@ -15,6 +15,10 @@ const NAME: &str = "usage-monitor";
 const RELEASE: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest/download/usage-monitor.zip";
 const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
 const EXTRACT_LIMIT: u64 = 64 * 1024 * 1024;
+const INSTALL_PREFIX: &str = ".usage-monitor-install-";
+const UNINSTALL_PREFIX: &str = ".usage-monitor-uninstall-";
+const STAGE_SUFFIX_LEN: usize = 12;
+const STAGE_MARKER: &str = ".anti-power-usage-monitor-stage";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +31,7 @@ pub struct PluginStatus {
     vscode_patches: Vec<vscode_quota_patch::PatchStatus>,
     vscode_overlay: bool,
     link_patch_outdated: bool,
+    links_skipped: bool,
 }
 
 fn version(dir: &Path) -> Result<String> {
@@ -67,6 +72,7 @@ fn status(home: &Path) -> PluginStatus {
                 .ok()
                 .flatten()
                 .is_some_and(|panel| plugin_links::needs_refresh(&panel)),
+        links_skipped: false,
         installed_version: current.ok().flatten(),
     }
 }
@@ -170,18 +176,64 @@ fn unpack(bytes: &[u8], stage: &Path) -> Result<()> {
     Ok(())
 }
 
+fn plugin_stage(plugins: &Path, prefix: &str) -> io::Result<tempfile::TempDir> {
+    let stage = tempfile::Builder::new()
+        .prefix(prefix)
+        .rand_bytes(STAGE_SUFFIX_LEN)
+        .tempdir_in(plugins)?;
+    fs::File::create_new(stage.path().join(STAGE_MARKER))?;
+    Ok(stage)
+}
+
+fn remove_stage(path: &Path) -> io::Result<()> {
+    // Remove marker last so locked payload files can be retried
+    if let Err(error) = fs::remove_dir_all(path.join(NAME)) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    fs::remove_file(path.join(STAGE_MARKER))?;
+    fs::remove_dir(path)
+}
+
+fn sweep_stale(plugins: &Path) {
+    let Ok(entries) = fs::read_dir(plugins) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let suffix = name
+            .strip_prefix(INSTALL_PREFIX)
+            .or_else(|| name.strip_prefix(UNINSTALL_PREFIX));
+        if !suffix.is_some_and(|s| {
+            s.len() == STAGE_SUFFIX_LEN && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        }) || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let path = entry.path();
+        if fs::symlink_metadata(path.join(STAGE_MARKER)).is_ok_and(|m| m.is_file() && m.len() == 0)
+        {
+            let _ = remove_stage(&path);
+        }
+    }
+}
+
 fn install(home: &Path, bytes: &[u8]) -> Result<PluginStatus> {
     let plugins = plugins_dir(home)?;
     let _lock = change_lock(&plugins)?;
+    sweep_stale(&plugins);
+    let mut links_skipped = false;
     if installed(home)?.is_none() {
-        let stage = tempfile::Builder::new()
-            .prefix(".usage-monitor-install-")
-            .tempdir_in(&plugins)?;
+        let stage = plugin_stage(&plugins, INSTALL_PREFIX)?;
         unpack(bytes, stage.path())?;
-        plugin_links::apply(&stage.path().join(NAME).join("sidecars/panel"))?;
+        links_skipped = !plugin_links::apply(&stage.path().join(NAME).join("sidecars/panel"))?;
         fs::rename(stage.path().join(NAME), plugins.join(NAME))?;
     }
-    Ok(status(home))
+    let mut result = status(home);
+    result.links_skipped = links_skipped;
+    Ok(result)
 }
 
 fn refresh_links(home: &Path) -> Result<PluginStatus> {
@@ -198,6 +250,7 @@ fn refresh_links(home: &Path) -> Result<PluginStatus> {
 fn uninstall(home: &Path) -> Result<PluginStatus> {
     let plugins = plugins_dir(home)?;
     let _lock = change_lock(&plugins)?;
+    sweep_stale(&plugins);
     if installed(home)?.is_some() {
         let dir = plugins.join(NAME);
         if checked_path(&dir, Path::new(".git"))?.is_some()
@@ -213,11 +266,9 @@ fn uninstall(home: &Path) -> Result<PluginStatus> {
             result.saved_folder = Some(saved.display().to_string());
             return Ok(result);
         }
-        let retired = tempfile::Builder::new()
-            .prefix(".usage-monitor-uninstall-")
-            .tempdir_in(&plugins)?;
+        let retired = plugin_stage(&plugins, UNINSTALL_PREFIX)?;
         fs::rename(dir, retired.path().join(NAME))?;
-        retired.close()?;
+        let _ = remove_stage(&retired.keep());
     }
     Ok(status(home))
 }
@@ -225,7 +276,8 @@ fn uninstall(home: &Path) -> Result<PluginStatus> {
 async fn download() -> std::result::Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .https_only(true)
-        .timeout(Duration::from_secs(90))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
         .user_agent("Anti-Power")
         .build()
         .map_err(|e| e.to_string())?;
@@ -384,6 +436,10 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn archive(extra: &str) -> Vec<u8> {
+        release_fixture(extra, "function setup() { return { el: shellEl, }; }", "")
+    }
+
+    fn release_fixture(extra: &str, app_source: &str, omit: &str) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in [
             (
@@ -408,12 +464,12 @@ mod tests {
                 "await verifyPluginJsSyntax(extractedRoot);",
             ),
             ("usage-monitor/sidecars/panel/sidecar.json", "{}"),
-            (
-                "usage-monitor/sidecars/panel/app.js",
-                "function setup() { return { el: shellEl, }; }",
-            ),
+            ("usage-monitor/sidecars/panel/app.js", app_source),
             (extra, "extra"),
         ] {
+            if name == omit {
+                continue;
+            }
             writer
                 .start_file(name, SimpleFileOptions::default())
                 .unwrap();
@@ -454,6 +510,69 @@ mod tests {
         assert!(status(home).foreign);
         assert!(install(home, &release).is_err());
         assert!(uninstall(home).is_err());
+    }
+
+    #[test]
+    fn incompatible_links_do_not_prevent_installing_a_complete_release() {
+        for (app_source, omitted) in [
+            ("function setup() { return { root: shellEl }; }", ""),
+            (
+                "function setup() { return { el: shellEl, }; }",
+                "usage-monitor/sidecars/panel/backend/api-actions.mjs",
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let release = release_fixture("usage-monitor/LICENSE", app_source, omitted);
+            let installed = install(temp.path(), &release).unwrap();
+            assert_eq!(installed.installed_version.as_deref(), Some("1.5.3"));
+            assert!(installed.links_skipped);
+            let panel = installed_panel(temp.path()).unwrap().unwrap();
+            assert!(!panel.join("anti-power").exists());
+            assert_eq!(
+                fs::read_to_string(panel.join("app.js")).unwrap(),
+                app_source
+            );
+            assert_eq!(
+                fs::read_to_string(panel.join("main.mjs")).unwrap(),
+                "const out = await forwardApiCall(pathname, method, data);"
+            );
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let release = release_fixture(
+            "usage-monitor/LICENSE",
+            "",
+            "usage-monitor/sidecars/panel/main.mjs",
+        );
+        assert!(install(temp.path(), &release).is_err());
+        assert!(installed(temp.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn install_and_uninstall_sweep_only_owned_stages() {
+        let home = tempfile::tempdir().unwrap();
+        let plugins = plugins_dir(home.path()).unwrap();
+        let manual = plugins.join(format!("{INSTALL_PREFIX}manual-backup"));
+        let unmarked = plugins.join(format!("{UNINSTALL_PREFIX}123456789abc"));
+        for dir in [&manual, &unmarked] {
+            fs::create_dir_all(dir.join(NAME)).unwrap();
+            fs::write(dir.join(NAME).join("notes"), b"keep").unwrap();
+        }
+        // Even a copied marker does not make an arbitrary name a staging directory
+        fs::write(manual.join(STAGE_MARKER), []).unwrap();
+        for prefix in [INSTALL_PREFIX, UNINSTALL_PREFIX] {
+            let stale = plugin_stage(&plugins, prefix).unwrap().keep();
+            fs::create_dir(stale.join(NAME)).unwrap();
+            fs::write(stale.join(NAME).join("partial"), b"remove").unwrap();
+            if prefix == INSTALL_PREFIX {
+                install(home.path(), &archive("usage-monitor/LICENSE")).unwrap();
+            } else {
+                uninstall(home.path()).unwrap();
+            }
+            assert!(!stale.exists());
+            for dir in [&manual, &unmarked] {
+                assert_eq!(fs::read(dir.join(NAME).join("notes")).unwrap(), b"keep");
+            }
+        }
     }
 
     #[test]
@@ -538,9 +657,12 @@ mod tests {
         let root = staging.path().join(NAME);
         let script = r#"
             import assert from 'node:assert/strict';
-            import { existsSync, readFileSync } from 'node:fs';
-            import { join } from 'node:path';
+            import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+            import fsPromises from 'node:fs/promises';
+            import { syncBuiltinESMExports } from 'node:module';
+            import { basename, join } from 'node:path';
             import { pathToFileURL } from 'node:url';
+            import { mock } from 'node:test';
             import { runInNewContext } from 'node:vm';
             const [assets, root] = process.argv.slice(1);
             const panel = readFileSync(join(assets, 'panel.js'), 'utf8');
@@ -587,7 +709,46 @@ mod tests {
             sync();
             assert.ok(link.hidden);
             assert.equal(link.href, undefined);
-            await (await import(pathToFileURL(join(assets, 'adapter.mjs')))).prepareUpdate(root);
+            const adapter = join(assets, 'adapter.mjs');
+            const { prepareUpdate } = await import(pathToFileURL(adapter));
+            const updatePanel = join(root, 'sidecars/panel');
+            const dest = join(updatePanel, 'anti-power');
+            const hooks = JSON.parse(readFileSync(join(assets, 'hooks.json'), 'utf8'));
+            const original = hooks.map(hook => readFileSync(join(updatePanel, hook.path)));
+            const assertUnpatched = () => hooks.forEach((hook, i) =>
+                assert.deepEqual(readFileSync(join(updatePanel, hook.path)), original[i]));
+            const optionalFile = join(updatePanel, 'backend/api-actions.mjs');
+            renameSync(optionalFile, optionalFile + '.saved');
+            assert.equal(await prepareUpdate(root), false);
+            renameSync(optionalFile + '.saved', optionalFile);
+            assertUnpatched();
+            mkdirSync(dest);
+            assert.equal(await prepareUpdate(root), false);
+            assertUnpatched();
+            rmSync(dest, { recursive: true });
+
+            // A write failure after the first patched file must reach the upstream updater
+            const hook = hooks.find(hook => hook.path === 'backend/plugin-updater.mjs');
+            const harness = join(assets, '../backend/update-hook-test.mjs');
+            writeFileSync(harness, `export async function update(extractedRoot) { ${hook.code} }`);
+            const { update } = await import(pathToFileURL(harness));
+            const write = fsPromises.writeFile;
+            const fault = mock.method(fsPromises, 'writeFile', (file, ...args) => {
+                if (basename(file) === 'main.mjs') throw new Error('staging write failed');
+                return write(file, ...args);
+            });
+            syncBuiltinESMExports();
+            try {
+                await assert.rejects(update(root), /staging write failed/);
+                assert.notDeepEqual(readFileSync(join(updatePanel, 'app.js')), original[0]);
+            } finally {
+                fault.mock.restore();
+                syncBuiltinESMExports();
+            }
+            hooks.forEach((hook, i) => writeFileSync(join(updatePanel, hook.path), original[i]));
+            rmSync(dest, { recursive: true });
+            rmSync(harness);
+            assert.equal(await prepareUpdate(root), true);
             const backend = join(root, 'sidecars/panel/backend');
             if (existsSync(join(backend, 'vscode-host-support.mjs'))) {
                 process.env.USAGE_MONITOR_DATA_DIR = join(root, 'test-data');

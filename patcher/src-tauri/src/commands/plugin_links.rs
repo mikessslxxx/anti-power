@@ -34,7 +34,7 @@ struct Hook {
 }
 
 impl Hook {
-    fn position(&self, source: &str) -> Result<usize> {
+    fn try_position(&self, source: &str) -> Result<Option<usize>> {
         let pattern = Regex::new(
             self.before
                 .as_ref()
@@ -42,16 +42,19 @@ impl Hook {
                 .ok_or("Missing link hook")?,
         )?;
         let mut matches = pattern.find_iter(source);
-        let insertion = matches
-            .next()
-            .filter(|_| matches.next().is_none())
-            .ok_or_else(|| {
-                io::Error::other(format!("Incompatible Anti-Power link hook: {}", self.path))
-            })?;
-        Ok(if self.after.is_some() {
+        let Some(insertion) = matches.next().filter(|_| matches.next().is_none()) else {
+            return Ok(None);
+        };
+        Ok(Some(if self.after.is_some() {
             insertion.end()
         } else {
             insertion.start()
+        }))
+    }
+
+    fn position(&self, source: &str) -> Result<usize> {
+        self.try_position(source)?.ok_or_else(|| {
+            io::Error::other(format!("Incompatible Anti-Power link hook: {}", self.path)).into()
         })
     }
 
@@ -75,20 +78,45 @@ impl Hook {
     }
 }
 
-pub(super) fn apply(panel: &Path) -> Result<()> {
+pub(super) fn apply(panel: &Path) -> Result<bool> {
+    let assets = panel.join(LINK_DIR);
+    if assets.try_exists()? {
+        return Ok(false);
+    }
+    let mut updates: Vec<(PathBuf, String)> = Vec::new();
     for hook in serde_json::from_str::<Vec<Hook>>(ASSETS[0].1)? {
         let file = panel.join(&hook.path);
-        let mut source = fs::read_to_string(&file)?;
-        let pos = hook.position(&source)?;
-        source.insert_str(pos, &hook.block(ASSETS[1].1));
+        let entry = if let Some(existing) = updates.iter_mut().find(|(path, _)| *path == file) {
+            existing
+        } else {
+            let source = match fs::read_to_string(&file) {
+                Ok(source) => source,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(false)
+                }
+                Err(error) => return Err(error.into()),
+            };
+            updates.push((file, source));
+            updates.last_mut().unwrap()
+        };
+        let Some(pos) = hook.try_position(&entry.1)? else {
+            return Ok(false);
+        };
+        entry.1.insert_str(pos, &hook.block(ASSETS[1].1));
+    }
+    for (file, source) in updates {
         fs::write(file, source)?;
     }
-    let assets = panel.join(LINK_DIR);
     fs::create_dir(&assets)?;
     for (name, source) in ASSETS {
         fs::write(assets.join(name), source)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn installed_assets(panel: &Path) -> Result<Option<[String; 3]>> {

@@ -5,106 +5,108 @@
 <h1 align="center">Anti-Power</h1>
 
 <p align="center">
-  <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
+  <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Antigravity_App-2.36.0-green.svg" alt="Antigravity App">
   <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.20-green.svg" alt="Antigravity CLI">
-  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity VS Code 扩展 1.13.0 (macOS 已验证)"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.7-green.svg" alt="Usage Monitor 1.5.7"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity for VS Code 1.13.0 (verified on macOS)"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
 </p>
 
 <p align="center">
-  中文 | <a href="README_EN.md">English</a>
+  English | <a href="README_ZH.md">中文</a>
 </p>
 
-> 查看, 导出和清理 **Antigravity App**, **CLI** (`agy`) 和 **VS Code 扩展** 的本地会话, 支持安装 Usage Monitor.
+> Browse, export, and clean local **Antigravity App**, **CLI** (`agy`), and **VS Code extension** sessions, and install Usage Monitor.
 
-## 功能
+## Features
 
-- 列出 Antigravity App 和 VS Code 扩展 (共用 `~/.gemini/antigravity`) 以及 Antigravity CLI (`~/.gemini/antigravity-cli`) 的会话, 也识别 CC Switch 的 `~/.cc-switch/agy/<profile>/antigravity-cli`
-- 按标题, 项目或会话 ID 搜索, 按来源 (显示检测到的客户端版本) 筛选并查看消息
-- 通过 **导出会话** 将对话正文存为 Markdown, 或将原始会话及附件备份为 ZIP (默认存至下载目录, 可自选并记住导出目录)
-- 单条或批量删除, 逐条显示结果
-- 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
-- 预览并批量清理 Magpie 独立存储中的空模型探测会话
+- Lists sessions from the Antigravity App and VS Code extension (both in `~/.gemini/antigravity`) and the Antigravity CLI (`~/.gemini/antigravity-cli`), plus CC Switch profiles under `~/.cc-switch/agy/<profile>/antigravity-cli`
+- Searches by title, project, or session ID, filters by source (with detected client versions), and views messages
+- Filters subagent sessions, opens their parent or root session in the same store, and views or exports their final report
+- Exports a session via **Export session** as a Markdown transcript or a ZIP backup with attachments (saved to Downloads by default, or a remembered custom folder)
+- Deletes single or multiple sessions and reports the outcome for each
+- Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
+- Previews and clears empty model probe sessions in Magpie's separate store
 
-已在 macOS 上用 Antigravity App 2.36.0, Antigravity CLI 1.5.20 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.13.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+Verified on macOS with Antigravity App 2.36.0, Antigravity CLI 1.5.20, and Google Antigravity for VS Code (`google.google-antigravity`) 1.13.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
-## 导出与迁移
+## Export and migration
 
-Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 包含所选会话及子会话的数据库快照, 注解, 摘要索引, 相关缓存和 `brain/<id>/` 附件; 独立 fork 需单独导出, `manifest.json` 会列出跳过的符号链接.
+Markdown includes full user and assistant messages with timestamps. ZIP preserves session IDs and bundles database snapshots, annotations, summary indexes, session caches, and `brain/<id>/` attachments for the session and its nested agents; export forks separately, and check `manifest.json` for skipped symlinks.
 
-在新机器上恢复时先退出相关客户端, 将包内的 `antigravity/` 或 `antigravity-cli/` 放入 `~/.gemini/` 下的空目标目录 (CLI 配置档亦可放入 `~/.cc-switch/agy/<profile>/`); 覆盖已有存储会替换其摘要库. 工作区文件和原机绝对路径需另行处理.
+To restore on another machine, quit Antigravity clients and place the archived `antigravity/` or `antigravity-cli/` directory into an empty target under `~/.gemini/` (or `~/.cc-switch/agy/<profile>/` for CLI profiles); overwriting an existing store replaces its summary catalog. Move workspace files separately and adjust absolute paths from the original machine.
 
-## 清理范围
+## What gets cleaned
 
-按来源和会话 ID 清理以下数据:
+Cleanup removes the following data by source and session ID:
 
-| 位置 | 内容 |
-|------|------|
-| `conversations/<id>.db` 及 `-wal`, `-shm`, `-journal`, `<id>.pb` | 会话正文 |
-| `brain/<id>/` | 日志和产物 |
-| `annotations/<id>.pbtxt`, `presence/<id>.lock` | 注解和占用锁 |
-| `conversation_summaries.db` | 摘要, 全文索引, 父子关系 |
-| `agyhub_summaries_proto.pb`, `jetbox_summaries_proto.pb` | 摘要索引 |
-| `cache/last_conversations.json`, `cache/conversation_metadata.json` | 最近会话和摘要缓存 |
-| `history.jsonl` | Antigravity CLI 输入历史中属于该会话的条目 |
-| `sidecar_data/<插件>/<面板>/events/*.json` | 插件 sidecar 事件 |
-| `sidecar_data/<插件>/<面板>/logs/sidecar.log` | 已删会话的日志行 |
-| Antigravity App 数据目录的 `app_storage.json` | 窗口布局和侧栏状态 |
-| `sidecar_data/anti-power-usage/` 下的 `ledger.json` | 旧版 Anti-Power Usage 中该会话的合计, 并入匿名的 "已删除会话" |
+| Location | Content |
+|----------|---------|
+| `conversations/<id>.db` with `-wal`, `-shm`, `-journal`, and `<id>.pb` | Conversation data |
+| `brain/<id>/` | Logs and artifacts |
+| `annotations/<id>.pbtxt`, `presence/<id>.lock` | Annotations and presence lock |
+| `conversation_summaries.db` | Summaries, full-text index, parent links |
+| `agyhub_summaries_proto.pb`, `jetbox_summaries_proto.pb` | Summary index |
+| `cache/last_conversations.json`, `cache/conversation_metadata.json` | Recent sessions and cached summaries |
+| `history.jsonl` | Session entries in the Antigravity CLI prompt history |
+| `sidecar_data/<plugin>/<panel>/events/*.json` | Plugin sidecar events |
+| `sidecar_data/<plugin>/<panel>/logs/sidecar.log` | Log lines for the deleted session |
+| `app_storage.json` in the Antigravity App data folder | Window layout and side panel state |
+| `ledger.json` under `sidecar_data/anti-power-usage/` | Legacy Anti-Power Usage totals for the session, folded into "Deleted sessions" |
 
-- 子代理会话随所属会话一起删除, `/fork` 出的会话独立保留.
-- 删除完整会话后一并清理其他来源中同 ID 的仅索引记录; 多个来源都有完整副本时需分别勾选.
-- 删除前扫描各本地来源, 将无会话文件, 附件和已知迁移归档的历史残留索引计入确认框, 并在删除成功后一并清理 (无法完成核对时跳过).
-- 源会话的 `.db` 已移除且 Usage Monitor 标准数据目录仍有迁移归档或保护标记时, 拒绝删除源端残留, 以保留迁入会话可能引用的附件 (不检查自定义 `--data-dir`, 删除前请确认附件未被引用).
-- Antigravity App 数据目录在 macOS 上是 `~/Library/Application Support/Antigravity`, Windows 上是 `%APPDATA%\Antigravity`, Linux 上是 `~/.config/Antigravity`.
-- 不清理运行日志 (`log/`), 也不清理写到 `/tmp` 或项目目录里的文件.
-- 清理后会压缩 `conversation_summaries.db` 以清除已删记录碎片 (若正被其他工具读取则延至下次清理); 已删文件不做磁盘级擦除.
+- Subagents indexed with a parent and nesting depth are deleted and backed up with the parent; those linked only to a root session must be selected separately. Sessions created by `/fork` are kept.
+- Lists IDs and asks again if more subagents or indexes appear after confirmation.
+- Deleting a complete session (including subagents deleted with it) also clears matching index-only records in other sources, except records that still hold session data. When several sources have complete copies, select each one.
+- Scans known local stores before deletion for leftover indexes with no session files, attachments, or migration archive, showing the count in the confirmation and clearing them once deletion succeeds (skipped if the check cannot finish).
+- Refuses to delete source leftovers when the source `.db` is gone and a standard Usage Monitor data directory still holds a migration archive or protection marker, keeping attachments for migrated sessions (for custom `--data-dir` paths, confirm attachments are unused before deleting).
+- The Antigravity App data folder is `~/Library/Application Support/Antigravity` on macOS, `%APPDATA%\Antigravity` on Windows, and `~/.config/Antigravity` on Linux.
+- Runtime logs (`log/`) and files written to `/tmp` or project folders are left untouched.
+- Compacts `conversation_summaries.db` after cleanup to clear deleted-row fragments (deferred if another tool is reading it). Deleted files are not wiped at the disk level.
 
-工具栏 **选项** 菜单中有三个默认关闭的清理选项, 勾选状态会被记住:
+Three cleanup options in the toolbar **Options** menu are off by default, and the choice is remembered:
 
-- **Antigravity App 浏览器缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个目录无法按会话过滤, 可能留有会话 ID; Antigravity App 会自动重建, 下次启动稍慢.
-- **CC Switch 同步记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
-- **Usage Monitor 会话记录**: 无本地副本留存时, 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App, CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 保留用量和费用历史. 退出 Antigravity 客户端和独立运行的 Usage Monitor 后点击 **刷新**, 可继续待处理的清理并补扫已删的 App 和 CLI 会话.
+- **Antigravity App browser cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. They cannot be filtered by session and may hold session IDs; the Antigravity App rebuilds them, so the next launch is a little slower.
+- **CC Switch sync records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
+- **Usage Monitor session history**: once no local copy remains, clears titles and prompts from the SQLite ledger, JSON migration backup, and legacy JSON cache for deleted App and CLI sessions and selected VS Code extension sessions (including nested agents deleted with them), keeping usage and cost history. Quit Antigravity clients and standalone Usage Monitor, then click **Refresh** to finish pending cleanup and sweep previously deleted App and CLI sessions.
 
-会话删除提交后, 即使临时目录无法移除, 会话仍计为已删除并继续清理应用数据目录, CC Switch 和 Usage Monitor. 残留目录和未完成项会在结果中列出, 后续扫描时重试.
+After session deletion commits, the session counts as deleted even if a temporary folder cannot be removed, and cleanup continues for app data, CC Switch, and Usage Monitor. Any remaining folder or unfinished work is reported and retried on later scans.
 
-删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
+Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. When blocked, Anti-Power reports the blocking process names and PIDs. Deletion cannot be undone.
 
-macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 退出后留下的 Antigravity 后台进程. 在支持的 macOS 版本上点击 **停止后台进程** 并确认后, Anti-Power 会核对进程身份与连接状态并请求其退出.
+On macOS, opening session management or clicking **Refresh** checks for Antigravity background processes left after VS Code quits. On supported macOS versions, select **Stop background process** and confirm; Anti-Power verifies the process identity and connections before requesting shutdown.
 
-如果清理中途退出, 关闭上述客户端后重新打开 Anti-Power 或刷新列表: 已提交的清理会继续收尾, 尚未提交的清理会还原; 无法恢复时列表上方会给出提示.
+If cleanup is interrupted, quit any running Antigravity clients and reopen Anti-Power or refresh the session list: Anti-Power finalizes committed deletions and restores uncommitted ones, or shows a notice above the list if recovery fails.
 
-### Magpie 模型探测会话
+### Magpie model probes
 
-检测到 Magpie 的独立 agy 存储时, **选项** 菜单中会显示 **清理 Magpie 模型探测会话** (确认框列出目录和数量). 退出 Magpie 和 Antigravity 客户端后, 可复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的会话及其索引, 保留同存储中的正常会话.
+When Magpie's separate agy store exists, **Clean Magpie model probes** appears in the **Options** menu (the confirmation shows the store and count). Quit Magpie and Antigravity clients to recheck and permanently delete `magpie-agy-models-*` sessions with zero steps and no input, along with their index entries, while keeping regular sessions.
 
-优先使用 `AGY_BRIDGE_GEMINI_DIR` (绝对路径) 下的 `antigravity-cli/`, 未设置时在 `XDG_STATE_HOME` 或 `~/.local/state` 下查找 `magpie-agy-bridge/agy-home/antigravity-cli/`.
+Uses `antigravity-cli/` under `AGY_BRIDGE_GEMINI_DIR` (absolute path) when set, or `magpie-agy-bridge/agy-home/antigravity-cli/` under `XDG_STATE_HOME` or `~/.local/state` otherwise.
 
-## 用量插件
+## Usage plugin
 
-在侧边栏的 **Usage Monitor** 页面可将 [Usage Monitor 最新正式版](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) 安装到 `~/.gemini/config/plugins/usage-monitor` 或卸载. 在 Antigravity 的 **Customizations → Installed** 中启用后即可查看缓存命中率和账号额度. 价格和 CLI 状态栏由插件自身管理 (若启用了 CLI 状态栏, 卸载前请先在插件内关闭).
+Use the **Usage Monitor** page in the sidebar to install the latest official [Usage Monitor release](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) into `~/.gemini/config/plugins/usage-monitor`, or uninstall it. Enable the plugin in Antigravity under **Customizations → Installed** to view cache hit rates and account quotas. Prices and the CLI status line are managed in Usage Monitor (if enabled, turn the CLI status line off there before uninstalling).
 
-安装时会为官方插件添加两个 Anti-Power 按钮, 可从面板顶栏打开当前本地会话, 或从 **控制中心 → 常规** 打开 **Usage Monitor** 页面. 插件通过内置 ZIP 更新时会重新应用按钮补丁. 已有安装可点击 **更新跳转补丁** 并重启插件生效.
+Installation adds two Anti-Power buttons to the official plugin. The panel header opens the current local session, and **Control Center → General** opens the **Usage Monitor** page. The built-in ZIP updater reapplies the buttons. If the plugin code no longer matches the patch, installation and updates skip the buttons without affecting the plugin. For existing installs, select **Update navigation patch** and restart the plugin.
 
-macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用挂载**, 使用顶栏或输入框中的用量胶囊.
+On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to use the top bar or composer overlay.
 
-VS Code 扩展支持两种独立方式:
+VS Code supports two independent options:
 
-- **启动 VS Code 并挂载胶囊** (macOS) 需要 Usage Monitor v1.5.7 及以上. 先退出 VS Code 再点击启动, 用量胶囊默认显示在聊天输入框旁, 面板顶栏可打开当前会话.
-- **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 启用, 更新或还原后重载对应窗口.
+- **Launch VS Code with quota capsule** (macOS) requires Usage Monitor v1.5.7 or later. Quit VS Code before launching. The capsule appears beside the Antigravity composer by default, and the panel header button opens the current session.
+- **Enable status bar monitoring** supports the verified Google Antigravity for VS Code 1.13.0 build. The status bar shows output speed, time to first token, and context usage for the latest completed call in the active chat, or the lowest remaining quota when session metrics are unavailable. Hover to see quota and reset times for each pool. Reload affected VS Code windows after applying, updating, or restoring.
 
-如果之前用 v5.1–5.2 安装过 Anti-Power Usage, 可先在旧版中卸载它并还原 CLI 状态栏. 原账本保留在本机, Usage Monitor 不会导入.
+If you installed Anti-Power Usage with v5.1–5.2, uninstall it with the older version first to restore its CLI status line. Its ledger stays on disk and is not imported by Usage Monitor.
 
-## 安装和运行
+## Installation
 
-在 [Releases](https://github.com/mikessslxxx/anti-power/releases) 下载对应平台的安装包:
+Download an installer from [Releases](https://github.com/mikessslxxx/anti-power/releases):
 
 - **Windows**: `anti-power-windows.exe`
-- **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`)
+- **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc signed; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
 
-从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
+Running from source requires Node.js 22.12+ and Rust 1.95+:
 
 ```bash
 cd patcher
@@ -112,28 +114,28 @@ npm install
 npm run tauri:dev
 ```
 
-## 旧版补丁
+## Legacy patches
 
-Google Antigravity 已内置 LaTeX 和 Mermaid 渲染, 补丁功能已移除. [v4.0.0](https://github.com/mikessslxxx/anti-power/releases/tag/v4.0.0) 是最后一个包含补丁的版本, 支持到 Antigravity IDE v2.0.6.
+Google Antigravity now renders LaTeX and Mermaid natively, so the patches were removed. [v4.0.0](https://github.com/mikessslxxx/anti-power/releases/tag/v4.0.0) is the last release that includes them and supports up to Antigravity IDE v2.0.6.
 
-## 文档
+## Documentation
 
-- 更新日志: [CHANGELOG.md](CHANGELOG.md)
-- 发布指南: [release-guide.md](docs/guides/release-guide.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- Release guide: [release-guide.md](docs/guides/release-guide.md)
 
-## 贡献
+## Contributing
 
-欢迎提交 Issue 和 Pull Request.
+Issues and pull requests are welcome.
 
-## 致谢
+## Acknowledgments
 
-- [@daoif](https://github.com/daoif) (原作者)
+- [@daoif](https://github.com/daoif) (original author)
 - [@syanle](https://github.com/syanle)
 - [@Sophomoresty](https://github.com/Sophomoresty)
 - [@Wusir7355608](https://github.com/Wusir7355608)
 - [@aiaiads](https://github.com/aiaiads)
-- 社区友链: [LINUX DO](https://linux.do/)
+- Community link: [LINUX DO](https://linux.do/)
 
-## 许可证
+## License
 
-[GPL-3.0](LICENSE). v5.0.1 及更早版本以 MIT 许可发布, 相应声明保留在 [LICENSE-MIT](LICENSE-MIT).
+[GPL-3.0](LICENSE). v5.0.1 and earlier were released under the MIT License; that notice is kept in [LICENSE-MIT](LICENSE-MIT).

@@ -22,6 +22,6 @@
   {
     "path": "backend/plugin-updater.mjs",
     "before": "await\\s+verifyPluginJsSyntax\\(extractedRoot\\)",
-    "code": "await (await import('../anti-power/adapter.mjs')).prepareUpdate(extractedRoot);"
+    "code": "if (!await (await import('../anti-power/adapter.mjs')).prepareUpdate(extractedRoot)) console.warn('Anti-Power links skipped: incompatible plugin layout');"
   }
 ]
