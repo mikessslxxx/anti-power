@@ -54,7 +54,7 @@ Last checked on macOS against Antigravity App 2.36.0, Antigravity CLI 1.5.20, an
 - Stage files in `.anti-power-clean-*` and record the commit in the index transaction. After an interruption, restore uncommitted files and finish committed deletions. A scan reports a failed recovery as a warning and still lists sessions.
 - Clean each store in one pass per round (one transaction, one FTS rebuild, one `VACUUM`); for App and CLI sessions, retry individually on batch failure unless the error is store-wide.
 - Magpie cleanup also requires Magpie to be closed, rechecks confirmed probes in the store transaction, and aborts the batch if any no longer qualifies.
-- After a selected deletion succeeds, clear matching index-only records in other sources and previewed leftover indexes (rechecking artifacts, migration archives, and protection markers across known local stores before commit).
+- After a selected deletion succeeds, clear matching index-only records in other sources and previewed leftover indexes, rechecking artifacts, migration archives, protection markers, and (for leftover indexes) prompt history across known local stores before commit.
 - Fail without changes when a summary index has an unknown layout.
 - Clean data outside the stores after the stores commit via persisted receipts (`.anti-power-extras-*`, `.anti-power-sync-pending`), retrying unfinished work on later scans and reporting failures as warnings.
 - Replay receipts once store transactions settle, even if removing a temporary directory fails (reported as a warning).

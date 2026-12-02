@@ -22,7 +22,10 @@ test('subagents nest under the nearest listed ancestor at the most recent member
 
 test('missing ancestors fall back to the root, then stand alone', () => {
   const rows = [row('a', agent('gone', 'p')), row('b', agent('gone')), row('p')];
-  assert.deepEqual(shape(buildFamilies(rows)), [['p', ['a:1']], ['b', []]]);
+  const tree = buildSessionTree(rows);
+  assert.deepEqual(shape(tree.families(new Set(rows))), [['p', ['a:1']], ['b', []]]);
+  assert.deepEqual(tree.childrenOf(rows[2]), [rows[0]]);
+  assert.equal(tree.ownerOf(rows[0]).session, rows[2]);
 });
 
 test('an ID or text match keeps only its ancestors as context, including across client origins', () => {
@@ -60,6 +63,18 @@ test('the collapsed timestamp and family order follow the most recent visible ac
 test('links never cross stores and cycles stay finite', () => {
   const rows = [row('a', agent('p'), '/other/conversations'), row('p'), row('m', agent('n')), row('n', agent('m'))];
   assert.deepEqual(shape(buildFamilies(rows)), [['a', []], ['p', []], ['n', ['m:1']]]);
+});
+
+test('a deep family can be displayed without overflowing the call stack', () => {
+  const depth = 12_000;
+  const rows = Array.from({ length: depth + 1 }, (_, i) => {
+    const id = depth - i;
+    return row(String(id), id ? agent(String(id - 1)) : null);
+  });
+  const [{ root, members }] = buildSessionTree(rows).families(new Set([rows[0]]));
+  assert.equal(root, rows[depth]);
+  assert.equal(members.length, depth);
+  assert.deepEqual(members.at(-1), { row: rows[0], depth });
 });
 
 test('agent tones are stable and bounded', () => {

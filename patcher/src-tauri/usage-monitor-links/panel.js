@@ -13,10 +13,17 @@ try {
     const source = row?.appSource || '';
     // Upstream uses "ide" for both VS Code and the old Antigravity IDE
     const client = inVsCodeChat && (!source || source === 'ide') ? 'vscode' : source;
-    const provider = { cli: 'agy', standalone: 'antigravity', vscode: 'vscode' }[client];
+    const providers = { cli: 'agy', standalone: 'antigravity', vscode: 'vscode' };
+    const provider = Object.hasOwn(providers, client) ? providers[client] : '';
     if ((client && !provider) ||
         !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id || '')) return 'antipower://plugins';
-    const profile = provider === 'agy' && row?.profile ? '?profile=' + encodeURIComponent(row.profile) : '';
+    let profile = '';
+    if (provider === 'agy' && row?.profile) {
+      const name = row.profile;
+      if (typeof name !== 'string' || /[\\/\x00-\x1f]/.test(name) || name === '.' || name === '..') return 'antipower://plugins';
+      try { profile = '?profile=' + encodeURIComponent(name); }
+      catch { return 'antipower://plugins'; }
+    }
     return 'antipower://session/' + (provider ? provider + '/' : '') + id + profile;
   }
   function addLink(parent, session) {

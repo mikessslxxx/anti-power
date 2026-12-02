@@ -2,7 +2,8 @@
 
 use super::antigravity_clean::{session_files, store_read_lock, store_wide};
 use super::antigravity_scan::{
-    cached_index, catalog_ids, mentions_id, require_idle_store, store_artifact_ids, CachedIndex,
+    cached_index, catalog_ids, history_matches, mentions_id, require_idle_store,
+    store_artifact_ids, CachedIndex,
 };
 use super::antigravity_store::{checked_path, roots, strict_roots, valid_id, CLI, DESKTOP};
 use super::sessions::SessionRef;
@@ -34,20 +35,20 @@ pub(super) fn discover(
         .collect();
     let selected_paths: HashSet<_> = selected.iter().map(|row| &row.source_path).collect();
     let mut sources = Vec::new();
-    let mut warning = None;
+    let mut warnings = Vec::new();
     let mut artifacts = HashSet::new();
     for provider in [DESKTOP, CLI] {
         let stores = strict_roots(home, provider).unwrap_or_else(|error| {
-            warning = Some(error.to_string());
+            warnings.push(error.to_string());
             roots(home, provider).unwrap_or_default()
         });
         for root in stores {
             sources.push((root.clone(), provider));
-            let (local, ids) = match index_inventory(home, &root, provider, full_ids, &mut warning)
+            let (local, ids) = match index_inventory(home, &root, provider, full_ids, &mut warnings)
             {
                 Ok(records) => records,
                 Err(error) => {
-                    warning = Some(format!("{}: {error}", root.display()));
+                    warnings.push(format!("{}: {error}", root.display()));
                     continue;
                 }
             };
@@ -76,21 +77,21 @@ pub(super) fn discover(
     targets
         .historical
         .retain(|row| !artifacts.contains(&row.session_id.to_ascii_lowercase()));
-    if warning.is_none() {
+    if warnings.is_empty() {
         let ids = targets
             .historical
             .iter()
             .map(|row| row.session_id.to_ascii_lowercase())
             .collect();
-        match archived_ids(&sources, &ids) {
-            Ok(archives) => targets
+        match protected_ids(home, &sources, &ids) {
+            Ok(protected) => targets
                 .historical
-                .retain(|row| !archives.contains(&row.session_id.to_ascii_lowercase())),
-            Err(error) => warning = Some(error.to_string()),
+                .retain(|row| !protected.contains(&row.session_id.to_ascii_lowercase())),
+            Err(error) => warnings.push(error.to_string()),
         }
     }
     // A missing source can hold a full copy of any historical candidate
-    if warning.is_some() {
+    if !warnings.is_empty() {
         targets.historical.clear();
     }
     targets
@@ -99,7 +100,7 @@ pub(super) fn discover(
     targets
         .historical
         .sort_by(|a, b| a.source_path.cmp(&b.source_path));
-    (targets, warning)
+    (targets, (!warnings.is_empty()).then(|| warnings.join("\n")))
 }
 
 fn index_inventory(
@@ -107,11 +108,12 @@ fn index_inventory(
     root: &Path,
     provider: &str,
     full_ids: &BTreeSet<String>,
-    warning: &mut Option<String>,
+    warnings: &mut Vec<String>,
 ) -> Result<(HashSet<String>, HashSet<String>)> {
     let Some(root) = existing_store(home, root)? else {
         return Ok(Default::default());
     };
+    let _lock = store_read_lock(&root)?;
     require_idle_store(&root)?;
     let artifacts = store_artifact_ids(&root)?;
     let mut ids = catalog_ids(&root, provider)?;
@@ -122,7 +124,7 @@ fn index_inventory(
             ids.retain(|id| {
                 full_ids.contains(&id.to_ascii_lowercase()) && !mentions_id(&bytes, id)
             });
-            *warning = Some(format!("{}: {error}", root.display()));
+            warnings.push(format!("{}: {error}", root.display()));
         }
     }
     Ok((artifacts, ids))
@@ -230,12 +232,15 @@ pub(super) fn lock_historical_sources(
             return Err(format!("Session data for {id} is present in {}", root.display()).into());
         }
     }
-    if let Some(id) = archived_ids(&sources, &ids)
+    if let Some(id) = protected_ids(home, &sources, &ids)
         .map_err(store_wide)?
         .into_iter()
         .next()
     {
-        return Err(format!("Usage Monitor archived session {id}").into());
+        return Err(format!(
+            "Session {id} has prompt history or a Usage Monitor migration archive"
+        )
+        .into());
     }
     Ok(locks)
 }
@@ -260,14 +265,24 @@ fn existing_store(home: &Path, root: &Path) -> Result<Option<PathBuf>> {
     Ok(path)
 }
 
-fn archived_ids(sources: &[(PathBuf, &str)], ids: &HashSet<String>) -> Result<HashSet<String>> {
-    let mut archives = HashSet::new();
+fn protected_ids(
+    home: &Path,
+    sources: &[(PathBuf, &str)],
+    ids: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    let mut protected = HashSet::new();
+    if ids.is_empty() {
+        return Ok(protected);
+    }
     for (root, _) in sources {
-        archives.extend(
+        protected.extend(
             usage_monitor::migration_archives(root, ids)?
                 .into_iter()
                 .map(|(id, _)| id),
         );
+        if let Some(root) = existing_store(home, root)? {
+            protected.extend(history_matches(&root, ids)?);
+        }
     }
-    Ok(archives)
+    Ok(protected)
 }

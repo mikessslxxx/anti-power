@@ -127,7 +127,7 @@
         "feedbackLabel": "Session feedback",
         "ccSwitchVerificationPending": "CC Switch sync records awaiting verification: quit CC Switch and any running Antigravity clients, then click Refresh",
         "usageMonitorCleanupPending": "Usage Monitor cache cleanup pending: quit standalone Usage Monitor and any running Antigravity clients, then click Refresh",
-        "recoveryPending": "Interrupted cleanup could not be recovered in these stores; quit any running Antigravity clients and refresh:",
+        "recoveryPending": "Some stores could not be fully scanned or cleaned:",
         "refresh": "Refresh",
         "roles": {
             "assistant": "Assistant",

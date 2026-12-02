@@ -1,36 +1,54 @@
 <script setup lang="ts">
-import { useId } from 'vue';
+import { onBeforeUnmount, onMounted, ref, useId } from 'vue';
 
 defineProps<{ title: string }>();
 defineEmits<{ close: [] }>();
 const titleId = useId();
+const dialog = ref<HTMLDialogElement | null>(null);
+
+onMounted(() => dialog.value?.showModal());
+onBeforeUnmount(() => dialog.value?.close());
 </script>
 
 <template>
-  <div class="modal-overlay" @click.self="$emit('close')">
-    <div class="modal" role="dialog" aria-modal="true" :aria-labelledby="titleId">
+  <dialog ref="dialog" class="modal-overlay" :aria-labelledby="titleId" @cancel.prevent="$emit('close')" @click.self="$emit('close')">
+    <div class="modal">
       <div class="modal-header">
         <h2 :id="titleId" class="modal-title">{{ title }}</h2>
-        <button class="close-btn" :aria-label="$t('titleBar.close')" @click="$emit('close')">×</button>
+        <button class="close-btn" autofocus :aria-label="$t('titleBar.close')" @click="$emit('close')">×</button>
       </div>
       <div class="modal-body"><slot /></div>
       <div class="modal-footer"><slot name="footer" /></div>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
 .modal-overlay {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.modal-overlay::backdrop {
   background: rgba(8, 12, 24, 0.55);
   backdrop-filter: blur(8px) saturate(150%);
   -webkit-backdrop-filter: blur(8px) saturate(150%);
+  animation: fadeIn 0.2s ease-out;
+}
+
+.modal-overlay[open] {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
-  animation: fadeIn 0.2s ease-out;
 }
 
 .modal {
@@ -118,6 +136,6 @@ const titleId = useId();
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .modal, .modal-overlay { animation: none; }
+  .modal, .modal-overlay::backdrop { animation: none; }
 }
 </style>

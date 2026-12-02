@@ -1,12 +1,14 @@
 //! Locate Magpie's agy store and validate empty model probes
 
-use super::antigravity_clean::{session_files, HISTORY};
-use super::antigravity_scan::{has_conversation_data, open_db, require_idle_store};
+use super::antigravity_clean::{session_files, store_read_lock};
+use super::antigravity_scan::{
+    has_conversation_data, history_matches, open_db, require_idle_store,
+};
 use super::antigravity_store::{checked_file, checked_path, valid_id, INDEX_DB};
 use super::index_only::require_empty_path;
 use super::sessions::MagpieProbePreview;
 use rusqlite::Connection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,23 +72,24 @@ fn resolve_root(
 }
 
 pub(super) fn preview(store: PathBuf) -> Result<MagpieProbePreview> {
+    let _lock = store_read_lock(&store)?;
     require_idle_store(&store)?;
     let mut ids = Vec::new();
     if let Some(index) = checked_file(&store, INDEX_DB)? {
         let candidates = probe_ids(&open_db(&index)?)?;
-        let history = history(&store)?;
-        ids.extend(candidates.into_iter().filter(|id| {
-            !has_history(&history, id) && require_empty_artifacts(&store, id).is_ok()
-        }));
+        ids.extend(
+            without_history(&store, candidates)?
+                .into_iter()
+                .filter(|id| require_empty_artifacts(&store, id).is_ok()),
+        );
     }
     Ok(MagpieProbePreview { store, ids })
 }
 
 pub(super) fn require_probes(root: &Path, db: &Connection, ids: &BTreeSet<String>) -> Result<()> {
-    let candidates = probe_ids(db)?;
-    let history = history(root)?;
+    let candidates = without_history(root, ids.intersection(&probe_ids(db)?).cloned().collect())?;
     for id in ids {
-        if !candidates.contains(id) || has_history(&history, id) {
+        if !candidates.contains(id) {
             return Err(format!("Session {id} is no longer an empty Magpie model probe").into());
         }
         require_empty_artifacts(root, id)?;
@@ -104,7 +107,7 @@ fn probe_ids(db: &Connection) -> Result<BTreeSet<String>> {
            AND probe.workspace_uris LIKE '%magpie-agy-models-%'
            AND NOT EXISTS (
                SELECT 1 FROM conversation_summaries AS child
-               WHERE child.parent_conversation_id = probe.conversation_id
+               WHERE child.parent_conversation_id = probe.conversation_id COLLATE NOCASE
            )",
     )?;
     let mut rows = query.query([])?;
@@ -145,17 +148,14 @@ fn probe_workspace(value: &str) -> bool {
         })
 }
 
-fn history(root: &Path) -> Result<Vec<u8>> {
-    Ok(checked_file(root, HISTORY)?
-        .map(fs::read)
-        .transpose()?
-        .unwrap_or_default())
-}
-
-fn has_history(history: &[u8], id: &str) -> bool {
-    history
-        .windows(id.len())
-        .any(|part| part.eq_ignore_ascii_case(id.as_bytes()))
+fn without_history(root: &Path, mut candidates: BTreeSet<String>) -> Result<BTreeSet<String>> {
+    let keys: HashSet<_> = candidates
+        .iter()
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    let protected = history_matches(root, &keys)?;
+    candidates.retain(|id| !protected.contains(&id.to_ascii_lowercase()));
+    Ok(candidates)
 }
 
 fn require_empty_artifacts(root: &Path, id: &str) -> Result<()> {
@@ -186,6 +186,52 @@ fn require_empty_artifacts(root: &Path, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::antigravity_clean::HISTORY;
+
+    #[test]
+    fn preview_and_deletion_respect_decoded_history_owners_and_fork_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let id = "aaaaaaaa-0000-4000-8000-000000000001";
+        let fork = "bbbbbbbb-0000-4000-8000-000000000002";
+        let db = Connection::open(root.join(INDEX_DB)).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT, workspace_uris TEXT, step_count INTEGER DEFAULT 0,
+                last_user_input_step_index INTEGER DEFAULT -1, title TEXT DEFAULT '',
+                preview TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0,
+                parent_conversation_id TEXT DEFAULT ''
+            )",
+        )
+        .unwrap();
+        let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
+        db.execute(
+            "INSERT INTO conversation_summaries (conversation_id,workspace_uris) VALUES (?1,?2)",
+            [id, &serde_json::json!([workspace.as_str()]).to_string()],
+        )
+        .unwrap();
+        let targets = BTreeSet::from([id.to_owned()]);
+        assert_eq!(preview(root.to_owned()).unwrap().ids, [id]);
+        let escaped = id.replace('a', r"\u0041");
+        fs::write(
+            root.join(HISTORY),
+            format!(r#"{{"conversationId":"{escaped}","display":"keep me"}}"#),
+        )
+        .unwrap();
+        assert!(require_probes(root, &db, &targets).is_err());
+        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
+
+        fs::write(
+            root.join(HISTORY),
+            format!(r#"{{"conversationId":"{fork}","display":"mentions {id}"}}"#),
+        )
+        .unwrap();
+        require_probes(root, &db, &targets).unwrap();
+        db.execute("INSERT INTO conversation_summaries (conversation_id,parent_conversation_id) VALUES (?1,?2)",
+            [fork, &id.to_ascii_uppercase()]).unwrap();
+        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
+        assert!(require_probes(root, &db, &targets).is_err());
+    }
 
     #[test]
     fn explicit_magpie_store_precedes_state_home_and_the_default() {

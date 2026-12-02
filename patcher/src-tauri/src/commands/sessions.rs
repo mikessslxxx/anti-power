@@ -2,7 +2,7 @@
 //!
 //! Browse and clean local Antigravity sessions
 
-use super::antigravity_store::{CLI, DESKTOP};
+use super::antigravity_store::{listing_roots, CLI, DESKTOP};
 use super::deletion_preview::{self, DeletePreview};
 use super::orphan_hubs::{self, OrphanHub, StopOutcome};
 use super::subagents::Subagent;
@@ -51,7 +51,7 @@ pub struct RecoveryStatus {
     pub usage_monitor_cleanup_pending: bool,
 }
 
-/// Scan results, with the stores whose interrupted cleanup could not be recovered
+/// Scan results and any warnings from stores that could not be fully scanned or cleaned
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionList {
@@ -113,60 +113,77 @@ pub struct SessionMessage {
     pub ts: Option<u64>,
 }
 
-fn home_dir() -> Result<PathBuf, String> {
-    std::env::home_dir().ok_or_else(|| "Cannot find the home directory".to_owned())
+async fn session_worker<T: Send + 'static>(
+    action: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = std::env::home_dir().ok_or("Cannot find the home directory")?;
+        action(&home)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// List session metadata without loading message bodies
-#[tauri::command(async)]
-pub fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionList, String> {
-    let home = home_dir()?;
+#[tauri::command]
+pub async fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionList, String> {
+    session_worker(move |home| Ok(list_sessions(home, sweep_usage_monitor == Some(true)))).await
+}
+
+fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
     let mut sessions = Vec::new();
     let mut recovery = RecoveryStatus::default();
     for provider in [DESKTOP, CLI] {
-        antigravity_clean::recover_pending(&home, provider, &mut recovery);
-        match antigravity_scan::scan(&home, provider) {
-            Ok(mut found) => sessions.append(&mut found),
+        match listing_roots(home, provider, &mut recovery.warnings) {
+            Ok(roots) => {
+                antigravity_clean::recover_pending(home, &roots, &mut recovery);
+                sessions.extend(antigravity_scan::scan_roots(
+                    home,
+                    provider,
+                    roots,
+                    &mut recovery.warnings,
+                ));
+            }
             Err(error) => recovery.warnings.push(format!("{provider}: {error}")),
         }
     }
     antigravity_scan::resolve_index_origins(&mut sessions);
     sessions.sort_by_key(|session| Reverse(session.last_active_at));
-    let magpie_store_available = antigravity_clean::recover_magpie_pending(&home, &mut recovery);
-    if sweep_usage_monitor == Some(true) && !recovery.usage_monitor_cleanup_pending {
-        antigravity_clean::sweep_usage_monitor(&home, &mut recovery);
+    let magpie_store_available = antigravity_clean::recover_magpie_pending(home, &mut recovery);
+    if sweep_usage_monitor && !recovery.usage_monitor_cleanup_pending {
+        antigravity_clean::sweep_usage_monitor(home, &mut recovery);
     }
-    Ok(SessionList {
+    SessionList {
         sessions,
         magpie_store_available,
-        orphan_hubs: orphan_hubs::find(&home),
+        orphan_hubs: orphan_hubs::find(home),
         orphan_hub_stop_supported: orphan_hubs::stop_supported(),
         recovery,
-    })
+    }
 }
 
 /// Recheck and stop the confirmed orphan hub
 #[tauri::command]
 pub async fn stop_orphan_hub(hub: OrphanHub) -> Result<StopOutcome, String> {
-    let home = home_dir()?;
-    tauri::async_runtime::spawn_blocking(move || orphan_hubs::stop(&home, hub))
-        .await
-        .map_err(|error| error.to_string())?
+    session_worker(move |home| orphan_hubs::stop(home, hub)).await
 }
 
 /// Load a session's messages on demand
-#[tauri::command(async)]
-pub fn load_session_messages(
+#[tauri::command]
+pub async fn load_session_messages(
     provider_id: String,
     source_path: String,
 ) -> Result<Vec<SessionMessage>, String> {
-    antigravity_scan::load_messages(&home_dir()?, &provider_id, Path::new(&source_path))
+    session_worker(move |home| {
+        antigravity_scan::load_messages(home, &provider_id, Path::new(&source_path))
+    })
+    .await
 }
 
 /// Preview subagents and index targets before showing the deletion confirmation
-#[tauri::command(async)]
-pub fn preview_session_deletion(sessions: Vec<SessionRef>) -> Result<DeletePreview, String> {
-    Ok(deletion_preview::preview(&home_dir()?, &sessions))
+#[tauri::command]
+pub async fn preview_session_deletion(sessions: Vec<SessionRef>) -> Result<DeletePreview, String> {
+    session_worker(move |home| Ok(deletion_preview::preview(home, &sessions))).await
 }
 
 #[derive(Deserialize)]
@@ -181,8 +198,8 @@ pub struct ChangeDialog {
 }
 
 /// Delete confirmed sessions and indexes, asking again if more targets appear
-#[tauri::command(async)]
-pub fn delete_sessions(
+#[tauri::command]
+pub async fn delete_sessions(
     window: tauri::Window,
     sessions: Vec<SessionRef>,
     preview: DeletePreview,
@@ -190,54 +207,67 @@ pub fn delete_sessions(
     change_dialog: ChangeDialog,
 ) -> Result<DeleteReport, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    Ok(antigravity_clean::delete(
-        &home_dir()?,
-        &sessions,
-        &preview,
-        options.unwrap_or_default(),
-        &|root, ids, indexes| {
-            let prompt = if indexes {
-                &change_dialog.indexes
-            } else {
-                &change_dialog.sessions
-            };
-            let list = ids
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let accepted = window
-                .dialog()
-                .message(format!("{prompt}\n\n{}\n{list}", root.display()))
-                .parent(&window)
-                .title(&change_dialog.title)
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    change_dialog.confirm.clone(),
-                    change_dialog.cancel.clone(),
-                ))
-                .blocking_show();
-            if accepted {
-                Ok(())
-            } else {
-                Err(change_dialog.skipped.clone().into())
-            }
-        },
-    ))
+    session_worker(move |home| {
+        Ok(antigravity_clean::delete(
+            home,
+            &sessions,
+            &preview,
+            options.unwrap_or_default(),
+            &|root, ids, indexes| {
+                let prompt = if indexes {
+                    &change_dialog.indexes
+                } else {
+                    &change_dialog.sessions
+                };
+                let list = ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let accepted = window
+                    .dialog()
+                    .message(format!("{prompt}\n\n{}\n{list}", root.display()))
+                    .parent(&window)
+                    .title(&change_dialog.title)
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        change_dialog.confirm.clone(),
+                        change_dialog.cancel.clone(),
+                    ))
+                    .blocking_show();
+                if accepted {
+                    Ok(())
+                } else {
+                    Err(change_dialog.skipped.clone().into())
+                }
+            },
+        ))
+    })
+    .await
 }
 
 /// Preview empty model probes in Magpie's separate agy store
-#[tauri::command(async)]
-pub fn preview_magpie_probes() -> Result<Option<MagpieProbePreview>, String> {
-    magpie_probes::root(&home_dir()?)
-        .and_then(|store| store.map(magpie_probes::preview).transpose())
-        .map_err(|error| error.to_string())
+#[tauri::command]
+pub async fn preview_magpie_probes() -> Result<Option<MagpieProbePreview>, String> {
+    session_worker(|home| {
+        magpie_probes::root(home)
+            .and_then(|store| store.map(magpie_probes::preview).transpose())
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Recheck and delete only the Magpie probes included in the confirmation
-#[tauri::command(async)]
-pub fn delete_magpie_probes(ids: Vec<String>) -> Result<RecoveryStatus, String> {
-    antigravity_clean::delete_magpie_probes(&home_dir()?, &ids).map_err(|error| error.to_string())
+#[tauri::command]
+pub async fn delete_magpie_probes(
+    ids: Vec<String>,
+    store: PathBuf,
+) -> Result<RecoveryStatus, String> {
+    session_worker(move |home| {
+        antigravity_clean::delete_magpie_probes(home, &store, &ids)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[cfg(test)]

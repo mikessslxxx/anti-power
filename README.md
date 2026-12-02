@@ -57,7 +57,7 @@ Cleanup removes the following data by source and session ID:
 - Subagents indexed with a parent and nesting depth are deleted and backed up with the parent; those linked only to a root session must be selected separately. Sessions created by `/fork` are kept.
 - Lists IDs and asks again if more subagents or indexes appear after confirmation.
 - Deleting a complete session (including subagents deleted with it) also clears matching index-only records in other sources, except records that still hold session data. When several sources have complete copies, select each one.
-- Scans known local stores before deletion for leftover indexes with no session files, attachments, or migration archive, showing the count in the confirmation and clearing them once deletion succeeds (skipped if the check cannot finish).
+- Scans known local stores before deletion for leftover indexes with no session files, attachments, prompt history, or migration archive, showing the count in the confirmation and clearing them once deletion succeeds (skipped if the check cannot finish).
 - Refuses to delete source leftovers when the source `.db` is gone and a standard Usage Monitor data directory still holds a migration archive or protection marker, keeping attachments for migrated sessions (for custom `--data-dir` paths, confirm attachments are unused before deleting).
 - The Antigravity App data folder is `~/Library/Application Support/Antigravity` on macOS, `%APPDATA%\Antigravity` on Windows, and `~/.config/Antigravity` on Linux.
 - Runtime logs (`log/`) and files written to `/tmp` or project folders are left untouched.

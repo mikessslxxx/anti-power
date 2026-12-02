@@ -78,7 +78,7 @@ fn clean_caches(
     let mut caches = BTreeMap::new();
     let mut errors = BTreeSet::new();
     for dir in data_dirs {
-        for name in [CACHE, LEDGER, BACKUP] {
+        for name in [LEDGER, CACHE, BACKUP] {
             match checked_path(home, &dir.join(name)) {
                 Ok(Some(_)) => caches
                     .entry(home.join(&dir))
@@ -96,7 +96,7 @@ fn clean_caches(
         return Ok(CacheCleanup::Pending);
     }
     if caches.is_empty() {
-        return cache_cleanup_result(errors);
+        return cache_cleanup_result(errors, false);
     }
 
     let compatible = caches.values().any(|names| names.contains(&CACHE)) && reads_history(home);
@@ -151,18 +151,22 @@ fn clean_caches(
         }
     }
 
+    let mut checkpoint_pending = false;
     for (dir, files) in caches {
         let result = with_store_lock(&dir, |dir| {
-            // The ledger precedes its JSON backup in the file list
+            // Use the ledger's evidence for both JSON caches in this directory
             let mut ledger_ids = BTreeSet::new();
             for name in files {
                 let result = (|| {
                     let path = checked_file(dir, name)?.ok_or("Usage Monitor cache moved")?;
                     if name == LEDGER {
-                        let Some(ids) = clean_sqlite(&path, &sources, writer_running)? else {
+                        let Some(ledger) =
+                            clean_sqlite(&path, &sources, writer_running, &mut errors)?
+                        else {
                             return Ok(CacheCleanup::Pending);
                         };
-                        ledger_ids = ids;
+                        ledger_ids = ledger.ids;
+                        checkpoint_pending |= ledger.checkpoint_pending;
                         return Ok(CacheCleanup::Complete);
                     }
                     clean_json_cache(
@@ -185,21 +189,24 @@ fn clean_caches(
         });
         match result {
             Ok(CacheCleanup::Complete) => {}
-            Ok(CacheCleanup::Pending) => return Ok(CacheCleanup::Pending),
+            Ok(CacheCleanup::Pending) => return cache_cleanup_result(errors, true),
             Err(error) => {
                 errors.insert(format!("{}: {error}", dir.display()));
             }
         }
     }
-    cache_cleanup_result(errors)
+    cache_cleanup_result(errors, checkpoint_pending)
 }
 
-fn cache_cleanup_result(errors: BTreeSet<String>) -> Result<CacheCleanup> {
-    if errors.is_empty() {
-        Ok(CacheCleanup::Complete)
-    } else {
-        Err(errors.into_iter().collect::<Vec<_>>().join("\n").into())
+fn cache_cleanup_result(errors: BTreeSet<String>, pending: bool) -> Result<CacheCleanup> {
+    if !errors.is_empty() {
+        return Err(errors.into_iter().collect::<Vec<_>>().join("\n").into());
     }
+    Ok(if pending {
+        CacheCleanup::Pending
+    } else {
+        CacheCleanup::Complete
+    })
 }
 
 fn clean_json_cache(
@@ -223,11 +230,17 @@ fn clean_json_cache(
     Ok(CacheCleanup::Complete)
 }
 
+struct LedgerCleanup {
+    ids: BTreeSet<String>,
+    checkpoint_pending: bool,
+}
+
 fn clean_sqlite(
     path: &Path,
     sources: &Sources,
     writer_running: fn() -> Result<bool>,
-) -> Result<Option<BTreeSet<String>>> {
+    errors: &mut BTreeSet<String>,
+) -> Result<Option<LedgerCleanup>> {
     let dir = path.parent().ok_or("Invalid Usage Monitor ledger path")?;
     for suffix in ["-wal", "-shm", "-journal"] {
         checked_file(dir, &format!("{LEDGER}{suffix}"))?;
@@ -258,12 +271,23 @@ fn clean_sqlite(
         let mut targets = Vec::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
-            if !valid_id(&id) {
+            let lower = id.to_ascii_lowercase();
+            if !valid_id(&id) || sources.live.contains(&lower) {
                 continue;
             }
             let archived: bool = row.get(1)?;
-            let meta: Value = parse_node_json(row.get_ref(2)?.as_bytes()?)?;
-            let lower = id.to_ascii_lowercase();
+            let meta = row.get_ref(2)?.as_bytes().ok().and_then(|bytes| {
+                parse_node_json::<Value>(bytes)
+                    .ok()
+                    .filter(Value::is_object)
+            });
+            let Some(meta) = meta else {
+                errors.insert(format!(
+                    "{}: invalid session metadata for {id}",
+                    path.display()
+                ));
+                continue;
+            };
             if sources.missing(&lower, &meta, false, archived) {
                 matched.insert(lower);
                 targets.push((id, archived, meta));
@@ -272,13 +296,21 @@ fn clean_sqlite(
         let mut update_meta = tx.prepare(
             "UPDATE conversations SET meta_json = ?2, is_archived = 1 WHERE cascade_id = ?1",
         )?;
+        let mut invalid_steps = tx.prepare(
+            "SELECT EXISTS(SELECT 1 FROM steps WHERE cascade_id = ?1
+             AND detail_json IS NOT NULL AND NOT json_valid(detail_json))",
+        )?;
         let mut update_steps = tx.prepare(
             "UPDATE steps SET detail_json = json_remove(detail_json, ?2, ?3, ?4)
-             WHERE cascade_id = ?1 AND (json_type(detail_json, ?2) IS NOT NULL
-                 OR json_type(detail_json, ?3) IS NOT NULL OR json_type(detail_json, ?4) IS NOT NULL)",
+             WHERE cascade_id = ?1 AND CASE WHEN json_valid(detail_json) THEN
+                 json_type(detail_json, ?2) IS NOT NULL OR json_type(detail_json, ?3) IS NOT NULL
+                 OR json_type(detail_json, ?4) IS NOT NULL END",
         )?;
         let paths = STEP_PROMPTS.map(|field| format!("$.{field}"));
         for (id, archived, mut meta) in targets {
+            if invalid_steps.query_row([&id], |row| row.get::<_, bool>(0))? {
+                errors.insert(format!("{}: invalid step details for {id}", path.display()));
+            }
             if redact_header(&mut meta) || !archived {
                 update_meta.execute(params![id, serde_json::to_string(&meta)?])?;
                 changed = true;
@@ -297,13 +329,14 @@ fn clean_sqlite(
         }
     }
     tx.commit()?;
-    if !matched.is_empty() {
-        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-        if busy != 0 {
-            return Ok(None);
-        }
-    }
-    Ok(Some(matched))
+    let checkpoint_pending = !matched.is_empty()
+        && conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })? != 0;
+    Ok(Some(LedgerCleanup {
+        ids: matched,
+        checkpoint_pending,
+    }))
 }
 
 fn reads_history(home: &Path) -> bool {
@@ -387,7 +420,11 @@ fn redact_header(record: &mut Value) -> bool {
         .and_then(Value::as_object_mut)
     {
         changed |= spec.remove("initialPrompt").is_some();
-        if spec.get("typeName").and_then(Value::as_str) == Some("side_question") {
+        if spec
+            .get("typeName")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("side_question"))
+        {
             changed |= spec.remove("role").is_some();
         }
     }
@@ -433,12 +470,13 @@ impl Sources {
         {
             return false;
         }
-        let known_source = match record["appSource"].as_str() {
-            Some("cli") => self.cli,
-            Some("standalone") => self.app,
-            None | Some("") => self.app || self.cli,
+        let known_source = match record.get("appSource") {
+            Some(Value::String(source)) if source == "cli" => self.cli,
+            Some(Value::String(source)) if source == "standalone" => self.app,
+            None => self.app || self.cli,
+            Some(Value::String(source)) if source.is_empty() => self.app || self.cli,
             // "ide" also covers out-of-scope IDE stores, so clean only selected IDs
-            Some("ide") if self.selected.contains(id) => false,
+            Some(Value::String(source)) if source == "ide" && self.selected.contains(id) => false,
             _ => return false,
         };
         if let Some(dirs) = record.get("localStoreDirs") {
@@ -722,6 +760,90 @@ mod tests {
     }
 
     #[test]
+    fn redacts_readable_ledger_rows_and_both_caches_while_retrying_damaged_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let cli = home.join(".gemini/antigravity-cli");
+        let data = cli.join(PANEL_DATA_DIRS[0]);
+        fs::create_dir_all(cli.join("conversations")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let db = Connection::open(data.join(LEDGER)).unwrap();
+        let (mut row, _) = fixture();
+        row.as_object_mut().unwrap().remove("diskMtimeMs");
+        let mut unknown = row.clone();
+        unknown["appSource"] = json!({"future":true});
+        unknown["diskMtimeMs"] = 1.into();
+        let bad_meta = r#"{"appSource":"cli","#;
+        let bad_detail = r#"{"turnPrompt":"private","#;
+        db.execute_batch(
+            "CREATE TABLE ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO ledger_meta VALUES ('schema_version', '1'), ('ledger_epoch', '1');
+             CREATE TABLE conversations (cascade_id TEXT PRIMARY KEY, is_archived INTEGER, meta_json TEXT);
+             CREATE TABLE steps (cascade_id TEXT, pos INTEGER, accounting_json TEXT, detail_json TEXT);",
+        )
+        .unwrap();
+        for (id, meta) in [(GONE, row.to_string()), (LIVE, bad_meta.to_owned())] {
+            db.execute(
+                "INSERT INTO conversations VALUES (?1, 1, ?2)",
+                params![id, meta],
+            )
+            .unwrap();
+        }
+        let detail = json!({"turnPrompt":"private", "ttftSec":2}).to_string();
+        for (pos, details) in [(0, detail.as_str()), (1, bad_detail)] {
+            db.execute(
+                "INSERT INTO steps VALUES (?1, ?2, '[19]', ?3)",
+                params![GONE, pos, details],
+            )
+            .unwrap();
+        }
+        for name in [CACHE, BACKUP] {
+            fs::write(data.join(name), json!({GONE:row, LIVE:unknown}).to_string()).unwrap();
+        }
+
+        let error = sweep(home, || Ok(false)).err().unwrap().to_string();
+        assert!(error.contains(&format!("invalid session metadata for {LIVE}")));
+        assert!(error.contains(&format!("invalid step details for {GONE}")));
+        for name in [CACHE, BACKUP] {
+            let after: Value = serde_json::from_slice(&fs::read(data.join(name)).unwrap()).unwrap();
+            assert_eq!(after[GONE]["title"], DELETED);
+            assert!(after[GONE]["steps"][0].get("turnPrompt").is_none());
+            assert_eq!(after[LIVE], unknown);
+        }
+        let read_step = |pos| {
+            db.query_row(
+                "SELECT accounting_json, detail_json FROM steps WHERE pos = ?1",
+                [pos],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(read_step(0), ("[19]".into(), r#"{"ttftSec":2}"#.into()));
+        assert_eq!(read_step(1), ("[19]".into(), bad_detail.into()));
+        let stored_meta: String = db
+            .query_row(
+                "SELECT meta_json FROM conversations WHERE cascade_id = ?1",
+                [LIVE],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_meta, bad_meta);
+
+        db.execute("UPDATE steps SET detail_json = ?1 WHERE pos = 1", [&detail])
+            .unwrap();
+        db.execute(
+            "UPDATE conversations SET meta_json = ?2 WHERE cascade_id = ?1",
+            params![LIVE, row.to_string()],
+        )
+        .unwrap();
+        assert!(matches!(
+            sweep(home, || Ok(false)).unwrap(),
+            CacheCleanup::Complete
+        ));
+        assert_eq!(read_step(1), read_step(0));
+    }
+
+    #[test]
     fn sweeps_sqlite_and_backup_without_changing_live_sessions_or_usage() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
@@ -781,12 +903,16 @@ mod tests {
             live: [LIVE.to_owned()].into(),
             ..Default::default()
         };
-        assert!(
-            clean_sqlite(&path.canonicalize().unwrap(), &sources, || Ok(true))
-                .unwrap()
-                .is_none()
-        );
+        assert!(clean_sqlite(
+            &path.canonicalize().unwrap(),
+            &sources,
+            || Ok(true),
+            &mut BTreeSet::new(),
+        )
+        .unwrap()
+        .is_none());
         let db = Connection::open(&path).unwrap();
+        db.execute_batch("BEGIN").unwrap();
         let still_private: String = db
             .query_row(
                 "SELECT meta_json FROM conversations WHERE cascade_id = ?1",
@@ -795,6 +921,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(still_private, meta.to_string());
+        assert!(matches!(
+            sweep(home, || Ok(false)).unwrap(),
+            CacheCleanup::Pending
+        ));
+        let after: Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        assert_eq!(after[GONE]["title"], DELETED);
+        assert_eq!(after[LIVE], backup_row);
         drop(db);
         for _ in 0..2 {
             assert!(matches!(
@@ -853,7 +986,9 @@ mod tests {
 
     #[test]
     fn redacts_only_titles_and_prompt_fields_without_a_verified_accounting_copy() {
-        let (row, archive) = fixture();
+        let (mut row, archive) = fixture();
+        row["subagentSpec"] = json!({"typeName":" Side_Question ", "initialPrompt":"private prompt",
+            "role":"private role","model":"retained"});
         let mut entries = Map::from_iter([
             (GONE.into(), row.clone()),
             (LIVE.into(), row.clone()),
@@ -874,6 +1009,7 @@ mod tests {
         ));
         let mut expected = row.clone();
         expected["title"] = DELETED.into();
+        expected["subagentSpec"] = json!({"typeName":" Side_Question ", "model":"retained"});
         expected["swarmMeta"]
             .as_object_mut()
             .unwrap()

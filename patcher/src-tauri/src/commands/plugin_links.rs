@@ -1,14 +1,20 @@
 //! Install and refresh Anti-Power navigation links in Usage Monitor
-use super::{antigravity_store::checked_path, cleanup_extras::replace_file};
+use super::{
+    antigravity_store::{checked_file, checked_path},
+    cleanup_extras::replace_file,
+};
 use regex::Regex;
 use serde::Deserialize;
 use std::{
     fs, io,
+    io::Write,
     path::{Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LINK_DIR: &str = "anti-power";
+const PENDING: &str = "anti-power/refresh.json";
+type PatchAssets = [String; 3];
 
 const ASSETS: [(&str, &str); 3] = [
     (
@@ -119,26 +125,27 @@ pub(super) fn apply(panel: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn installed_assets(panel: &Path) -> Result<Option<[String; 3]>> {
+fn installed_assets(panel: &Path) -> Result<Option<PatchAssets>> {
     let Some(dir) = checked_path(panel, Path::new(LINK_DIR))? else {
         return Ok(None);
     };
     let [hooks, script, adapter] = ASSETS.map(|(name, _)| {
-        let path = checked_path(&dir, Path::new(name))?.ok_or("Missing Anti-Power patch asset")?;
+        let path = checked_file(&dir, Path::new(name))?.ok_or("Missing Anti-Power patch asset")?;
         Ok::<_, Box<dyn std::error::Error>>(fs::read_to_string(path)?)
     });
     Ok(Some([hooks?, script?, adapter?]))
 }
 
 pub(super) fn needs_refresh(panel: &Path) -> bool {
-    installed_assets(panel).is_ok_and(|installed| {
-        installed.is_some_and(|installed| {
-            installed
-                .iter()
-                .zip(ASSETS)
-                .any(|(old, (_, new))| old != new)
+    checked_file(panel, Path::new(PENDING)).is_ok_and(|pending| pending.is_some())
+        || installed_assets(panel).is_ok_and(|installed| {
+            installed.is_some_and(|installed| {
+                installed
+                    .iter()
+                    .zip(ASSETS)
+                    .any(|(old, (_, new))| old != new)
+            })
         })
-    })
 }
 
 struct Edit {
@@ -148,7 +155,7 @@ struct Edit {
 }
 
 fn write_edit(panel: &Path, edit: &Edit, original: &str, updated: &str) -> Result<()> {
-    let path = checked_path(panel, &edit.path)?.ok_or("The Usage Monitor file disappeared")?;
+    let path = checked_file(panel, &edit.path)?.ok_or("The Usage Monitor file disappeared")?;
     if fs::read_to_string(&path)? != original {
         return Err(format!("Usage Monitor changed at {}", edit.path.display()).into());
     }
@@ -157,51 +164,82 @@ fn write_edit(panel: &Path, edit: &Edit, original: &str, updated: &str) -> Resul
 }
 
 pub(super) fn refresh(panel: &Path) -> Result<()> {
+    if let Some(path) = checked_file(panel, Path::new(PENDING))? {
+        let pending = serde_json::from_slice(&fs::read(path)?)?;
+        refresh_assets(panel, &pending, false)?;
+        fs::remove_file(panel.join(PENDING))?;
+    }
+    let current = ASSETS.map(|(_, source)| source.to_owned());
+    if refresh_assets(panel, &current, true)? {
+        fs::remove_file(panel.join(PENDING))?;
+    }
+    Ok(())
+}
+
+fn refresh_assets(panel: &Path, target: &PatchAssets, record_pending: bool) -> Result<bool> {
     let installed = installed_assets(panel)?.ok_or("Anti-Power links are not installed")?;
     let previous: Vec<Hook> = serde_json::from_str(&installed[0])?;
-    let current: Vec<Hook> = serde_json::from_str(ASSETS[0].1)?;
+    let current: Vec<Hook> = serde_json::from_str(&target[0])?;
     if previous.len() != current.len() {
         return Err("Unexpected Anti-Power link hooks".into());
     }
 
-    let mut edits = Vec::new();
+    let mut edits: Vec<Edit> = Vec::new();
     for (old, new) in previous.iter().zip(&current) {
         if old.path != new.path || old.before != new.before || old.after != new.after {
             return Err("Unexpected Anti-Power link hook location".into());
         }
         let path = PathBuf::from(&new.path);
-        let file = checked_path(panel, &path)?.ok_or("Missing Usage Monitor hook file")?;
-        let before = fs::read_to_string(file)?;
-        let anchor = new.position(&before)?;
-        let next = new.block(ASSETS[1].1);
-        if new.block_start(&before, anchor, &next).is_some() {
+        let index = match edits.iter().position(|edit| edit.path == path) {
+            Some(index) => index,
+            None => {
+                let file = checked_file(panel, &path)?.ok_or("Missing Usage Monitor hook file")?;
+                let before = fs::read_to_string(file)?;
+                edits.push(Edit {
+                    path,
+                    after: before.clone(),
+                    before,
+                });
+                edits.len() - 1
+            }
+        };
+        let before = &mut edits[index].after;
+        let anchor = new.position(before)?;
+        let next = new.block(&target[1]);
+        if new.block_start(before, anchor, &next).is_some() {
             continue;
         }
         let prior = old.block(&installed[1]);
-        let position = old.block_start(&before, anchor, &prior).ok_or_else(|| {
+        let position = old.block_start(before, anchor, &prior).ok_or_else(|| {
             io::Error::other(format!(
                 "Existing Anti-Power link patch was modified: {}",
                 old.path
             ))
         })?;
-        let mut after = before.clone();
-        after.replace_range(position..position + prior.len(), &next);
-        edits.push(Edit {
-            path,
-            before,
-            after,
-        });
+        before.replace_range(position..position + prior.len(), &next);
     }
+    edits.retain(|edit| edit.before != edit.after);
 
     // Keep the old hook manifest until every injected file and companion script is current
-    for (index, (name, after)) in ASSETS.into_iter().enumerate().rev() {
-        if installed[index] != after {
+    for (index, (name, _)) in ASSETS.into_iter().enumerate().rev() {
+        if installed[index] != target[index] {
             edits.push(Edit {
                 path: Path::new(LINK_DIR).join(name),
                 before: installed[index].clone(),
-                after: after.to_owned(),
+                after: target[index].clone(),
             });
         }
+    }
+    if edits.is_empty() {
+        return Ok(false);
+    }
+    if record_pending {
+        // Keep the target assets available if the next refresh runs under a newer release
+        let mut journal = tempfile::NamedTempFile::new_in(panel.join(LINK_DIR))?;
+        serde_json::to_writer(&mut journal, target)?;
+        journal.flush()?;
+        journal.as_file().sync_all()?;
+        journal.persist_noclobber(panel.join(PENDING))?;
     }
     for (index, edit) in edits.iter().enumerate() {
         if let Err(error) = write_edit(panel, edit, &edit.before, &edit.after) {
@@ -217,8 +255,83 @@ pub(super) fn refresh(panel: &Path) -> Result<()> {
                 )
                 .into());
             }
+            if record_pending {
+                let _ = fs::remove_file(panel.join(PENDING));
+            }
             return Err(error);
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completes_interrupted_refresh_from_an_earlier_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let panel = temp.path();
+        fs::create_dir(panel.join("shared")).unwrap();
+        fs::create_dir(panel.join("backend")).unwrap();
+        for (file, source) in [
+            ("app.js", "return { el: shellEl, };"),
+            (
+                "shared/window-bridge-protocol.mjs",
+                "BRIDGE_API_ROUTE_DEFS = Object.freeze([]);",
+            ),
+            (
+                "main.mjs",
+                "const out = await forwardApiCall(pathname, method, data);",
+            ),
+            (
+                "backend/api-actions.mjs",
+                "switch (action) { case 'telemetry': break; }",
+            ),
+            (
+                "backend/plugin-updater.mjs",
+                "await verifyPluginJsSyntax(extractedRoot);",
+            ),
+        ] {
+            fs::write(panel.join(file), source).unwrap();
+        }
+        assert!(apply(panel).unwrap());
+        let current = ASSETS.map(|(_, source)| source.to_owned());
+        let app = panel.join("app.js");
+        let current_app = fs::read_to_string(&app).unwrap();
+        let mut pending = current.clone();
+        pending[1] = "// Intermediate panel script".into();
+        fs::write(&app, current_app.replace(&current[1], &pending[1])).unwrap();
+        fs::write(
+            panel.join(LINK_DIR).join("panel.js"),
+            "// Original panel script",
+        )
+        .unwrap();
+        fs::write(panel.join(PENDING), serde_json::to_vec(&pending).unwrap()).unwrap();
+
+        assert!(needs_refresh(panel));
+        refresh(panel).unwrap();
+        assert_eq!(fs::read_to_string(&app).unwrap(), current_app);
+        assert_eq!(installed_assets(panel).unwrap().unwrap(), current);
+        assert!(!panel.join(PENDING).exists());
+        assert!(!needs_refresh(panel));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut broken = current.clone();
+            broken[0] = current[0].replace("open_anti_power", "open_anti_power_next");
+            broken[1] = "// Rolled back panel script".into();
+            let shared = panel.join("shared");
+            let permissions = fs::metadata(&shared).unwrap().permissions();
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o555)).unwrap();
+            if tempfile::NamedTempFile::new_in(&shared).is_err() {
+                assert!(refresh_assets(panel, &broken, true).is_err());
+                assert_eq!(fs::read_to_string(&app).unwrap(), current_app);
+                assert!(!panel.join(PENDING).exists());
+                assert!(!needs_refresh(panel));
+            }
+            fs::set_permissions(shared, permissions).unwrap();
+        }
+    }
 }

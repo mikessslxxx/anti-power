@@ -1,8 +1,8 @@
 //! Clean Antigravity App window state, browser caches and Anti-Power Usage totals
 
 use super::antigravity_clean::{store_read_lock, with_store_lock};
-use super::antigravity_scan::live_ids;
-use super::antigravity_store::{checked_path, strict_roots, APP_DATA, CLI, DESKTOP};
+use super::antigravity_scan::{contains_id, live_ids, mentions_any};
+use super::antigravity_store::{checked_file, checked_path, strict_roots, APP_DATA, CLI, DESKTOP};
 use super::usage_ledger;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -55,15 +55,16 @@ pub(super) fn clean_caches(home: &Path) -> Vec<String> {
 }
 
 fn clean_app_storage(home: &Path, cleaned: &Cleaned) -> Result<()> {
-    let Some(path) = checked_path(home, &Path::new(APP_DATA).join(APP_STORAGE))? else {
+    let Some(path) = checked_file(home, &Path::new(APP_DATA).join(APP_STORAGE))? else {
         return Ok(());
     };
     // Different source stores share this JSON file
     with_store_lock(path.parent().ok_or("Missing App data directory")?, |_| {
         let bytes = fs::read(&path)?;
-        let Some(filtered) = filtered_app_storage(&bytes, &cleaned.ids)? else {
+        let (filtered, damaged) = filtered_app_storage(&bytes, &cleaned.ids)?;
+        if filtered.is_none() && damaged.is_empty() {
             return Ok(());
-        };
+        }
         let mut gone = cleaned.ids.clone();
         let mut locks = Vec::new();
         for provider in [DESKTOP, CLI] {
@@ -72,32 +73,39 @@ fn clean_app_storage(home: &Path, cleaned: &Cleaned) -> Result<()> {
                     continue;
                 }
                 locks.push(store_read_lock(&root)?);
-                let live = live_ids(home, &root, provider, None)?;
+                let live = live_ids(home, &root, provider, Some(&gone))?;
                 gone.retain(|id| !live.contains(&id.to_ascii_lowercase()));
                 if gone.is_empty() {
                     return Ok(());
                 }
             }
         }
-        let filtered = if gone == cleaned.ids {
-            Some(filtered)
+        let (filtered, damaged) = if gone == cleaned.ids {
+            (filtered, damaged)
         } else {
             filtered_app_storage(&bytes, &gone)?
         };
         if let Some(filtered) = filtered {
             replace_file(&path, &filtered)?;
         }
+        if !damaged.is_empty() {
+            return Err(format!("Invalid session state in {}", damaged.join(", ")).into());
+        }
         Ok(())
     })
 }
 
-fn filtered_app_storage(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<u8>>> {
+fn filtered_app_storage(
+    bytes: &[u8],
+    ids: &BTreeSet<String>,
+) -> Result<(Option<Vec<u8>>, Vec<&'static str>)> {
     let mut state: Map<String, Value> = serde_json::from_slice(bytes)?;
+    let mut damaged = Vec::new();
     let mut changed = false;
     state.retain(|key, _| {
         let keep = !key
             .strip_prefix(LAYOUT_PREFIX)
-            .is_some_and(|id| ids.contains(id));
+            .is_some_and(|id| contains_id(ids, id));
         changed |= !keep;
         keep
     });
@@ -107,6 +115,9 @@ fn filtered_app_storage(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<V
             continue;
         };
         let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+            if mentions_any(text.as_bytes(), ids) {
+                damaged.push(key);
+            }
             continue;
         };
         let count = |value: &Value| match value {
@@ -124,11 +135,11 @@ fn filtered_app_storage(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<V
                     .get_mut("conversationPanes")
                     .and_then(Value::as_object_mut)
                 {
-                    panes.retain(|id, _| !ids.contains(id));
+                    panes.retain(|id, _| !contains_id(ids, id));
                 }
             }
             Value::Array(list) => {
-                list.retain(|item| !item.as_str().is_some_and(|id| ids.contains(id)));
+                list.retain(|item| !item.as_str().is_some_and(|id| contains_id(ids, id)));
             }
             _ => {}
         }
@@ -138,13 +149,13 @@ fn filtered_app_storage(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<V
         }
     }
     if !changed {
-        return Ok(None);
+        return Ok((None, damaged));
     }
     let mut result = serde_json::to_vec_pretty(&state)?;
     if bytes.ends_with(b"\n") {
         result.push(b'\n');
     }
-    Ok(Some(result))
+    Ok((Some(result), damaged))
 }
 
 pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -213,7 +224,7 @@ fn remove_app_cache(home: &Path, name: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    const TARGET: &str = "00000000-0000-4000-8000-000000000001";
+    const TARGET: &str = "00000000-0000-4000-8000-00000000000a";
     const FORK: &str = "00000000-0000-4000-8000-000000000002";
 
     fn ids(list: &[&str]) -> BTreeSet<String> {
@@ -294,6 +305,7 @@ mod tests {
         let original = app_storage();
         let filtered = filtered_app_storage(original.as_bytes(), &ids(&[TARGET]))
             .unwrap()
+            .0
             .unwrap();
         let text = String::from_utf8(filtered).unwrap();
         assert!(!text.contains(TARGET) && text.contains(FORK) && text.ends_with("}\n"));
@@ -308,8 +320,45 @@ mod tests {
         let other = ids(&["00000000-0000-4000-8000-000000000009"]);
         assert!(filtered_app_storage(original.as_bytes(), &other)
             .unwrap()
+            .0
             .is_none());
         assert!(filtered_app_storage(b"[]", &other).is_err());
+    }
+
+    #[test]
+    fn retries_damaged_window_state_after_cleaning_valid_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app_data = home.join(APP_DATA);
+        let cli = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&app_data).unwrap();
+        fs::create_dir_all(&cli).unwrap();
+        let history = format!(r#"{{"conversationId":"{FORK}","display":"#);
+        fs::write(cli.join("history.jsonl"), history).unwrap();
+        let target = TARGET.to_ascii_uppercase();
+        let partial = format!("[\"{target}\",");
+        let mut state: Value =
+            serde_json::from_str(&app_storage().replace(TARGET, &target)).unwrap();
+        state[LAYOUT_INDEX] = partial.clone().into();
+        let path = app_data.join(APP_STORAGE);
+        fs::write(&path, state.to_string()).unwrap();
+        let cleaned = Cleaned {
+            root: home.join(".gemini/antigravity"),
+            ids: ids(&[TARGET]),
+        };
+
+        let warnings = clean_local(home, &cleaned, &BTreeSet::new());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(LAYOUT_INDEX));
+        let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(state[LAYOUT_INDEX], partial);
+        assert_eq!(state.to_string().matches(&target).count(), 1);
+
+        state[LAYOUT_INDEX] = serde_json::json!([target, FORK]).to_string().into();
+        fs::write(&path, state.to_string()).unwrap();
+        assert!(clean_local(home, &cleaned, &BTreeSet::new()).is_empty());
+        let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(state[LAYOUT_INDEX], serde_json::json!([FORK]).to_string());
     }
 
     #[test]

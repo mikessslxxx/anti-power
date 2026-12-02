@@ -3,6 +3,7 @@
 //! Compatibility with ledgers written by the former bundled plugin
 
 use super::antigravity_clean::{conversation_db_id, store_read_lock, STAGE_PREFIX};
+use super::antigravity_scan::contains_id;
 use super::antigravity_store::{
     checked_file, checked_path, ledger_roots, strict_roots, CLI, DESKTOP,
 };
@@ -47,52 +48,67 @@ pub(super) fn fold(
     let deleted_ids: BTreeSet<_> = deleted_databases
         .iter()
         .filter_map(|path| conversation_db_id(path))
-        .filter(|id| cleaned.ids.contains(*id))
+        .filter(|id| contains_id(&cleaned.ids, id))
         .map(str::to_ascii_lowercase)
         .collect();
-    let selected = store_key(home, &cleaned.root)?;
+    let (paths, mut errors) = ledgers(home, &ledger_roots(home)?);
     // A linked profile only blocks folding when there is a ledger to fold
-    if ledgers(home, &ledger_roots(home)?)?.is_empty() {
-        return Ok(());
-    }
-    let mut stores = strict_roots(home, DESKTOP)?;
-    stores.extend(strict_roots(home, CLI)?);
-    for path in ledgers(home, &stores)? {
-        let dir = path.parent().ok_or("Missing ledger directory")?;
-        let lock_name = "ledger.json.lock";
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            checked_path(dir, Path::new(&format!("{lock_name}{suffix}")))?;
-        }
-        let mut lock = Connection::open_with_flags(
-            dir.canonicalize()?.join(lock_name),
-            OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_READ_WRITE,
-        )?;
-        lock.busy_timeout(Duration::from_secs(5))?;
-        let _tx = lock.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let main = checked_file(dir, LEDGER)?;
-        let pending = checked_file(dir, PENDING)?;
-        if let Some(latest) = pending.as_ref().or(main.as_ref()) {
-            let mut ledger = read_ledger(latest)?;
-            let mut store_locks = Vec::new();
-            let changed = if deleted_ids.is_empty() {
-                false
-            } else {
-                let live =
-                    live_copies(home, &stores, &cleaned.root, &deleted_ids, &mut store_locks)?;
-                fold_deleted_copies(&mut ledger, &deleted_ids, &selected, &live)?
-            };
-            if changed {
-                write_pending(dir, &ledger)?;
-            }
-            if changed || pending.is_some() {
-                fs::rename(dir.join(PENDING), &path)?;
+    if !paths.is_empty() {
+        let selected = store_key(home, &cleaned.root)?;
+        let mut store_locks = Vec::new();
+        let live = if deleted_ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut stores = strict_roots(home, DESKTOP)?;
+            stores.extend(strict_roots(home, CLI)?);
+            live_copies(home, &stores, &cleaned.root, &deleted_ids, &mut store_locks)?
+        };
+        for path in paths {
+            if let Err(error) = fold_ledger(&path, &deleted_ids, &selected, &live) {
+                errors.push(format!("{}: {error}", path.display()));
             }
         }
-        remove_ledger_copies(dir)?;
     }
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+
+fn fold_ledger(
+    path: &Path,
+    deleted_ids: &BTreeSet<String>,
+    selected: &str,
+    live: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<()> {
+    let dir = path.parent().ok_or("Missing ledger directory")?;
+    let lock_name = "ledger.json.lock";
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        checked_file(dir, &format!("{lock_name}{suffix}"))?;
+    }
+    let mut lock = Connection::open_with_flags(
+        dir.canonicalize()?.join(lock_name),
+        OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    lock.busy_timeout(Duration::from_secs(5))?;
+    let _tx = lock.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let main = checked_file(dir, LEDGER)?;
+    let pending = checked_file(dir, PENDING)?;
+    if let Some(latest) = pending.as_ref().or(main.as_ref()) {
+        let mut ledger = read_ledger(latest)?;
+        let changed = !deleted_ids.is_empty()
+            && fold_deleted_copies(&mut ledger, deleted_ids, selected, live)?;
+        if changed {
+            write_pending(dir, &ledger)?;
+        }
+        if changed || pending.is_some() {
+            fs::rename(dir.join(PENDING), path)?;
+        }
+    }
+    remove_ledger_copies(dir)
 }
 
 fn write_pending(dir: &Path, ledger: &Map<String, Value>) -> Result<()> {
@@ -161,15 +177,22 @@ fn live_copies(
     Ok(live)
 }
 
-fn ledgers(home: &Path, stores: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+fn ledgers(home: &Path, stores: &[PathBuf]) -> (BTreeSet<PathBuf>, Vec<String>) {
     let mut found = BTreeSet::new();
+    let mut errors = Vec::new();
     for root in stores {
-        let relative = root.strip_prefix(home)?.join("sidecar_data").join(PLUGIN);
-        if let Some(dir) = checked_path(home, &relative)? {
-            find_ledgers(&dir, SEARCH_DEPTH, &mut found)?;
+        let result = (|| -> Result<()> {
+            let relative = root.strip_prefix(home)?.join("sidecar_data").join(PLUGIN);
+            if let Some(dir) = checked_path(home, &relative)? {
+                find_ledgers(&dir, SEARCH_DEPTH, &mut found)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            errors.push(format!("{}: {error}", root.display()));
         }
     }
-    Ok(found)
+    (found, errors)
 }
 
 fn numbered(name: &str, prefix: &str) -> bool {
@@ -205,11 +228,8 @@ fn remove_ledger_copies(dir: &Path) -> Result<()> {
         let name = name.to_string_lossy();
         let path = entry.path();
         let obsolete = if numbered(&name, "ledger.json.broken-") {
-            match serde_json::from_reader::<_, Value>(fs::File::open(&path)?) {
+            match parse_node_json::<Value>(&fs::read(&path)?) {
                 Ok(value) => value.get("version").is_none_or(current_version),
-                Err(error) if error.is_io() => {
-                    return Err(format!("Cannot inspect {}: {error}", path.display()).into());
-                }
                 Err(_) => true,
             }
         } else {
@@ -225,18 +245,21 @@ fn remove_ledger_copies(dir: &Path) -> Result<()> {
 // Walk without following symlinks
 fn find_ledgers(dir: &Path, depth: usize, found: &mut BTreeSet<PathBuf>) -> io::Result<()> {
     if !fs::symlink_metadata(dir)?.is_dir() {
-        return Ok(());
+        return Err(io::Error::other(format!(
+            "Expected a folder at {}",
+            dir.display()
+        )));
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if kind.is_file()
-            && (matches!(name.as_ref(), LEDGER | PENDING)
-                || is_owned_temp(&name)
-                || numbered(&name, "ledger.json.broken-")
-                || is_legacy_rust_copy(&entry.path(), &name))
+        if matches!(name.as_ref(), LEDGER | PENDING)
+            || kind.is_file()
+                && (is_owned_temp(&name)
+                    || numbered(&name, "ledger.json.broken-")
+                    || is_legacy_rust_copy(&entry.path(), &name))
         {
             found.insert(dir.join(LEDGER));
         } else if kind.is_dir() && depth > 0 {
@@ -361,21 +384,32 @@ fn fold_deleted_copies(
     live: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<bool> {
     let mut buckets = Vec::new();
-    let mut folded = BTreeSet::new();
+    let mut folded: BTreeSet<_> = deleted_ids
+        .iter()
+        .filter(|id| !live.contains_key(*id))
+        .collect();
     let mut changed = false;
     let sessions = ledger["sessions"]
         .as_object_mut()
         .ok_or("Missing ledger sessions")?;
-    for id in deleted_ids {
+    let targets: Vec<_> = sessions
+        .keys()
+        .filter_map(|key| {
+            let id = key.to_ascii_lowercase();
+            deleted_ids.get(&id).map(|id| (key.clone(), id))
+        })
+        .collect();
+    for (key, id) in targets {
         let observed = live.get(id);
         if observed.is_some_and(|copies| copies.contains(selected)) {
             continue;
         }
-        if let Some(entry) = sessions.get_mut(id) {
+        if let Some(entry) = sessions.get_mut(&key) {
             let mut remaining = known_copies(entry);
             let removed = remaining.remove(selected);
             remaining.extend(observed.into_iter().flatten().cloned());
             if !remaining.is_empty() {
+                folded.remove(id);
                 let entry = entry.as_object_mut().ok_or("Invalid usage session")?;
                 let copies = serde_json::to_value(remaining)?;
                 if entry.get("knownCopies") != Some(&copies) {
@@ -393,11 +427,8 @@ fn fold_deleted_copies(
                 }
                 continue;
             }
-        } else if observed.is_some() {
-            continue;
         }
-        folded.insert(id);
-        if let Some(entry) = sessions.shift_remove(id) {
+        if let Some(entry) = sessions.shift_remove(&key) {
             let list = entry["buckets"].as_array().ok_or("Invalid usage buckets")?;
             buckets.extend(list.iter().cloned());
             changed = true;
@@ -416,13 +447,13 @@ fn fold_deleted_copies(
         .as_array_mut()
         .ok_or("Missing deleted usage buckets")?;
     for bucket in buckets {
-        merge(deleted, &bucket);
+        merge(deleted, &bucket)?;
     }
     Ok(changed)
 }
 
 // Buckets that share day, model, and client add up, as in `mergeBuckets`
-fn merge(deleted: &mut Vec<Value>, bucket: &Value) {
+fn merge(deleted: &mut Vec<Value>, bucket: &Value) -> Result<()> {
     let keys = ["day", "model", "client"];
     let index = deleted
         .iter()
@@ -434,11 +465,25 @@ fn merge(deleted: &mut Vec<Value>, bucket: &Value) {
         deleted.len() - 1
     });
     let total = &mut deleted[index];
-    let number = |value: &Value, key: &str| value[key].as_f64().unwrap_or_default();
-    for key in COUNTERS {
-        total[key] = Value::from((number(total, key) + number(bucket, key)).round() as u64);
+    for key in COUNTERS.into_iter().chain(["cost"]) {
+        let left = total.get(key).unwrap_or(&Value::Null);
+        let right = bucket.get(key).unwrap_or(&Value::Null);
+        let integer = |value: &Value| value.as_u64().or_else(|| value.is_null().then_some(0));
+        total[key] = if key != "cost" {
+            integer(left)
+                .zip(integer(right))
+                .and_then(|(a, b)| a.checked_add(b))
+        } else {
+            None
+        }
+        .map(Value::from)
+        .or_else(|| {
+            let sum = left.as_f64().unwrap_or_default() + right.as_f64().unwrap_or_default();
+            serde_json::Number::from_f64(sum).map(Value::from)
+        })
+        .ok_or_else(|| format!("Usage total for {key} is out of range"))?;
     }
-    total["cost"] = Value::from(number(total, "cost") + number(bucket, "cost"));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -494,6 +539,45 @@ mod tests {
             expected["sessions"][COPIED]["knownCopies"] = serde_json::json!(["cli"]);
             assert_eq!(saved, expected);
         }
+    }
+
+    #[test]
+    fn retries_a_failed_ledger_without_folding_healthy_totals_twice() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app = home.join(".gemini/antigravity");
+        let cli = home.join(".gemini/antigravity-cli");
+        let bad = ledger_dir(&app).join(LEDGER);
+        let good = ledger_dir(&cli).join(LEDGER);
+        let id = "00000000-0000-4000-8000-00000000000a";
+        let upper = id.to_ascii_uppercase();
+        let original = serde_json::json!({
+            "version": 1,
+            "sessions": {
+                (upper.as_str()): {"store":"app", "title":"private", "buckets":[
+                    {"day":"2026-11-18", "model":"m", "client":"app", "steps":1.25}
+                ]},
+                COPIED: {"parentId":id, "buckets":[]}
+            },
+            "deleted":[{"day":"2026-11-18", "model":"m", "client":"app", "steps":2.125}]
+        });
+        fs::create_dir(&bad).unwrap();
+        fs::write(&good, original.to_string()).unwrap();
+        let receipt = deletion(&app, &upper);
+        let databases = BTreeSet::from([database(id)]);
+        let error = fold(home, &receipt, &databases).unwrap_err();
+        assert!(error.to_string().contains(&*bad.to_string_lossy()));
+        assert!(bad.is_dir());
+        let saved = read_ledger(&good).unwrap();
+        assert!(saved["sessions"].get(&upper).is_none());
+        assert_eq!(saved["sessions"][COPIED]["parentId"], "");
+        assert_eq!(saved["deleted"][0]["steps"], 3.375);
+
+        fs::remove_dir(&bad).unwrap();
+        fs::write(&bad, original.to_string()).unwrap();
+        fold(home, &receipt, &databases).unwrap();
+        assert_eq!(read_ledger(&bad).unwrap(), saved);
+        assert_eq!(read_ledger(&good).unwrap(), saved);
     }
 
     #[test]
@@ -637,6 +721,10 @@ mod tests {
         let keep = [
             ("ledger.json.broken-43", r#"{"version":2}"#),
             ("ledger.json.broken-44", r#"{"version":"next"}"#),
+            (
+                "ledger.json.broken-45",
+                r#"{"version":2,"title":"cut \ud83d"}"#,
+            ),
             (".tmpaB1235", r#"{"version":1,"payload":"keep"}"#),
             ("ledger.json.broken-notes", "keep"),
         ];

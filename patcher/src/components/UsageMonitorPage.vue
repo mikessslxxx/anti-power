@@ -104,7 +104,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
@@ -144,7 +144,9 @@ const showLauncher = computed(() => status.value?.macosLauncher ?? navigator.pla
 const canLaunch = computed(() => !busy.value && !!status.value?.macosLauncher && !!status.value.installedVersion && !status.value.foreign);
 const message = ref('');
 const messageIsError = ref(false);
-let statusRequest = 0;
+let disposed = false;
+
+onBeforeUnmount(() => { disposed = true; });
 
 watch(status, current => {
   emit('installed', current ? (current.foreign ? null : current.installedVersion) : undefined);
@@ -181,19 +183,19 @@ async function openReleasePage() {
 }
 
 async function refreshStatus() {
-  const request = ++statusRequest;
+  if (loading.value || disposed) return;
   loading.value = true;
   statusError.value = '';
   try {
     const current = await invoke<PluginStatus>('plugin_status');
-    if (request === statusRequest) status.value = current;
+    if (!disposed) status.value = current;
   } catch (error) {
-    if (request === statusRequest) {
+    if (!disposed) {
       status.value = null;
       statusError.value = String(error);
     }
   } finally {
-    if (request === statusRequest) loading.value = false;
+    loading.value = false;
   }
 }
 
@@ -203,10 +205,7 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
   report('');
   try {
     const current = await action();
-    if (!current) return;
-    // A pending status read may have started before the operation changed the installation
-    statusRequest++;
-    loading.value = false;
+    if (!current || disposed) return;
     statusError.value = '';
     status.value = current;
     report(
@@ -217,8 +216,10 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
           : done
     );
   } catch (error) {
-    report(String(error), true);
-    await refreshStatus();
+    if (!disposed) {
+      report(String(error), true);
+      await refreshStatus();
+    }
   } finally {
     changing.value = false;
   }
@@ -228,9 +229,7 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
 watch(
   () => props.active,
   (active, wasActive) => {
-    if (!active && wasActive !== undefined) return;
-    if (active) report('');
-    void refreshStatus();
+    if ((active || wasActive === undefined) && !changing.value) void refreshStatus();
   },
   { immediate: true }
 );
@@ -249,10 +248,12 @@ async function runLauncher(action: () => Promise<boolean>, launching: string, qu
   changing.value = true;
   try {
     const started = await action();
-    report(t(started ? launching : quitFirst));
+    if (!disposed) report(t(started ? launching : quitFirst));
   } catch (error) {
-    report(String(error), true);
-    await refreshStatus();
+    if (!disposed) {
+      report(String(error), true);
+      await refreshStatus();
+    }
   } finally {
     changing.value = false;
   }
@@ -278,7 +279,7 @@ function uninstall() {
       okLabel: t('pluginModal.uninstall'),
       cancelLabel: t('sessionViewer.cancel'),
     });
-    if (confirmed) return invoke<PluginStatus>('uninstall_plugin');
+    if (confirmed && !disposed) return invoke<PluginStatus>('uninstall_plugin');
   }, t('pluginModal.uninstalled'));
 }
 </script>

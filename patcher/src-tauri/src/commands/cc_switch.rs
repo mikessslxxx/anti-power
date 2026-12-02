@@ -1,10 +1,10 @@
 //! Clean CC Switch sync records for removed Antigravity sessions
 
 use super::antigravity_clean::{has_column, store_read_lock};
-use super::antigravity_scan::live_ids;
-use super::antigravity_store::{checked_path, strict_roots, valid_id, CLI, DESKTOP};
+use super::antigravity_scan::{contains_id, live_ids};
+use super::antigravity_store::{checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP};
 use super::cleanup_extras::Cleaned;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -62,7 +62,7 @@ pub(super) fn clean(home: &Path, cleaned: &Cleaned, cc_switch_running: bool) -> 
     let selected = sync_prefix(&cleaned.root);
     let is_stale = |file_path: &str| {
         let file_path = file_path.replace('\\', "/");
-        if sync_id(&file_path, &selected).is_some_and(|id| cleaned.ids.contains(id)) {
+        if sync_id(&file_path, &selected).is_some_and(|id| contains_id(&cleaned.ids, id)) {
             return true;
         }
         stores.iter().any(|(prefix, root, live)| {
@@ -73,12 +73,9 @@ pub(super) fn clean(home: &Path, cleaned: &Cleaned, cc_switch_running: bool) -> 
             })
         })
     };
-    let mut targets_done = true;
-    let paths = cc_switch_databases(home).unwrap_or_else(|error| {
-        targets_done = false;
-        warnings.push(format!("CC Switch: {error}"));
-        Vec::new()
-    });
+    let (paths, errors) = cc_switch_databases(home);
+    let mut targets_done = errors.is_empty();
+    warnings.extend(errors);
     let live_db = home.join(CC_SWITCH_DB);
     for path in paths {
         let vacuum = !cc_switch_running || path != live_db;
@@ -98,31 +95,50 @@ pub(super) fn is_process_name(name: &str) -> bool {
     matches!(name.trim_end_matches(".exe"), "cc-switch" | "cc switch")
 }
 
-fn cc_switch_databases(home: &Path) -> Result<Vec<PathBuf>> {
+fn cc_switch_databases(home: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let mut paths = Vec::new();
-    if let Some(path) = checked_path(home, Path::new(CC_SWITCH_DB))? {
-        if path.is_file() {
-            paths.push(path);
-        }
+    let mut warnings = Vec::new();
+    match checked_file(home, CC_SWITCH_DB) {
+        Ok(path) => paths.extend(path),
+        Err(error) => warnings.push(format!("CC Switch {CC_SWITCH_DB}: {error}")),
     }
-    if let Some(dir) = checked_path(home, Path::new(CC_SWITCH_BACKUPS))? {
-        if dir.is_dir() {
+    let entries = checked_path(home, Path::new(CC_SWITCH_BACKUPS))
+        .and_then(|dir| dir.map(fs::read_dir).transpose());
+    match entries {
+        Ok(Some(entries)) => {
             let mut backups = Vec::new();
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        warnings.push(format!("CC Switch {CC_SWITCH_BACKUPS}: {error}"));
+                        continue;
+                    }
+                };
                 let database = entry
                     .file_name()
                     .to_str()
                     .is_some_and(|name| name.ends_with(".db"));
-                if database && entry.file_type()?.is_file() {
-                    backups.push(entry.path());
+                if database {
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_file() => backups.push(entry.path()),
+                        Ok(_) => warnings.push(format!(
+                            "CC Switch: expected a backup file at {}",
+                            entry.path().display()
+                        )),
+                        Err(error) => {
+                            warnings.push(format!("CC Switch {}: {error}", entry.path().display()));
+                        }
+                    }
                 }
             }
             backups.sort();
             paths.extend(backups);
         }
+        Ok(None) => {}
+        Err(error) => warnings.push(format!("CC Switch {CC_SWITCH_BACKUPS}: {error}")),
     }
-    Ok(paths)
+    (paths, warnings)
 }
 
 fn sync_prefix(root: &Path) -> String {
@@ -136,6 +152,14 @@ fn sync_id<'a>(file_path: &'a str, prefix: &str) -> Option<&'a str> {
 
 // Only remove sync progress; usage and cost history stays
 fn clean_cc_switch(path: &Path, is_stale: &impl Fn(&str) -> bool, vacuum: bool) -> Result<()> {
+    let dir = path.parent().ok_or("Invalid CC Switch database path")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid CC Switch database name")?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        checked_file(dir, &format!("{name}{suffix}"))?;
+    }
     // The path has no symlinks below home, and SQLite refuses any above it
     let mut conn = Connection::open_with_flags(
         path.canonicalize()?,
@@ -143,11 +167,21 @@ fn clean_cc_switch(path: &Path, is_stale: &impl Fn(&str) -> bool, vacuum: bool) 
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "secure_delete", true)?;
-    if !has_column(&conn, "session_log_sync", "file_path")? {
-        return Ok(());
-    }
     // Read and delete under one write lock, so a concurrent sync cannot slip in between
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let kind: Option<String> = tx
+        .query_row(
+            "SELECT type FROM sqlite_schema WHERE name = 'session_log_sync' COLLATE NOCASE",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(kind) = kind else {
+        return Ok(());
+    };
+    if kind != "table" || !has_column(&tx, "session_log_sync", "file_path")? {
+        return Err("Unrecognized CC Switch sync schema".into());
+    }
     let mut removed = 0;
     {
         let stale: Vec<String> = {
@@ -181,7 +215,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    const TARGET: &str = "00000000-0000-4000-8000-000000000001";
+    const TARGET: &str = "00000000-0000-4000-8000-00000000000a";
     const FORK: &str = "00000000-0000-4000-8000-000000000002";
 
     fn ids(list: &[&str]) -> BTreeSet<String> {
@@ -391,7 +425,13 @@ mod tests {
             }
             fs::create_dir_all(home.join(".cc-switch")).unwrap();
             let db = home.join(CC_SWITCH_DB);
-            sync_db(&db, &[transcript(&app, TARGET), transcript(&app, FORK)]);
+            sync_db(
+                &db,
+                &[
+                    transcript(&app, &TARGET.to_ascii_uppercase()),
+                    transcript(&app, FORK),
+                ],
+            );
             let cleaned = Cleaned {
                 root: app.clone(),
                 ids: ids(&[TARGET]),
@@ -405,5 +445,69 @@ mod tests {
                 vec![transcript(&app, FORK)]
             );
         }
+    }
+
+    #[test]
+    fn retries_a_failed_backup_location_after_cleaning_the_live_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".gemini/antigravity");
+        fs::create_dir_all(root.join("brain").join(FORK)).unwrap();
+        fs::create_dir_all(home.join(".cc-switch")).unwrap();
+        let db = home.join(CC_SWITCH_DB);
+        cc_switch_db(&db, &root);
+        let backups = home.join(CC_SWITCH_BACKUPS);
+        fs::write(&backups, b"misplaced file").unwrap();
+        let receipt = Cleaned {
+            root,
+            ids: ids(&[TARGET]),
+        };
+
+        let result = clean(home, &receipt, false);
+        assert!(!result.targets_done);
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(CC_SWITCH_BACKUPS)));
+        assert_eq!(rows(&db, "SELECT file_path FROM session_log_sync").len(), 2);
+        assert_eq!(
+            rows(&db, "SELECT request_id FROM proxy_request_logs").len(),
+            6
+        );
+        assert_eq!(fs::read(&backups).unwrap(), b"misplaced file");
+
+        fs::remove_file(&backups).unwrap();
+        fs::create_dir(&backups).unwrap();
+        let backup = backups.join("backup.db");
+        let conn = Connection::open(&backup).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_log_sync (unknown TEXT);
+                            INSERT INTO session_log_sync VALUES ('preserve');",
+        )
+        .unwrap();
+        drop(conn);
+        let result = clean(home, &receipt, false);
+        assert!(!result.targets_done);
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Unrecognized CC Switch sync schema")));
+        assert_eq!(
+            rows(&backup, "SELECT unknown FROM session_log_sync"),
+            ["preserve"]
+        );
+
+        fs::remove_file(&backup).unwrap();
+        cc_switch_db(&backup, &receipt.root);
+        let result = clean(home, &receipt, false);
+        assert!(result.targets_done && result.warnings.is_empty());
+        assert_eq!(
+            rows(&backup, "SELECT file_path FROM session_log_sync").len(),
+            2
+        );
+        assert_eq!(
+            rows(&backup, "SELECT request_id FROM proxy_request_logs").len(),
+            6
+        );
     }
 }

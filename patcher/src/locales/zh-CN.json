@@ -127,7 +127,7 @@
         "feedbackLabel": "会话操作反馈",
         "ccSwitchVerificationPending": "CC Switch 同步记录待复查：退出 CC Switch 和 Antigravity 客户端后点击「刷新」",
         "usageMonitorCleanupPending": "Usage Monitor 缓存待清理：退出独立运行的 Usage Monitor 和 Antigravity 客户端后点击「刷新」",
-        "recoveryPending": "以下存储有未恢复的清理任务，请退出运行中的 Antigravity 客户端后刷新：",
+        "recoveryPending": "部分存储的扫描或清理未完成：",
         "refresh": "刷新",
         "roles": {
             "assistant": "助手",

@@ -2,8 +2,8 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::env;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -32,12 +32,14 @@ pub(super) fn vscode_extensions_dir(insiders: bool) -> &'static Path {
 
 fn vscode_version(home: &Path) -> Option<String> {
     [false, true].into_iter().find_map(|insiders| {
-        let registry = File::open(
-            home.join(vscode_extensions_dir(insiders))
-                .join("extensions.json"),
-        )
-        .ok()?;
-        let extensions: Vec<Value> = serde_json::from_reader(registry).ok()?;
+        let path = home
+            .join(vscode_extensions_dir(insiders))
+            .join("extensions.json");
+        if !fs::metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let extensions: Vec<Value> =
+            serde_json::from_reader(BufReader::new(File::open(path).ok()?)).ok()?;
         extensions.iter().find_map(|extension| {
             if extension["identifier"]["id"] == VSCODE_EXTENSION_ID {
                 version(extension["version"].as_str()?)
@@ -50,7 +52,11 @@ fn vscode_version(home: &Path) -> Option<String> {
 
 // Read just the root package.json from Electron's packed resources
 fn desktop_version(resources: &Path) -> Option<String> {
-    let mut archive = File::open(resources.join("app.asar")).ok()?;
+    let path = resources.join("app.asar");
+    if !fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut archive = File::open(path).ok()?;
     let mut word = || {
         let mut bytes = [0; 4];
         archive.read_exact(&mut bytes).ok()?;
@@ -80,7 +86,9 @@ fn desktop_version(resources: &Path) -> Option<String> {
     archive
         .seek(SeekFrom::Start((8 + header_size).checked_add(offset)?))
         .ok()?;
-    let package: Value = serde_json::from_reader(archive.take(size)).ok()?;
+    let mut manifest = vec![0; size as usize];
+    archive.read_exact(&mut manifest).ok()?;
+    let package: Value = serde_json::from_slice(&manifest).ok()?;
     if package["name"] != "antigravity" || package["productName"] != "Antigravity" {
         return None;
     }
@@ -176,17 +184,24 @@ async fn cli_version() -> Option<String> {
 
 #[tauri::command]
 pub async fn client_versions() -> ClientVersions {
+    let manifests = tauri::async_runtime::spawn_blocking(|| {
+        (
+            resources().iter().find_map(|dir| desktop_version(dir)),
+            env::home_dir().as_deref().and_then(vscode_version),
+        )
+    });
+    let agy = cli_version().await;
+    let (antigravity, vscode) = manifests.await.unwrap_or_default();
     ClientVersions {
-        antigravity: resources().iter().find_map(|dir| desktop_version(dir)),
-        agy: cli_version().await,
-        vscode: env::home_dir().as_deref().and_then(vscode_version),
+        antigravity,
+        agy,
+        vscode,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn reads_the_registered_google_extension_version() {
@@ -223,6 +238,16 @@ mod tests {
         fs::write(&path, &archive).unwrap();
         assert_eq!(desktop_version(resources.path()).as_deref(), Some("2.34.0"));
         fs::write(&path, &archive[..archive.len() - 3]).unwrap();
+        assert!(desktop_version(resources.path()).is_none());
+        // A complete JSON value can still be shorter than its declared ASAR member
+        let size = format!(r#""size":{}"#, package.len());
+        let at = archive
+            .windows(size.len())
+            .position(|part| part == size.as_bytes())
+            .unwrap();
+        archive[at..at + size.len()]
+            .copy_from_slice(format!(r#""size":{}"#, package.len() + 1).as_bytes());
+        fs::write(&path, archive).unwrap();
         assert!(desktop_version(resources.path()).is_none());
     }
 }

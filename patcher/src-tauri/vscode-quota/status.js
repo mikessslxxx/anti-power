@@ -5,7 +5,7 @@
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
-  let pending = false;
+  let quotaRequest;
   let disposed = false;
   let suffix = '';
   let baseTooltip = item.tooltip;
@@ -110,7 +110,8 @@
       return;
     }
     const tooltip = new vscode.MarkdownString();
-    if (baseTooltip) tooltip.appendText(baseTooltip).appendMarkdown('\n\n');
+    if (typeof baseTooltip === 'string') tooltip.appendText(baseTooltip).appendMarkdown('\n\n');
+    else if (typeof baseTooltip?.value === 'string') tooltip.appendMarkdown(baseTooltip.value + '\n\n');
     if (details.length) {
       tooltip.appendText(zh ? '当前会话 · 最近一次调用' : 'Current chat · Latest call').appendMarkdown('\n\n');
       tooltip.appendText(details.join(' · ')).appendMarkdown('\n\n');
@@ -124,7 +125,7 @@
     }
   }
 
-  async function callHub(serverUrl, method, body, signal = AbortSignal.timeout(5000)) {
+  async function callHub(serverUrl, method, body, request) {
     const url = new URL(serverUrl);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port) throw new Error('Local hub unavailable');
     const response = await fetch(`${url.origin}/exa.language_server_pb.LanguageServerService/${method}`, {
@@ -132,9 +133,12 @@
       headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': server.csrfToken },
       body: JSON.stringify(body),
       redirect: 'error',
-      signal,
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)]),
     });
-    if (!response.ok) throw new Error('Hub request failed');
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Hub request failed');
+    }
     const result = await response.json();
     return result.response ?? result;
   }
@@ -159,15 +163,14 @@
     lastSessionRequestAt = Date.now();
     try {
       const serverUrl = server.getServerUrl();
-      const result = await callHub(serverUrl, 'GetCascadeTrajectory', { cascadeId: id, disableRehydration: true },
-        AbortSignal.any([request.signal, AbortSignal.timeout(5000)]));
+      const result = await callHub(serverUrl, 'GetCascadeTrajectory', { cascadeId: id, disableRehydration: true }, request);
       if (request.signal.aborted || status.authStatus !== auth || server.getServerUrl() !== serverUrl) return;
       sessionMetrics = latestSessionMetrics(result.trajectory);
       render();
     } catch {
-      if (!request.signal.aborted) {
+      if (!request.signal.aborted && status.authStatus === auth) {
         sessionMetrics = null;
-        render();
+        try { render(); } catch {}
       }
     } finally {
       if (sessionRequest === request) sessionRequest = undefined;
@@ -185,17 +188,19 @@
   }
 
   const onRouteChange = chatApi.handleDidChangeUrl;
-  chatApi.handleDidChangeUrl = function (view, event) {
-    if (view.type === 'main' && typeof event.path === 'string') {
+  const handleRouteChange = function (view, event) {
+    const result = onRouteChange.call(this, view, event);
+    if (disposed || view?.type !== 'main' || typeof event?.path !== 'string') return result;
+    try {
       if (!watchedViews.has(view)) {
-        watchedViews.add(view);
         view.subscriptions.push({ dispose() {
           if (routeView !== view || disposed) return;
           routeView = undefined;
           routeId = '';
           clearSessionMetrics();
-          render();
+          try { render(); } catch {}
         } });
+        watchedViews.add(view);
       }
       const id = event.path.match(/^\/c\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i)?.[1] ?? '';
       if (id !== routeId || view !== routeView) {
@@ -205,66 +210,85 @@
         render();
         queueSessionRefresh(true);
       }
-    }
-    return onRouteChange.call(this, view, event);
+    } catch {}
+    return result;
   };
 
   const onConversationsChange = chatApi.updateAgentStatusContext;
-  chatApi.updateAgentStatusContext = function (event) {
+  const handleConversationsChange = function (event) {
     const result = onConversationsChange.call(this, event);
-    const active = routeId && event.conversations?.find(row =>
-      (row.cascadeId ?? row.conversationId ?? row.id ?? row.summary?.cascadeId) === routeId)?.summary;
-    if (active) {
-      const modified = active.lastModifiedTime;
-      const revision = [modified?.seconds ?? modified, modified?.nanos, active.stepCount, active.notFullyIdle].join(':');
-      if (revision !== sessionRevision) {
-        sessionRevision = revision;
-        queueSessionRefresh();
+    if (disposed) return result;
+    try {
+      const active = routeId && event?.conversations?.find(row =>
+        (row.cascadeId ?? row.conversationId ?? row.id ?? row.summary?.cascadeId) === routeId)?.summary;
+      if (active) {
+        const modified = active.lastModifiedTime;
+        const revision = [modified?.seconds ?? modified, modified?.nanos, active.stepCount, active.notFullyIdle].join(':');
+        if (revision !== sessionRevision) {
+          sessionRevision = revision;
+          queueSessionRefresh();
+        }
       }
-    }
+    } catch {}
     return result;
   };
 
   async function refreshQuota() {
-    if (disposed || pending) return;
+    if (disposed || quotaRequest) return;
     const auth = status.authStatus;
-    if (!auth?.signedIn) {
-      return;
-    }
-    pending = true;
+    if (!auth?.signedIn) return;
+    const request = new AbortController();
+    quotaRequest = request;
     try {
       const serverUrl = server.getServerUrl();
-      const result = await callHub(serverUrl, 'RetrieveUserQuotaSummary', {});
-      if (disposed) return;
-      if (status.authStatus !== auth || server.getServerUrl() !== serverUrl) return;
+      const result = await callHub(serverUrl, 'RetrieveUserQuotaSummary', {}, request);
+      if (request.signal.aborted || status.authStatus !== auth || server.getServerUrl() !== serverUrl) return;
       quotas = quotaRows(result);
       render();
     } catch {
-      if (!disposed && status.authStatus === auth && quotas.length) {
+      if (!request.signal.aborted && status.authStatus === auth && quotas.length) {
         quotas = [];
-        render();
+        try { render(); } catch {}
       }
     } finally {
-      pending = false;
-      if (status.authStatus !== auth) void refreshQuota();
+      if (quotaRequest === request) {
+        quotaRequest = undefined;
+        if (status.authStatus !== auth) void refreshQuota();
+      }
     }
   }
 
   const onAuthChange = status.onDidChangeAuthStatus;
-  status.onDidChangeAuthStatus = async function (...args) {
-    await onAuthChange.apply(this, args);
+  const handleAuthChange = async function (...args) {
+    const result = await onAuthChange.apply(this, args);
+    if (disposed) return result;
     clearSessionMetrics();
+    quotaRequest?.abort();
+    quotaRequest = undefined;
     quotas = [];
-    render();
+    try { render(); } catch {}
     queueSessionRefresh(true);
     void refreshQuota();
+    return result;
   };
   const timer = setInterval(refreshQuota, 30_000);
   timer.unref();
   context.subscriptions.push({ dispose() {
     disposed = true;
+    routeView = undefined;
+    routeId = '';
     clearInterval(timer);
     clearSessionMetrics();
+    quotaRequest?.abort();
+    quotaRequest = undefined;
+    if (chatApi.handleDidChangeUrl === handleRouteChange) chatApi.handleDidChangeUrl = onRouteChange;
+    if (chatApi.updateAgentStatusContext === handleConversationsChange) chatApi.updateAgentStatusContext = onConversationsChange;
+    if (status.onDidChangeAuthStatus === handleAuthChange) status.onDidChangeAuthStatus = onAuthChange;
+    quotas = [];
+    try { render(); } catch {}
   } });
+  chatApi.handleDidChangeUrl = handleRouteChange;
+  chatApi.updateAgentStatusContext = handleConversationsChange;
+  status.onDidChangeAuthStatus = handleAuthChange;
   void refreshQuota();
 })(a, p, u, l, $a);

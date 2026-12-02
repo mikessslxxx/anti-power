@@ -323,7 +323,9 @@ mod macos {
         let mut address = None;
         for line in output.lines() {
             if let Some(value) = line.strip_prefix('n') {
-                address = Some(value);
+                if address.replace(value).is_some() {
+                    return None;
+                }
             } else if let Some(state) = line.strip_prefix("TST=") {
                 let address = address.take()?;
                 let local = address.split_once("->").map_or(address, |(local, _)| local);
@@ -341,11 +343,12 @@ mod macos {
                     listeners.push(port);
                 } else if address.contains("->") {
                     connections.push(port);
+                } else {
+                    return None;
                 }
             }
         }
-        listeners
-            .contains(&hub_port)
+        (address.is_none() && listeners.contains(&hub_port))
             .then(|| connections.iter().any(|port| listeners.contains(port)))
     }
 
@@ -418,6 +421,14 @@ mod macos {
             );
             assert_eq!(check_hub_sockets(outbound, 12345), None);
             assert_eq!(check_hub_sockets("n*:12345\nTST=LISTEN", 12345), None);
+            let partial = "n127.0.0.1:12345->127.0.0.1:49153";
+            for output in [
+                format!("{listener}\n{partial}"),
+                format!("{partial}\n{listener}"),
+                format!("{listener}\nn127.0.0.1:12345\nTST=ESTABLISHED"),
+            ] {
+                assert_eq!(check_hub_sockets(&output, 12345), None);
+            }
         }
     }
 }

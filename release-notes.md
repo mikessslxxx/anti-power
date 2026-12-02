@@ -1,80 +1,66 @@
-# Release Notes / 发布说明 (v5.6.0)
+# Release Notes / 发布说明 (v5.6.1)
 
 ## 会话清理
 
-- 删除确认框预览随删子代理及其他来源的关联索引, 确认后如发现新增目标会再次请求确认
-- 修复 `history.jsonl` 含损坏行时删除不彻底或后续清理挂起的问题, 同时保留其他会话的可识别记录
-- 无关的异常缓存或索引 (窗口状态, CC Switch, Usage Monitor) 与单条损坏的收尾记录不再阻塞其余清理
-- 中断清理恢复时先还原会话文件, 再提示缓存冲突; 残留临时目录不再阻止后续删除
-- 单个存储或 CC Switch 配置档读取失败改为警告提示, 不影响其余会话; 补充清理恢复与 Magpie 定位错误提示
-- 识别 CC Switch 配置档内的 Usage Monitor 迁移保护标记, 防止误删仍被引用的源会话附件
-- 仅存于父子关系索引的会话也按仅索引记录列出
+- 任一已知存储仍有该会话提示词时保留历史残留索引 (含预览后写入的提示词)
+- 提交删除前复核摘要数据库和暂存文件; Unix 上校验数据库身份时保留 SQLite 写锁
+- 删除中断后继续恢复无冲突文件, 无法识别替换件时保留双份副本; 支持在无硬链接的卷上清理
+- Magpie 仅清理确认目录中的探测会话, 识别提示词历史中 JSON 转义的 ID 并在提交前复核会话仍为空
+- macOS 上连接信息不完整时保留 VS Code 后台进程
+
+## 会话浏览与导出
+
+- 索引与会话文件按 ID 不区分大小写匹配; 空占位文件或会话锁不再造成重复行, 无步骤记录的非空 SQLite 文件也可选中删除
+- 摘要索引, 缓存或 CC Switch 配置档读取失败时继续列出可读会话并提示路径; 扫描和读取消息时遵守清理锁
+- ZIP 导出保留会话文件名大小写与提示词历史原始字节; 数据库快照失败, 附件类型不受支持或复制期间文件变化时明确报错
 
 ## 用量记录
 
-- 旧版 Antigravity IDE 仍索引的会话, 刷新时保留其在 Usage Monitor 中的标题和提问
+- 会话仍有本地副本时保留窗口状态; 清理 Usage Monitor 时仅清除从所选存储删除的 VS Code 会话及随删子代理的标题和提问
+- Usage Monitor 记录损坏, 账本繁忙或 CC Switch 备份不可读时先清理可读数据并留待重试; 重试旧版用量账本时保留小数合计且不重复累加
 
-## 会话导出
+## Usage Monitor 与 VS Code
 
-- 其他会话的损坏历史 (含非 UTF-8 字节) 不再中断 ZIP 导出, 所选会话损坏时明确报错; 导出与删除均不区分大小写匹配会话 ID
-
-## Usage Monitor 插件
-
-- 跳转补丁不匹配上游代码时, 安装和内置更新提示并跳过 Anti-Power 按钮, 不影响插件本身; 按钮脚本异常不再影响面板
-- 下载改为连接与读取分别超时, 改善慢速网络下的安装稳定性
-- 卸载时临时目录移除失败不再报错, 残留目录在下次安装或卸载时自动清理
-- 卸载确认框按钮跟随界面语言
+- 并发安装仅写入一份完整插件, 卸载中断时保留本地插件数据; 下载增加总超时并限制 ZIP 条目数
+- 跳转补丁刷新中断后可继续, 插件内置更新写入失败时回滚改动; VS Code 状态栏补丁校验插入位置, 取消过期请求, 并在停用时清理定时器和回调
 
 ## 界面
 
-- 子代理按父会话折叠嵌套显示, 支持筛选并查看或导出最终答复, 详情页新增父/根会话导航与子代理入口; 来源筛选改为分段切换
-- 消息中指向网络共享的 `file://` 链接按普通文本显示, 打开本地文件前再次校验路径, 防止 Windows 凭据泄露
-- 仅索引会话隐藏无效的 **在文件管理器中显示** 按钮
-- 刷新失败时清除过期的警告和待办提示
-- **关于** 中的 **前往下载** 改为打开最新发行页
-
-## 构建
-
-- 固定 Vite 开发端口避免误连其他服务; 发布流程默认只读权限并校验版本号, 统一源码为 LF 换行并新增 `npm test`
+- 扫描期间收到会话链接时打开最新目标, 切换会话后忽略过期消息响应; 删除后刷新失败时清除旧列表并保留待办提示
+- 来源记录缺失时仍加载子代理信息, 并修复深层嵌套子代理导致的列表渲染失败
+- 切换页面后保留插件操作结果; 关闭 **关于** 时取消更新检查, 调整窗口尺寸和复制消息仅显示最新状态
 
 ---
 
 ## Session cleanup
 
-- Preview nested subagents and related index-only records in other sources before deletion, asking again if more appear after confirmation
-- Fix incomplete deletions or stalled follow-up cleanup when `history.jsonl` has damaged rows, while keeping identifiable rows from other sessions
-- Unrelated malformed caches or indexes (window state, CC Switch, Usage Monitor) and single damaged cleanup records no longer block remaining cleanup
-- Interrupted cleanup recovery restores session files before reporting cache conflicts; a leftover temporary folder no longer blocks new deletions
-- Warn when a store or CC Switch profile cannot be read while still listing other sessions; also report cleanup recovery and Magpie lookup errors
-- Honor Usage Monitor migration protection markers inside CC Switch profiles so referenced source attachments are not deleted
-- List sessions remaining only in the parent-child index as index-only records
+- Keep leftover indexes when any known store still holds prompts for the session, including prompts written after preview
+- Recheck the summary database and staged files before commit; on Unix, database identity checks keep SQLite's write lock intact
+- Recover unaffected files after an interrupted deletion, keeping both copies when a replacement cannot be identified; support cleanup on volumes without hard links
+- Limit Magpie cleanup to the confirmed store, recognizing JSON-escaped IDs in prompt history and rechecking that probes stay empty before commit
+- On macOS, leave a VS Code background process running when its connection info is incomplete
+
+## Session browsing and export
+
+- Match indexes to session files case-insensitively; empty placeholders or presence locks no longer create duplicate rows, and non-empty SQLite files with zero steps can be selected for deletion
+- List readable sessions and show the failing path when a catalog, cache, or CC Switch profile cannot be read; scans and transcript reads respect cleanup locks
+- Preserve session filename casing and raw prompt-history bytes in ZIP exports; report failed database snapshots, unsupported attachment types, and files modified during copy
 
 ## Usage records
 
-- Keep Usage Monitor titles and prompts on refresh for sessions still indexed by the legacy Antigravity IDE
+- Preserve window state for sessions with another local copy; when cleaning Usage Monitor, clear VS Code titles and prompts only for sessions removed from selected stores and their nested agents
+- Clean readable data while retrying damaged Usage Monitor records, busy ledger checkpoints, and unreadable CC Switch backups; retrying a legacy usage ledger preserves fractional totals without double-counting
 
-## Session export
+## Usage Monitor and VS Code
 
-- Damaged history rows from other sessions (including non-UTF-8 bytes) no longer break ZIP exports, while damage in the selected session is reported; exports and deletions now match session IDs case-insensitively
-
-## Usage Monitor
-
-- Skip the Anti-Power buttons with a notice if the navigation patch no longer matches upstream code, without blocking installs or built-in updates; button script errors no longer affect the panel
-- Use separate connect and read timeouts for downloads to improve installation on slow networks
-- Uninstalling no longer fails if a temporary folder cannot be removed; leftovers are cleaned up on the next install or uninstall
-- Localize the uninstall confirmation buttons
+- Concurrent installs publish one complete plugin, and interrupted uninstalls preserve local plugin data; add a total download timeout and a ZIP entry limit
+- Resume interrupted navigation-patch refreshes and roll back failed edits during built-in updates; the VS Code status bar patch checks its insertion point, cancels stale requests, and cleans up timers and callbacks when disabled
 
 ## Interface
 
-- Nest collapsible subagents under their parent session with filtering, final report viewing and export, parent/root navigation, and subagent shortcuts; source tabs become a segmented control
-- Render `file://` links to network shares as plain text and recheck local paths before opening, preventing credential leaks on Windows
-- Hide the unusable **Show in file manager** button for index-only sessions
-- Clear stale warnings and pending notices when a refresh fails
-- **Download** in **About** now opens the latest release page
-
-## Build
-
-- Lock the Vite dev port to avoid loading another service; verify release tag versions, default workflow permissions to read-only, standardize LF endings, and add `npm test`
+- Open the latest session link received during a scan and ignore stale transcript responses after switching sessions; a failed post-delete refresh clears stale rows while keeping pending notices
+- Show subagent details when the origin record is missing, and render deeply nested session trees without overflowing the call stack
+- Keep plugin action results across page switches; closing **About** cancels its update check, and window resize and copy feedback reflect the latest action
 
 ---
 

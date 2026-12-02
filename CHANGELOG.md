@@ -4,6 +4,35 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.6.1 (2026-12-02)
+
+### Session cleanup
+- Keep leftover indexes when any known store still holds prompts for the session, including prompts written after preview
+- Recheck the summary database and staged files before commit; on Unix, database identity checks keep SQLite's write lock intact
+- Recover unaffected files after an interrupted deletion, keeping both copies when a replacement cannot be identified; support cleanup on volumes without hard links
+- Limit Magpie cleanup to the confirmed store, recognizing JSON-escaped IDs in prompt history and rechecking that probes stay empty before commit
+- On macOS, leave a VS Code background process running when its connection info is incomplete
+
+### Session browsing and export
+- Match indexes to session files case-insensitively; empty placeholders or presence locks no longer create duplicate rows, and non-empty SQLite files with zero steps can be selected for deletion
+- List readable sessions and show the failing path when a catalog, cache, or CC Switch profile cannot be read; scans and transcript reads respect cleanup locks
+- Preserve session filename casing and raw prompt-history bytes in ZIP exports; report failed database snapshots, unsupported attachment types, and files modified during copy
+
+### Usage records
+- Preserve window state for sessions with another local copy; when cleaning Usage Monitor, clear VS Code titles and prompts only for sessions removed from selected stores and their nested agents
+- Clean readable data while retrying damaged Usage Monitor records, busy ledger checkpoints, and unreadable CC Switch backups; retrying a legacy usage ledger preserves fractional totals without double-counting
+
+### Usage Monitor and VS Code
+- Concurrent installs publish one complete plugin, and interrupted uninstalls preserve local plugin data; add a total download timeout and a ZIP entry limit
+- Resume interrupted navigation-patch refreshes and roll back failed edits during built-in updates; the VS Code status bar patch checks its insertion point, cancels stale requests, and cleans up timers and callbacks when disabled
+
+### Interface
+- Open the latest session link received during a scan and ignore stale transcript responses after switching sessions; a failed post-delete refresh clears stale rows while keeping pending notices
+- Show subagent details when the origin record is missing, and render deeply nested session trees without overflowing the call stack
+- Keep plugin action results across page switches; closing **About** cancels its update check, and window resize and copy feedback reflect the latest action
+
+---
+
 ## v5.6.0 (2026-12-01)
 
 ### Session cleanup

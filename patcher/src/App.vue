@@ -21,24 +21,36 @@ let unlisten: UnlistenFn | undefined;
 let disposed = false;
 
 function navigate(urls: string[]) {
-  for (const url of urls) {
-    const target = parseNavigation(url);
+  for (let i = urls.length - 1; i >= 0; i--) {
+    const target = parseNavigation(urls[i]);
     if (!target) continue;
     showAbout.value = false;
     view.value = target.kind === "plugins" ? "monitor" : "sessions";
     if (target.kind === "session") viewer.value?.openSession(target);
+    else viewer.value?.cancelPendingSession();
+    return true;
   }
+  return false;
 }
 
 onMounted(async () => {
   let received = false;
-  unlisten = await listen<string[]>("deep-link://new-url", ({ payload }) => {
-    received = true;
-    navigate(payload);
-  });
-  if (disposed) return unlisten();
-  const initial = await invoke<string[] | null>("plugin:deep-link|get_current");
-  if (!disposed && !received && initial) navigate(initial);
+  try {
+    const stop = await listen<string[]>("deep-link://new-url", ({ payload }) => {
+      if (!disposed && navigate(payload)) received = true;
+    });
+    if (disposed) return stop();
+    unlisten = stop;
+  } catch (error) {
+    if (!disposed) console.error("Failed to listen for deep links", error);
+  }
+  if (disposed || received) return;
+  try {
+    const initial = await invoke<string[] | null>("plugin:deep-link|get_current");
+    if (!disposed && !received && initial) navigate(initial);
+  } catch (error) {
+    if (!disposed) console.error("Failed to read the startup deep link", error);
+  }
 });
 onUnmounted(() => {
   disposed = true;
@@ -74,7 +86,7 @@ onUnmounted(() => {
     </div>
 
     <AboutModal
-      :show="showAbout"
+      v-if="showAbout"
       :version="version"
       :githubUrl="GITHUB_URL"
       @close="showAbout = false"

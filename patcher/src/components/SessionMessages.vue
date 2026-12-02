@@ -67,6 +67,8 @@ const expanded = ref(new Set<number>());
 const copiedIdx = ref<number | null>(null);
 const showLatest = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
+let copyRequest = 0;
+let resizeObserver: ResizeObserver | undefined;
 
 const items = computed(() => {
   const now = new Date();
@@ -76,7 +78,7 @@ const items = computed(() => {
     const role = msg.role === 'user' ? 'user' : 'assistant';
     const lines = msg.content.split('\n').length;
     // Out-of-range timestamps make an invalid Date, which Intl refuses to format
-    const date = msg.ts ? new Date(msg.ts) : null;
+    const date = msg.ts !== null ? new Date(msg.ts) : null;
     const valid = date !== null && !Number.isNaN(date.getTime());
     return {
       role,
@@ -99,8 +101,10 @@ function toggle(idx: number) {
 }
 
 async function copy(text: string, idx: number) {
+  const request = ++copyRequest;
   try {
     await navigator.clipboard.writeText(text);
+    if (request !== copyRequest) return;
     copiedIdx.value = idx;
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => (copiedIdx.value = null), 1500);
@@ -132,8 +136,17 @@ async function onLinkClick(event: MouseEvent) {
   }
 }
 
-onMounted(() => void nextTick(updateLatest));
-onUnmounted(() => clearTimeout(copyTimer));
+onMounted(() => {
+  if (!scroller.value) return;
+  resizeObserver = new ResizeObserver(updateLatest);
+  resizeObserver.observe(scroller.value);
+  updateLatest();
+});
+onUnmounted(() => {
+  copyRequest++;
+  clearTimeout(copyTimer);
+  resizeObserver?.disconnect();
+});
 </script>
 
 <style scoped>

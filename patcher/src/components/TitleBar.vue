@@ -52,6 +52,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue';
+import type { Window as TauriWindow } from '@tauri-apps/api/window';
 import { useI18n } from 'vue-i18n';
 
 const { locale } = useI18n();
@@ -72,26 +73,38 @@ const THEME_LIGHT = 'light';
 
 const isMaximized = ref(false);
 const isDark = ref(localStorage.getItem(THEME_STORAGE_KEY) === THEME_DARK);
-let appWindow: any = null;
+let appWindow: TauriWindow | null = null;
 let unlistenResize: (() => void) | null = null;
+let disposed = false;
+let maximizeRequest = 0;
+
+async function refreshMaximized(win: TauriWindow) {
+  if (disposed) return;
+  const request = ++maximizeRequest;
+  try {
+    const maximized = await win.isMaximized();
+    if (!disposed && request === maximizeRequest) isMaximized.value = maximized;
+  } catch (error) {
+    if (!disposed && request === maximizeRequest) console.error('Failed to read window state', error);
+  }
+}
 
 onMounted(async () => {
   try {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    appWindow = getCurrentWindow();
-    isMaximized.value = await appWindow.isMaximized();
-
-    unlistenResize = await appWindow.onResized(async () => {
-      isMaximized.value = await appWindow.isMaximized();
-    });
-
+    const win = await getWindow();
+    if (disposed) return;
+    const stop = await win.onResized(() => void refreshMaximized(win));
+    if (disposed) return stop();
+    unlistenResize = stop;
   } catch (error) {
-    console.error('TitleBar init error:', error);
+    if (!disposed) console.error('Failed to listen for window resizes', error);
   }
+  if (appWindow) void refreshMaximized(appWindow);
 });
 
 onUnmounted(() => {
-  if (unlistenResize) unlistenResize();
+  disposed = true;
+  unlistenResize?.();
 });
 
 const getWindow = async () => {

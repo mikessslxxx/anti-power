@@ -1,9 +1,10 @@
 //! Manage session metrics and quota on the official VS Code extension status item
 
 use super::{
-    antigravity_store::checked_path,
+    antigravity_store::{checked_file, checked_path},
     cleanup_extras::replace_file,
     client_versions::{vscode_extensions_dir, VSCODE_EXTENSION_ID},
+    plugin_install::lock_file,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -21,10 +22,11 @@ const ANCHOR: &str = "return{csrfToken:u.csrfToken,get port(){return u.port}}";
 const START: &str = "/* Anti-Power VS Code quota begin */";
 const END: &str = "/* Anti-Power VS Code quota end */";
 const SCRIPT: &str = include_str!("../../vscode-quota/status.js");
-const LEGACY_PATCH_SHA256: [&str; 3] = [
+const LEGACY_PATCH_SHA256: [&str; 4] = [
     "c1ed02ec4e9d353b4a63446a5da6d1c57f010a843ae99f281fc704e2d97cbe7d",
     "6bc8d49218bcdb244d78c43ca8c19b6cd331a6a65cb8bc9b836bfcb908fd3414",
     "cfaa004b474fe756027cf0c70f2c4a7aa1352f9d6711530726063c909749a8ed",
+    "bb3a8038b5679d24cb51d2e33d81ee05d4577f0916d085a5ca67d333b5bdc655",
 ];
 
 #[derive(Debug, Serialize)]
@@ -40,7 +42,7 @@ pub(super) struct PatchStatus {
 
 fn find_extension(home: &Path, insiders: bool) -> Result<Option<(PathBuf, String)>> {
     let directory = vscode_extensions_dir(insiders);
-    let Some(registry) = checked_path(home, &directory.join("extensions.json"))? else {
+    let Some(registry) = checked_file(home, &directory.join("extensions.json"))? else {
         return Ok(None);
     };
     let entries: Vec<Value> = serde_json::from_slice(&fs::read(registry)?)?;
@@ -68,7 +70,7 @@ fn find_extension(home: &Path, insiders: bool) -> Result<Option<(PathBuf, String
     }
     let relative = directory.join(location);
     let manifest =
-        checked_path(home, &relative.join("package.json"))?.ok_or("Missing extension manifest")?;
+        checked_file(home, &relative.join("package.json"))?.ok_or("Missing extension manifest")?;
     let manifest: Value = serde_json::from_slice(&fs::read(manifest)?)?;
     if !manifest["publisher"]
         .as_str()
@@ -79,7 +81,7 @@ fn find_extension(home: &Path, insiders: bool) -> Result<Option<(PathBuf, String
     {
         return Err("Unexpected Antigravity extension manifest".into());
     }
-    let source = checked_path(home, &relative.join("extension.js"))?
+    let source = checked_file(home, &relative.join("extension.js"))?
         .ok_or("Missing extension entry point")?;
     Ok(Some((source, version)))
 }
@@ -111,27 +113,35 @@ fn installed_patch(source: &str, current: &str) -> Result<Option<(Range<usize>, 
     Ok(Some((range, needs_update)))
 }
 
+fn activation_anchor(source: &str, installed: Option<&(Range<usize>, bool)>) -> Option<usize> {
+    let mut anchors = source.match_indices(ANCHOR);
+    anchors
+        .next()
+        .filter(|(pos, _)| {
+            anchors.next().is_none() && installed.is_none_or(|(range, _)| range.end == *pos)
+        })
+        .map(|(pos, _)| pos)
+}
+
 fn rewrite(source: &str, enabled: bool) -> Result<Option<String>> {
     let patch = patch_text();
-    if let Some((range, needs_update)) = installed_patch(source, &patch)? {
-        if enabled && !needs_update {
-            return Ok(None);
+    let installed = installed_patch(source, &patch)?;
+    let range = if enabled {
+        let position = activation_anchor(source, installed.as_ref())
+            .ok_or("This Antigravity extension build has an incompatible activation function")?;
+        match installed {
+            Some((_, false)) => return Ok(None),
+            Some((range, true)) => range,
+            None => position..position,
         }
-        let mut updated = source.to_owned();
-        updated.replace_range(range, if enabled { &patch } else { "" });
-        return Ok(Some(updated));
-    }
-    if !enabled {
+    } else if let Some((range, _)) = installed {
+        range
+    } else {
         return Ok(None);
-    }
-    let mut anchors = source.match_indices(ANCHOR);
-    let (position, _) = anchors
-        .next()
-        .filter(|_| anchors.next().is_none())
-        .ok_or("This Antigravity extension build has an incompatible activation function")?;
-    let mut patched = source.to_owned();
-    patched.insert_str(position, &patch);
-    Ok(Some(patched))
+    };
+    let mut updated = source.to_owned();
+    updated.replace_range(range, if enabled { &patch } else { "" });
+    Ok(Some(updated))
 }
 
 pub(super) fn list(home: &Path) -> Vec<PatchStatus> {
@@ -141,12 +151,12 @@ pub(super) fn list(home: &Path) -> Vec<PatchStatus> {
             let (path, version) = find_extension(home, insiders).ok()??;
             let source = fs::read_to_string(path).ok()?;
             let installed = installed_patch(&source, &patch_text());
-            let (enabled, needs_update) = match &installed {
-                Ok(Some((_, legacy))) => (true, *legacy && version == VERSION),
-                _ => (false, false),
-            };
-            let available =
-                version == VERSION && installed.is_ok() && source.matches(ANCHOR).count() == 1;
+            let available = version == VERSION
+                && installed
+                    .as_ref()
+                    .is_ok_and(|found| activation_anchor(&source, found.as_ref()).is_some());
+            let enabled = matches!(&installed, Ok(Some(_)));
+            let needs_update = available && matches!(&installed, Ok(Some((_, true))));
             Some(PatchStatus {
                 version,
                 supported_version: VERSION,
@@ -169,15 +179,7 @@ pub(super) fn set(
     if checked_path(home, directory)?.is_none() {
         return Err("VS Code extensions directory is missing".into());
     }
-    let lock_path = directory.join(".anti-power-quota.lock");
-    checked_path(home, &lock_path)?;
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join(lock_path))?;
-    lock.lock()?;
+    let _lock = lock_file(home, &directory.join(".anti-power-quota.lock"))?;
     let (path, version) =
         find_extension(home, insiders)?.ok_or("Install Google Antigravity in VS Code first")?;
     if version != expected_version || (enabled && version != VERSION) {
@@ -188,7 +190,9 @@ pub(super) fn set(
     }
     let original = fs::read_to_string(&path)?;
     if let Some(next) = rewrite(&original, enabled)? {
-        if fs::read_to_string(&path)? != original {
+        if find_extension(home, insiders)? != Some((path.clone(), version))
+            || fs::read_to_string(&path)? != original
+        {
             return Err("The extension changed while preparing the patch".into());
         }
         replace_file(&path, next.as_bytes())?;
@@ -208,6 +212,18 @@ mod tests {
         assert_eq!(rewrite(&patched, false).unwrap().unwrap(), before);
         assert!(rewrite(&format!("{ANCHOR} {ANCHOR}"), true).is_err());
         assert!(rewrite(&format!("{START}{END}"), false).is_err());
+    }
+
+    #[test]
+    fn rejects_enabling_a_recognized_patch_at_the_wrong_location() {
+        let before = format!("function activate() {{{ANCHOR}}}\n");
+        for invalid in [
+            format!("{}{before}", patch_text()),
+            format!("{ANCHOR}\n{}", patch_text()),
+        ] {
+            assert!(rewrite(&invalid, true).is_err());
+            assert!(rewrite(&invalid, false).unwrap().is_some());
+        }
     }
 
     #[test]

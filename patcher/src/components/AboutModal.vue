@@ -1,5 +1,5 @@
 <template>
-  <AppModal v-if="show" :title="$t('aboutModal.title')" @close="$emit('close')">
+  <AppModal :title="$t('aboutModal.title')" @close="$emit('close')">
     <div class="about-content">
       <div class="about-logo">
         <img src="../assets/logo.png" alt="logo" class="about-icon" />
@@ -50,13 +50,12 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref } from 'vue';
+import { nextTick, onBeforeUnmount, ref } from 'vue';
 import AppModal from './AppModal.vue';
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
 
 const props = defineProps<{
-  show: boolean;
   version: string;
   githubUrl: string;
 }>();
@@ -66,6 +65,12 @@ defineEmits(['close']);
 const isCheckingUpdate = ref(false);
 const updateNotice = ref<HTMLElement | null>(null);
 const updateInfo = ref<{ hasUpdate: boolean; latestVersion?: string; error?: string } | null>(null);
+let updateRequest: AbortController | undefined;
+
+onBeforeUnmount(() => {
+  updateRequest?.abort();
+  updateRequest = undefined;
+});
 
 /**
  * Compare numeric version components
@@ -89,9 +94,11 @@ function compareVersions(a: string, b: string): number {
  * Check the latest GitHub release against the installed version
  */
 async function checkUpdate() {
+  if (updateRequest) return;
   isCheckingUpdate.value = true;
   updateInfo.value = null;
   const controller = new AbortController();
+  updateRequest = controller;
   const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(`https://api.github.com/repos/mikessslxxx/anti-power/releases/latest`, {
@@ -99,22 +106,27 @@ async function checkUpdate() {
     });
     if (res.ok) {
       const data = await res.json();
+      if (updateRequest !== controller) return;
       const latestVersion = data.tag_name?.replace('v', '') || data.name;
       updateInfo.value = {
         hasUpdate: compareVersions(latestVersion, props.version) > 0,
         latestVersion
       };
-    } else {
+    } else if (updateRequest === controller) {
       updateInfo.value = { hasUpdate: false, error: 'aboutModal.checkFailed' };
     }
   } catch (e) {
+    if (updateRequest !== controller) return;
     console.error(t('aboutModal.error.checkUpdate'), e);
     updateInfo.value = { hasUpdate: false, error: 'aboutModal.networkError' };
   } finally {
     clearTimeout(timeoutId);
-    isCheckingUpdate.value = false;
-    await nextTick();
-    updateNotice.value?.scrollIntoView({ block: 'nearest' });
+    if (updateRequest === controller) {
+      updateRequest = undefined;
+      isCheckingUpdate.value = false;
+      await nextTick();
+      updateNotice.value?.scrollIntoView({ block: 'nearest' });
+    }
   }
 }
 

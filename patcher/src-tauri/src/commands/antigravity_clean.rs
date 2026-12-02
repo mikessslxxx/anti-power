@@ -1,8 +1,8 @@
 //! Coordinate session deletion, index cleanup, and cleanup recovery
 
-use super::antigravity_scan::{contains_id, history_owner, live_ids};
+use super::antigravity_scan::{contains_id, history_owner, live_ids, mentions_any};
 use super::antigravity_store::{
-    checked_file, checked_path, locate, roots, valid_id, CLI, DESKTOP, INDEX_DB, METADATA,
+    checked_file, checked_path, locate, valid_id, CLI, DESKTOP, INDEX_DB, METADATA,
 };
 use super::cc_switch;
 use super::cleanup_extras::{self, Cleaned};
@@ -13,9 +13,10 @@ use super::sessions::{CleanOptions, DeleteReport, RecoveryStatus, SessionRef};
 use super::usage_monitor::{self, CacheCleanup};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use sysinfo::{Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -75,7 +76,7 @@ enum Client {
 enum Scope<'a> {
     Selected,
     MagpieProbes,
-    MatchingIndexes,
+    MatchingIndexes(&'a BTreeSet<String>),
     HistoricalIndexes(&'a Path),
 }
 
@@ -122,7 +123,11 @@ struct ConfirmedTargets<'a> {
     declined: &'a BTreeSet<String>,
 }
 
-pub(super) fn delete_magpie_probes(home: &Path, ids: &[String]) -> Result<RecoveryStatus> {
+pub(super) fn delete_magpie_probes(
+    home: &Path,
+    confirmed_store: &Path,
+    ids: &[String],
+) -> Result<RecoveryStatus> {
     if ids.is_empty() {
         return Ok(RecoveryStatus::default());
     }
@@ -131,6 +136,9 @@ pub(super) fn delete_magpie_probes(home: &Path, ids: &[String]) -> Result<Recove
         return Err("Invalid Magpie model probe selection".into());
     }
     let root = magpie_probes::root(home)?.ok_or("Magpie session store no longer exists")?;
+    if root != confirmed_store {
+        return Err("Magpie session store changed since the deletion preview".into());
+    }
     let targets: Vec<_> = ids.iter().map(|id| (id.as_str(), false)).collect();
     clean(
         &root,
@@ -216,8 +224,12 @@ pub(super) fn delete_with_indexes(
     }
     let targets =
         index_only::targets_after_deletion(sessions, &full_ids, &matching, &preview.orphan_indexes);
+    let selected_ids = removed
+        .iter()
+        .filter_map(|path| path.file_stem()?.to_str().map(str::to_ascii_lowercase))
+        .collect();
     for (mut indexes, scope) in [
-        (targets.matching, Scope::MatchingIndexes),
+        (targets.matching, Scope::MatchingIndexes(&selected_ids)),
         (targets.historical, Scope::HistoricalIndexes(home)),
     ] {
         indexes.retain(|row| {
@@ -329,7 +341,7 @@ fn delete_with(
                         if let Err(error) = (consent.ask)(
                             &root,
                             &extra.extra,
-                            matches!(scope, Scope::MatchingIndexes),
+                            matches!(scope, Scope::MatchingIndexes(_)),
                         ) {
                             declined
                                 .extend(extra.affected.iter().map(|id| id.to_ascii_lowercase()));
@@ -508,11 +520,14 @@ fn clean(
 ) -> Result<RemovedSessions> {
     check_clients().map_err(store_wide)?;
     with_store_lock(root, |root| {
-        let mut connection = open_index(root).map_err(store_wide)?;
-        match recover_locked(root, connection.as_ref()) {
-            Ok(()) => {}
-            Err(error) if error.is::<PurgePending>() => {}
-            Err(error) => return Err(store_wide(error)),
+        let mut index_db = open_index_with_identity(root).map_err(store_wide)?;
+        if !recovery_dirs(root).map_err(store_wide)?.is_empty() {
+            check_clients().map_err(store_wide)?;
+            match recover_locked(root, index_db.as_ref().map(|(conn, _)| conn)) {
+                Ok(()) => {}
+                Err(error) if error.is::<PurgePending>() => {}
+                Err(error) => return Err(store_wide(error)),
+            }
         }
         clean_locked(
             root,
@@ -521,22 +536,15 @@ fn clean(
             options,
             scope,
             check_clients,
-            connection.as_mut(),
+            index_db.as_mut().map(|(conn, identity)| (conn, &*identity)),
         )
     })
 }
 
 /// Finish or undo interrupted cleanups and name the stores that still need attention
-pub(super) fn recover_pending(home: &Path, provider_id: &str, recovery: &mut RecoveryStatus) {
-    let store_roots = match roots(home, provider_id) {
-        Ok(roots) => roots,
-        Err(error) => {
-            recovery.warnings.push(format!("{provider_id}: {error}"));
-            return;
-        }
-    };
+pub(super) fn recover_pending(home: &Path, store_roots: &[PathBuf], recovery: &mut RecoveryStatus) {
     for root in store_roots {
-        let relative = root.strip_prefix(home).unwrap_or(&root);
+        let relative = root.strip_prefix(home).unwrap_or(root);
         match checked_path(home, relative) {
             Ok(Some(root)) => recover_store(home, &root, false, recovery),
             Ok(None) => {}
@@ -599,7 +607,7 @@ fn receipts(root: &Path) -> Result<Vec<PathBuf>> {
         let entry = entry?;
         let name = entry.file_name();
         if let Some(suffix) = name.to_str().and_then(|n| n.strip_prefix(RECEIPT_PREFIX)) {
-            if suffix.len() == 12 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            if valid_stage_suffix(suffix) {
                 if !entry.file_type()?.is_file() {
                     return Err("Invalid cleanup receipt".into());
                 }
@@ -629,43 +637,45 @@ fn recover_store_with(
     is_magpie: bool,
     clients: fn() -> Result<Running>,
 ) -> Result<RecoveryStatus> {
-    let stages = recovery_dirs(root)?;
-    let pending_receipts = receipts(root)?;
-    let sync_pending = checked_file(root, SYNC_PENDING)?.is_some();
-    if stages.is_empty() && pending_receipts.is_empty() && !sync_pending {
+    if recovery_dirs(root)?.is_empty()
+        && receipts(root)?.is_empty()
+        && checked_file(root, SYNC_PENDING)?.is_none()
+    {
         return Ok(RecoveryStatus::default());
     }
-    let running = clients()?;
-    let closed = if is_magpie {
-        running.require_magpie_closed()
-    } else {
-        running.require_closed()
-    };
-    let running = match closed {
-        Ok(running) => running,
-        Err(error) if stages.is_empty() => {
-            // Pure cache and sync follow-ups can wait for the clients to close
-            for path in &pending_receipts {
-                let receipt = Receipt::read(path)?;
-                if !receipt.local_done
-                    || !receipt.options.usage_monitor
-                    || receipt.options.app_cache
-                    || receipt.options.cc_switch
-                {
-                    return Err(error);
-                }
-            }
-            return Ok(RecoveryStatus {
-                cc_switch_verification_pending: sync_pending,
-                usage_monitor_cleanup_pending: !pending_receipts.is_empty(),
-                ..Default::default()
-            });
-        }
-        Err(error) => return Err(error),
-    };
     with_store_lock(root, |locked| {
+        let stages = recovery_dirs(locked)?;
+        let running = clients()?;
+        let closed = if is_magpie {
+            running.require_magpie_closed()
+        } else {
+            running.require_closed()
+        };
+        let running = match closed {
+            Ok(running) => running,
+            Err(error) if stages.is_empty() => {
+                let pending_receipts = receipts(locked)?;
+                // Pure cache and sync follow-ups can wait for the clients to close
+                for path in &pending_receipts {
+                    let receipt = Receipt::read(path)?;
+                    if !receipt.local_done
+                        || !receipt.options.usage_monitor
+                        || receipt.options.app_cache
+                        || receipt.options.cc_switch
+                    {
+                        return Err(error);
+                    }
+                }
+                return Ok(RecoveryStatus {
+                    cc_switch_verification_pending: checked_file(locked, SYNC_PENDING)?.is_some(),
+                    usage_monitor_cleanup_pending: !pending_receipts.is_empty(),
+                    ..Default::default()
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let replay = || replay_extras(home, root, running.cc_switch, usage_monitor::writer_running);
-        if !recovery_dirs(locked)?.is_empty() {
+        if !stages.is_empty() {
             let connection = open_index(locked)?;
             match recover_locked(locked, connection.as_ref()) {
                 Ok(()) => compact(connection.as_ref()),
@@ -831,6 +841,25 @@ pub(super) fn store_read_lock(root: &Path) -> Result<File> {
     Ok(file)
 }
 
+// Avoid creating a lock file in stores that have never been cleaned
+pub(super) fn read_store<T>(root: &Path, read: impl Fn() -> Result<T>) -> Result<T> {
+    let locked_read = || {
+        let _guard = store_read_lock(root)?;
+        read()
+    };
+    if checked_file(root, LOCK)?.is_some() {
+        return locked_read();
+    }
+    let snapshot = read();
+    // Retry under lock if a first cleanup started during the unlocked read
+    if checked_file(root, LOCK)?.is_some() {
+        drop(snapshot);
+        locked_read()
+    } else {
+        snapshot
+    }
+}
+
 pub(super) fn with_store_lock<T>(
     root: &Path,
     action: impl FnOnce(&Path) -> Result<T>,
@@ -856,9 +885,12 @@ fn clean_locked(
     options: CleanOptions,
     scope: Scope<'_>,
     check_clients: impl Fn() -> Result<()>,
-    connection: Option<&mut Connection>,
+    index_db: Option<(&mut Connection, &IndexIdentity)>,
 ) -> Result<RemovedSessions> {
-    let mut connection = connection;
+    let (mut connection, identity) = match index_db {
+        Some((conn, identity)) => (Some(conn), Some(identity)),
+        None => (None, None),
+    };
     let tx = connection
         .as_mut()
         .map(|conn| conn.transaction_with_behavior(TransactionBehavior::Immediate))
@@ -871,6 +903,19 @@ fn clean_locked(
         let db = tx
             .as_deref()
             .ok_or("Magpie session summary database is missing")?;
+        let mut statement = db.prepare(
+            "SELECT conversation_id FROM conversation_summaries WHERE lower(conversation_id) IN
+             (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = statement.query([serde_json::to_string(&folded_ids(&related))?])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if !related.contains(&id) {
+                return Err(
+                    format!("Magpie catalog contains an unconfirmed ID spelling: {id}").into(),
+                );
+            }
+        }
         magpie_probes::require_probes(root, db, &related)?;
     }
     let ids = if matches!(scope, Scope::HistoricalIndexes(_)) {
@@ -885,7 +930,7 @@ fn clean_locked(
     {
         return Err("This cleanup includes a session whose deletion was canceled".into());
     }
-    if matches!(scope, Scope::Selected | Scope::MatchingIndexes) {
+    if matches!(scope, Scope::Selected | Scope::MatchingIndexes(_)) {
         let mut extra: BTreeSet<_> = related.difference(targets.approved).cloned().collect();
         if matches!(scope, Scope::Selected) {
             for (id, _) in targets.rows {
@@ -893,7 +938,7 @@ fn clean_locked(
             }
         }
         if !extra.is_empty() {
-            if matches!(scope, Scope::MatchingIndexes) {
+            if matches!(scope, Scope::MatchingIndexes(_)) {
                 index_only::require_no_session_data(root, &related)?;
             }
             return Err(Box::new(NewChildren {
@@ -902,6 +947,7 @@ fn clean_locked(
             }));
         }
     }
+    require_matching_artifact_spelling(root, &ids)?;
     let mut full_ids = BTreeSet::new();
     if matches!(scope, Scope::Selected) {
         let index_only: BTreeSet<_> = targets
@@ -916,7 +962,10 @@ fn clean_locked(
         }
     }
     let presence = lock_presence(root, &ids)?;
-    let only_indexes = matches!(scope, Scope::MatchingIndexes | Scope::HistoricalIndexes(_));
+    let only_indexes = matches!(
+        scope,
+        Scope::MatchingIndexes(_) | Scope::HistoricalIndexes(_)
+    );
     let index_only_ids = if only_indexes {
         ids.clone()
     } else {
@@ -969,6 +1018,10 @@ fn clean_locked(
         (HISTORY, filtered_history),
     ];
     for (name, filter) in caches {
+        if name == HISTORY && matches!(scope, Scope::HistoricalIndexes(_)) {
+            // Keep unselected prompts visible to the final cross-store check
+            continue;
+        }
         if let Some(path) = checked_file(root, name)? {
             let original = fs::read(&path)?;
             if let Some(filtered) = filter(&original, &ids)? {
@@ -981,24 +1034,45 @@ fn clean_locked(
         }
     }
     // Probes have no sidecar state or external usage records
+    let mut events = BTreeMap::new();
     if !probes_only {
-        sidecar_changes(root, &ids, &mut files, &mut replacements)?;
-    }
-    if let Some(tx) = &tx {
-        remove_index_rows(tx, &ids)?;
+        sidecar_changes(root, &ids, &mut events, &mut replacements)?;
+        files.extend(events.keys().cloned());
     }
     check_clients().map_err(store_wide)?;
+    let mut probe_databases = BTreeMap::new();
+    if let Some(tx) = &tx {
+        if probes_only {
+            for (i, path) in files.iter().enumerate() {
+                if matches!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("db" | "db-wal")
+                ) {
+                    probe_databases.insert(i, probe_digest(path)?);
+                }
+            }
+            magpie_probes::require_probes(root, tx, &ids)?;
+        } else {
+            remove_index_rows(tx, &ids)?;
+        }
+    }
     let stage = Stage::prepare(root, files, &replacements, tx.is_some())?;
+    let selected_ids = if options.usage_monitor {
+        match scope {
+            Scope::Selected => ids.clone(),
+            Scope::MatchingIndexes(selected) => ids
+                .iter()
+                .filter(|id| selected.contains(&id.to_ascii_lowercase()))
+                .cloned()
+                .collect(),
+            _ => BTreeSet::new(),
+        }
+    } else {
+        BTreeSet::new()
+    };
     let receipt = Receipt {
         local_done: probes_only,
-        // Nested agent runs are part of the conversation the user selected
-        selected_ids: if options.usage_monitor
-            && matches!(scope, Scope::Selected | Scope::MatchingIndexes)
-        {
-            ids.clone()
-        } else {
-            BTreeSet::new()
-        },
+        selected_ids,
         ids,
         deleted_databases: if probes_only {
             BTreeSet::new()
@@ -1007,10 +1081,12 @@ fn clean_locked(
         },
         options,
     };
-    let result = (move || -> Result<RemovedSessions> {
+    let mut commit_attempted = false;
+    let result = (|| -> Result<()> {
         stage.write_receipt(&receipt)?;
         stage.apply(root, &replacements)?;
         check_clients().map_err(store_wide)?;
+        require_matching_artifact_spelling(root, &receipt.ids)?;
         index_only::require_no_session_data(root, &index_only_ids)?;
         if !only_indexes {
             // An empty placeholder can gain data before it is moved to the staging directory
@@ -1022,6 +1098,12 @@ fn clean_locked(
                     )
                 })?;
             }
+            let full_targets = receipt.ids.difference(&index_only_ids).cloned().collect();
+            if let Some(path) = session_files(root, &full_targets)?.first() {
+                return Err(
+                    format!("Session file reappeared during cleanup: {}", path.display()).into(),
+                );
+            }
         }
         let _orphan_locks = match scope {
             Scope::HistoricalIndexes(home) => {
@@ -1031,28 +1113,98 @@ fn clean_locked(
         };
         // Staging moved the source `.db`, so only an archive written during cleanup counts here
         usage_monitor::protect_new_archives(root, &attachment_ids, &archives)?;
-        stage.commit(tx)?;
-        Ok(RemovedSessions {
-            ids: receipt.ids,
-            full_ids,
-        })
+        stage.verify_applied(root, &events)?;
+        if let Some(db) = tx.as_deref().filter(|_| probes_only) {
+            magpie_probes::require_probes(root, db, &receipt.ids)?;
+            stage.verify_probes(&probe_databases)?;
+            remove_index_rows(db, &receipt.ids)?;
+        }
+        sync_dir(&stage.dir)?;
+        stage.sync_live_parents(root)?;
+        require_current_index(root, tx.as_deref().zip(identity))?;
+        commit_attempted = true;
+        stage.commit(tx)
     })();
-    drop(presence);
 
+    let result = if commit_attempted && result.is_err() {
+        // A commit error can leave a visible marker, so settle the recorded outcome
+        match stage
+            .is_committed(connection.as_deref())
+            .map_err(store_wide)?
+        {
+            true => Ok(()),
+            false => result,
+        }
+    } else {
+        result
+    };
+    if result.is_ok() {
+        drop(presence);
+    }
     let recovery = recover_locked(root, connection.as_deref());
+    let removed = || RemovedSessions {
+        ids: receipt.ids,
+        full_ids,
+    };
     match (result, recovery) {
-        (Ok(removed), Ok(())) => {
+        (Ok(()), Ok(())) => {
             compact(connection.as_deref());
-            Ok(removed)
+            Ok(removed())
         }
         (Err(error), Ok(())) => Err(error),
         // The caller retries recovery and reports any remaining work for this committed store
-        (Ok(removed), Err(_)) => Ok(removed),
-        (Err(error), Err(recovery)) => Err(format!("{error}. Recovery failed: {recovery}").into()),
+        (Ok(()), Err(_)) => Ok(removed()),
+        (Err(error), Err(recovery)) => {
+            Err(store_wide(format!("{error}. Recovery failed: {recovery}")))
+        }
     }
 }
 
 fn open_index(root: &Path) -> Result<Option<Connection>> {
+    Ok(open_index_with_identity(root)?.map(|(conn, _)| conn))
+}
+
+#[cfg(unix)]
+type IndexIdentity = (u64, u64);
+#[cfg(not(unix))]
+type IndexIdentity = same_file::Handle;
+
+fn index_identity(path: &Path) -> io::Result<IndexIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Closing an independent descriptor for this inode can release SQLite's POSIX locks
+        let metadata = fs::symlink_metadata(path)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    same_file::Handle::from_path(path)
+}
+
+fn require_current_index(root: &Path, index: Option<(&Connection, &IndexIdentity)>) -> Result<()> {
+    match (index, checked_file(root, INDEX_DB)?) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(store_wide("Summary database appeared during cleanup")),
+        (Some((_conn, original)), Some(path)) if index_identity(&path)? == *original => {
+            #[cfg(unix)]
+            {
+                // Confirm the fd opened by SQLite still matches the path
+                let mut moved = -1;
+                _conn.file_control(
+                    rusqlite::DEFAULT_NAME,
+                    rusqlite::FileControl::HasMoved(&mut moved),
+                )?;
+                if moved != 0 {
+                    return Err(store_wide("Summary database changed during cleanup"));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(store_wide("Summary database changed during cleanup")),
+    }
+}
+
+fn open_index_with_identity(root: &Path) -> Result<Option<(Connection, IndexIdentity)>> {
     let Some(path) = checked_file(root, INDEX_DB)? else {
         return Ok(None);
     };
@@ -1063,14 +1215,17 @@ fn open_index(root: &Path) -> Result<Option<Connection>> {
     ] {
         checked_file(root, filename)?;
     }
+    let identity = index_identity(&path)?;
     let conn = Connection::open_with_flags(
-        path,
+        &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    require_current_index(root, Some((&conn, &identity)))?;
     conn.busy_timeout(Duration::from_secs(2))?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
     // Overwrite deleted rows so their text does not linger in free pages
     conn.pragma_update(None, "secure_delete", true)?;
-    Ok(Some(conn))
+    Ok(Some((conn, identity)))
 }
 
 pub(super) fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
@@ -1140,7 +1295,7 @@ impl NestedSessions {
 
 fn remove_index_rows(conn: &Connection, ids: &BTreeSet<String>) -> Result<()> {
     // One statement per table, since the FTS table has no index on the ID
-    let ids = serde_json::to_string(ids)?;
+    let ids = serde_json::to_string(&folded_ids(ids))?;
     for table in [
         "conversation_summaries",
         "conversations_fts",
@@ -1156,7 +1311,7 @@ fn remove_index_rows(conn: &Connection, ids: &BTreeSet<String>) -> Result<()> {
         if let Some(definition) = definition {
             let removed = conn.execute(
                 &format!(
-                    "DELETE FROM {table} WHERE conversation_id IN
+                    "DELETE FROM {table} WHERE lower(conversation_id) IN
                      (SELECT value FROM json_each(?1))"
                 ),
                 [&ids],
@@ -1227,6 +1382,42 @@ fn session_artifacts(id: &str) -> [String; 7] {
     ]
 }
 
+// Index IDs are case-insensitive, but distinct filesystem entries may use another spelling
+fn require_matching_artifact_spelling(root: &Path, ids: &BTreeSet<String>) -> Result<()> {
+    let folded = folded_ids(ids);
+    for directory in ["brain", "conversations", "annotations", "presence"] {
+        let Some(dir) = checked_path(root, Path::new(directory))? else {
+            continue;
+        };
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            let relative = Path::new(directory).join(name);
+            let Some(id) = relative.file_stem().and_then(|id| id.to_str()) else {
+                continue;
+            };
+            if !ids.contains(id)
+                && folded.contains(&id.to_ascii_lowercase())
+                && (PlannedFile {
+                    path: relative.clone(),
+                    replace: false,
+                })
+                .validate()
+            {
+                return Err(format!(
+                    "Session artifact uses a different ID spelling: {}",
+                    root.join(relative).display()
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn folded_ids(ids: &BTreeSet<String>) -> BTreeSet<String> {
+    ids.iter().map(|id| id.to_ascii_lowercase()).collect()
+}
+
 pub(super) fn conversation_db_id(path: &Path) -> Option<&str> {
     let id = path.file_stem()?.to_str()?;
     (path.parent()? == Path::new("conversations")
@@ -1235,17 +1426,9 @@ pub(super) fn conversation_db_id(path: &Path) -> Option<&str> {
     .then_some(id)
 }
 
-fn mentions(bytes: &[u8], ids: &BTreeSet<String>) -> bool {
-    ids.iter().any(|id| {
-        bytes
-            .windows(id.len())
-            .any(|window| window == id.as_bytes())
-    })
-}
-
 // A cache in an unknown format blocks cleanup only when it names the conversation
 fn unrecognized(bytes: &[u8], ids: &BTreeSet<String>, name: &str) -> Result<Option<Vec<u8>>> {
-    if super::antigravity_scan::mentions_any(bytes, ids) {
+    if mentions_any(bytes, ids) {
         return Err(
             format!("A selected conversation is referenced in an unrecognized {name}").into(),
         );
@@ -1257,8 +1440,9 @@ fn filtered_recents(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<u
     let Ok(mut value) = serde_json::from_slice::<BTreeMap<String, String>>(bytes) else {
         return unrecognized(bytes, ids, "recent conversation cache");
     };
+    let ids = folded_ids(ids);
     let count = value.len();
-    value.retain(|_, id| !ids.contains(id));
+    value.retain(|_, id| !ids.contains(&id.to_ascii_lowercase()));
     Ok((value.len() != count)
         .then(|| serde_json::to_vec_pretty(&value))
         .transpose()?)
@@ -1272,8 +1456,9 @@ fn filtered_metadata(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<
     else {
         return unrecognized(bytes, ids, "conversation metadata cache");
     };
+    let ids = folded_ids(ids);
     let count = entries.len();
-    entries.retain(|id, _| !ids.contains(id));
+    entries.retain(|id, _| !ids.contains(&id.to_ascii_lowercase()));
     Ok((entries.len() != count)
         .then(|| serde_json::to_vec_pretty(&value))
         .transpose()?)
@@ -1347,7 +1532,7 @@ fn entries(dir: &Path, folders: bool) -> Result<Vec<PathBuf>> {
 fn sidecar_changes(
     root: &Path,
     ids: &BTreeSet<String>,
-    files: &mut Vec<PathBuf>,
+    events: &mut BTreeMap<PathBuf, Vec<u8>>,
     replacements: &mut Vec<Replacement>,
 ) -> Result<()> {
     for plugin in entries(&root.join(SIDECAR), true)? {
@@ -1361,8 +1546,9 @@ fn sidecar_changes(
                     let original = fs::read(&path)?;
                     let filtered = match kind {
                         SidecarFile::Event => {
-                            if event_conversation(&original).is_some_and(|id| ids.contains(&id)) {
-                                files.push(path);
+                            if event_conversation(&original).is_some_and(|id| contains_id(ids, &id))
+                            {
+                                events.insert(path, original);
                             }
                             continue;
                         }
@@ -1400,7 +1586,7 @@ fn event_conversation(bytes: &[u8]) -> Option<String> {
 fn filtered_lines(bytes: &[u8], ids: &BTreeSet<String>) -> Option<Vec<u8>> {
     let mut result = Vec::with_capacity(bytes.len());
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if !mentions(line, ids) {
+        if !mentions_any(line, ids) {
             result.extend_from_slice(line);
         }
     }
@@ -1411,15 +1597,16 @@ fn filtered_lines(bytes: &[u8], ids: &BTreeSet<String>) -> Option<Vec<u8>> {
 fn filtered_index(bytes: &[u8], ids: &BTreeSet<String>, desktop: bool) -> Result<Option<Vec<u8>>> {
     let mut result = Vec::with_capacity(bytes.len());
     let invalid = || store_wide("Unrecognized Antigravity summary index format");
+    let folded = folded_ids(ids);
     let mut rest = bytes;
     while !rest.is_empty() {
         let (tag, body, raw) = next_field(&mut rest).ok_or_else(invalid)?;
         let key = summary_entry_id(tag, body, desktop).map_err(|()| invalid())?;
         if let Some(id) = key {
-            if ids.contains(id) {
+            if folded.contains(&id.to_ascii_lowercase()) {
                 continue;
             }
-        } else if mentions(raw, ids) {
+        } else if mentions_any(raw, ids) {
             return Err(
                 "A selected conversation is referenced in an unsupported summary field".into(),
             );
@@ -1435,12 +1622,13 @@ pub(super) fn session_index_subset(
     desktop: bool,
 ) -> Result<Vec<u8>> {
     let mut subset = Vec::new();
+    let folded = folded_ids(ids);
     while !bytes.is_empty() {
         let (tag, body, raw) = next_field(&mut bytes).ok_or("Malformed summary index")?;
         let key = summary_entry_id(tag, body, desktop).map_err(|_| "Malformed summary entry")?;
         match key {
-            Some(id) if ids.contains(id) => subset.extend_from_slice(raw),
-            None if mentions(raw, ids) => {
+            Some(id) if folded.contains(&id.to_ascii_lowercase()) => subset.extend_from_slice(raw),
+            None if mentions_any(raw, ids) => {
                 return Err(
                     "A selected conversation is referenced in an unsupported summary field".into(),
                 );
@@ -1551,6 +1739,10 @@ impl Phase {
     }
 }
 
+fn valid_stage_suffix(suffix: &str) -> bool {
+    matches!(suffix.len(), 6 | 12) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 fn recovery_dirs(root: &Path) -> Result<Vec<(Phase, PathBuf)>> {
     let mut dirs = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -1559,9 +1751,7 @@ fn recovery_dirs(root: &Path) -> Result<Vec<(Phase, PathBuf)>> {
         let Some(name) = name.to_str() else { continue };
         for phase in [Phase::Prepare, Phase::Active, Phase::Purge] {
             if let Some(suffix) = name.strip_prefix(phase.prefix()) {
-                if (suffix.len() == 12 || phase == Phase::Active && suffix.len() == 6)
-                    && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                {
+                if valid_stage_suffix(suffix) && (phase != Phase::Prepare || suffix.len() == 12) {
                     if !entry.file_type()?.is_dir() {
                         return Err(format!("Invalid cleanup directory: {name}").into());
                     }
@@ -1581,29 +1771,39 @@ fn recover_locked(root: &Path, connection: Option<&Connection>) -> Result<()> {
             let stage = Stage::load(dir)?;
             if !stage.is_committed(connection)? {
                 stage.restore(root)?;
-            } else if let Some(receipt) = checked_file(dir, RECEIPT)? {
-                let suffix = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|n| n.strip_prefix(STAGE_PREFIX))
-                    .ok_or("Invalid cleanup stage")?;
-                fs::rename(receipt, root.join(format!("{RECEIPT_PREFIX}{suffix}")))?;
+            } else {
+                sync_dir(dir)?;
+                if let Some(receipt) = checked_file(dir, RECEIPT)? {
+                    let suffix = dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(|n| n.strip_prefix(STAGE_PREFIX))
+                        .ok_or("Invalid cleanup stage")?;
+                    rename_exclusive(&receipt, &root.join(format!("{RECEIPT_PREFIX}{suffix}")))?;
+                    sync_dir(root)?;
+                }
             }
             *dir = phase_path(root, dir, Phase::Active, Phase::Purge)?;
             *phase = Phase::Purge;
         }
     }
     if !dirs.is_empty() {
+        // Keep the commit marker until the active directories are durably retired
+        sync_dir(root)?;
         if let Some(conn) = connection {
             conn.execute(&format!("DROP TABLE IF EXISTS {COMMIT_TABLE}"), [])?;
         }
+        let mut pending = Vec::new();
         for (_, dir) in dirs {
-            fs::remove_dir_all(&dir).map_err(|error| {
-                PurgePending(format!(
+            if let Err(error) = fs::remove_dir_all(&dir) {
+                pending.push(format!(
                     "Cleanup files remain at {}: {error}",
                     dir.display()
-                ))
-            })?;
+                ));
+            }
+        }
+        if !pending.is_empty() {
+            return Err(PurgePending(pending.join("\n")).into());
         }
     }
     Ok(())
@@ -1616,15 +1816,77 @@ fn phase_path(root: &Path, path: &Path, from: Phase, to: Phase) -> Result<PathBu
         .and_then(|name| name.strip_prefix(from.prefix()))
         .ok_or("Invalid cleanup directory name")?;
     let destination = root.join(format!("{}{suffix}", to.prefix()));
-    if fs::symlink_metadata(&destination).is_ok() {
-        return Err(format!(
-            "Cleanup directory already exists: {}",
-            destination.display()
-        )
-        .into());
-    }
-    fs::rename(path, &destination)?;
+    rename_exclusive(path, &destination)?;
+    sync_dir(root)?;
     Ok(destination)
+}
+
+#[cfg(unix)]
+fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+// FAT/exFAT and network mounts report hard-link absence through platform-specific errors
+fn hard_link_unsupported(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(1 | 50)) {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error()) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+// The destination must stay absent through the rename, including for directories
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+}
+
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_WRITE_THROUGH: u32 = 8;
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid cleanup path",
+            ));
+        }
+        units.push(0);
+        Ok(units)
+    };
+    let from = wide(from)?;
+    let to = wide(to)?;
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Exclusive rename is unavailable",
+    ))
 }
 
 struct Stage {
@@ -1641,13 +1903,36 @@ struct Replacement {
 #[derive(Deserialize, Serialize)]
 struct CleanupPlan {
     has_index: bool,
+    #[serde(default)]
+    replacement_identity: ReplacementIdentity,
     files: Vec<PlannedFile>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+enum ReplacementIdentity {
+    #[default]
+    Legacy,
+    HardLink,
+    BytesOnly,
 }
 
 #[derive(Deserialize, Serialize)]
 struct PlannedFile {
     path: PathBuf,
     replace: bool,
+}
+
+fn probe_digest(path: &Path) -> Result<[u8; 32]> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(format!(
+            "Expected a Magpie probe database file at {}",
+            path.display()
+        )
+        .into());
+    }
+    let mut digest = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut digest)?;
+    Ok(digest.finalize().into())
 }
 
 impl PlannedFile {
@@ -1693,12 +1978,25 @@ impl Stage {
         replacements: &[Replacement],
         has_index: bool,
     ) -> Result<Self> {
+        Self::prepare_with_link(root, files, replacements, has_index, |from, to| {
+            fs::hard_link(from, to)
+        })
+    }
+
+    fn prepare_with_link(
+        root: &Path,
+        files: Vec<PathBuf>,
+        replacements: &[Replacement],
+        has_index: bool,
+        link: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> Result<Self> {
         let temp = tempfile::Builder::new()
             .prefix(PREPARE_PREFIX)
             .rand_bytes(12)
             .tempdir_in(root)?;
         let mut plan = CleanupPlan {
             has_index,
+            replacement_identity: ReplacementIdentity::HardLink,
             files: Vec::new(),
         };
         for path in files {
@@ -1708,10 +2006,28 @@ impl Stage {
             });
         }
         for replacement in replacements {
-            let next = temp.path().join(format!("next-{}", plan.files.len()));
-            let mut file = File::create_new(next)?;
-            file.write_all(&replacement.filtered)?;
-            file.sync_all()?;
+            let i = plan.files.len();
+            let pending = temp.path().join(format!("publish-{i}"));
+            for path in [temp.path().join(format!("next-{i}")), pending.clone()] {
+                let mut file = File::create_new(path)?;
+                file.write_all(&replacement.filtered)?;
+                file.sync_all()?;
+            }
+            if plan.replacement_identity == ReplacementIdentity::HardLink {
+                // Record the fallback before publishing the plan or moving live files
+                match link(&pending, &temp.path().join(format!("installed-{i}"))) {
+                    Ok(()) => {}
+                    Err(error) if hard_link_unsupported(&error) => {
+                        plan.replacement_identity = ReplacementIdentity::BytesOnly;
+                    }
+                    Err(error) => {
+                        return Err(store_wide(format!(
+                            "Cannot stage a hard link for {}: {error}",
+                            replacement.path.display()
+                        )));
+                    }
+                }
+            }
             plan.files.push(PlannedFile {
                 path: replacement.path.strip_prefix(root)?.to_owned(),
                 replace: true,
@@ -1723,7 +2039,8 @@ impl Stage {
         drop(plan_file);
 
         // No live files move until the complete plan has been published
-        let dir = phase_path(root, temp.path(), Phase::Prepare, Phase::Active)?;
+        sync_dir(temp.path())?;
+        let dir = phase_path(root, &temp.keep(), Phase::Prepare, Phase::Active)?;
         Ok(Self { dir, plan })
     }
 
@@ -1758,8 +2075,13 @@ impl Stage {
             let path = checked_path(root, &file.path)?
                 .ok_or_else(|| format!("Session file disappeared: {}", file.path.display()))?;
             let backup = self.saved_file(i);
-            fs::rename(&path, &backup)?;
+            rename_exclusive(&path, &backup)?;
             if file.replace {
+                if !fs::symlink_metadata(&backup)?.is_file() {
+                    return Err(
+                        format!("Expected a session index file at {}", path.display()).into(),
+                    );
+                }
                 let replacement = replacements.next().ok_or("Missing index replacement")?;
                 if fs::read(&backup)? != replacement.original {
                     return Err(format!(
@@ -1768,19 +2090,86 @@ impl Stage {
                     )
                     .into());
                 }
-                self.write_replacement(&path, &backup, &replacement.filtered)?;
+                let pending = self.dir.join(format!("publish-{i}"));
+                let file = fs::OpenOptions::new().write(true).open(&pending)?;
+                file.set_permissions(fs::metadata(&backup)?.permissions())?;
+                file.sync_all()?;
+                drop(file);
+                rename_exclusive(&pending, &path)?;
             }
         }
         Ok(())
     }
 
-    fn write_replacement(&self, path: &Path, original: &Path, bytes: &[u8]) -> Result<()> {
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
-        tmp.as_file()
-            .set_permissions(fs::metadata(original)?.permissions())?;
-        tmp.write_all(bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(path)?;
+    fn verify_applied(&self, root: &Path, events: &BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
+        for (i, file) in self.plan.files.iter().enumerate() {
+            let path = root.join(&file.path);
+            let live = checked_path(root, &file.path)?;
+            let unchanged = if file.replace {
+                if let Some(live) = live {
+                    if self.plan.replacement_identity == ReplacementIdentity::BytesOnly {
+                        self.matches_replacement_bytes(i, &live)?
+                    } else {
+                        self.is_replacement(i, &live)?
+                    }
+                } else {
+                    false
+                }
+            } else {
+                live.is_none()
+                    && match events.get(&path) {
+                        Some(original) => {
+                            let saved = checked_file(&self.dir, &format!("saved-{i}"))?
+                                .ok_or("Staged sidecar event disappeared")?;
+                            fs::read(saved)? == *original
+                        }
+                        None => true,
+                    }
+            };
+            if !unchanged {
+                return Err(
+                    format!("Session file changed during cleanup: {}", path.display()).into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_probes(&self, databases: &BTreeMap<usize, [u8; 32]>) -> Result<()> {
+        for (i, file) in self.plan.files.iter().enumerate() {
+            if file.replace || file.path.starts_with("presence") {
+                continue;
+            }
+            let saved = self.saved_file(i);
+            if let Some(original) = databases.get(&i) {
+                if probe_digest(&saved)? != *original {
+                    return Err(format!(
+                        "Magpie probe changed during cleanup: {}",
+                        file.path.display()
+                    )
+                    .into());
+                }
+            } else if !file.path.extension().is_some_and(|ext| ext == "db-shm") {
+                index_only::require_empty_path(&saved)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_live_parents(&self, root: &Path) -> Result<()> {
+        let parents: BTreeSet<_> = self
+            .plan
+            .files
+            .iter()
+            .filter_map(|file| file.path.parent())
+            .collect();
+        for parent in parents {
+            if parent.as_os_str().is_empty() {
+                sync_dir(root)?;
+            } else if let Some(path) = checked_path(root, parent)? {
+                sync_dir(&path)?;
+            }
+        }
         Ok(())
     }
 
@@ -1802,6 +2191,7 @@ impl Stage {
             tx.commit()?;
         } else {
             File::create_new(self.dir.join("committed"))?.sync_all()?;
+            sync_dir(&self.dir)?;
         }
         Ok(())
     }
@@ -1811,6 +2201,11 @@ impl Stage {
             return Ok(checked_file(&self.dir, "committed")?.is_some());
         }
         let conn = connection.ok_or("Summary database missing during cleanup recovery")?;
+        if !conn.is_autocommit() {
+            return Err(
+                "Summary database transaction is still open during cleanup recovery".into(),
+            );
+        }
         if !has_column(conn, COMMIT_TABLE, "stage")? {
             return Ok(false);
         }
@@ -1828,35 +2223,85 @@ impl Stage {
     fn restore(&self, root: &Path) -> Result<()> {
         let mut conflicts = Vec::new();
         for (i, file) in self.plan.files.iter().enumerate().rev() {
-            let Some(backup) = checked_path(&self.dir, Path::new(&format!("saved-{i}")))? else {
-                continue;
-            };
-            if let Some(current) = checked_path(root, &file.path)? {
-                let next = checked_file(&self.dir, &format!("next-{i}"))?;
-                let can_replace = file.replace
-                    && current.is_file()
-                    && next.is_some_and(|next| {
-                        fs::read(next)
-                            .ok()
-                            .zip(fs::read(&current).ok())
-                            .is_some_and(|(expected, bytes)| expected == bytes)
-                    });
-                if !can_replace {
-                    conflicts.push(current.display().to_string());
-                    continue;
-                }
+            if let Err(error) = self.restore_file(root, i, file) {
+                conflicts.push(format!("{}: {error}", file.path.display()));
             }
-            fs::rename(backup, root.join(&file.path))?;
         }
         if !conflicts.is_empty() {
             return Err(format!(
-                "Newer data exists at {}; recovery files are at {}",
-                conflicts.join(", "),
-                self.dir.display()
+                "Recovery files are at {}\n{}",
+                self.dir.display(),
+                conflicts.join("\n")
             )
             .into());
         }
+        self.sync_live_parents(root)?;
+        sync_dir(&self.dir)?;
         Ok(())
+    }
+
+    fn restore_file(&self, root: &Path, i: usize, file: &PlannedFile) -> Result<()> {
+        let path = root.join(&file.path);
+        let retired_name = format!("retired-{i}");
+        let retired = self.dir.join(&retired_name);
+        let conflict = || {
+            if file.replace && self.plan.replacement_identity == ReplacementIdentity::BytesOnly {
+                format!("Cannot identify the live replacement at {}", path.display())
+            } else {
+                format!("Newer data exists at {}", path.display())
+            }
+        };
+        // A crash can leave the displaced live file in the stage before it was verified
+        if file.replace
+            && checked_path(&self.dir, Path::new(&retired_name))?.is_some()
+            && !self.is_replacement(i, &retired)?
+        {
+            if checked_path(root, &file.path)?.is_none() {
+                rename_exclusive(&retired, &path)?;
+            }
+            return Err(conflict().into());
+        }
+        let Some(backup) = checked_path(&self.dir, Path::new(&format!("saved-{i}")))? else {
+            return Ok(());
+        };
+        if let Some(current) = checked_path(root, &file.path)? {
+            if !file.replace || !self.is_replacement(i, &current)? {
+                return Err(conflict().into());
+            }
+            rename_exclusive(&current, &retired)?;
+            if !self.is_replacement(i, &retired)? {
+                rename_exclusive(&retired, &path)?;
+                return Err(conflict().into());
+            }
+        }
+        rename_exclusive(&backup, &path)?;
+        Ok(())
+    }
+
+    fn is_replacement(&self, i: usize, path: &Path) -> Result<bool> {
+        match self.plan.replacement_identity {
+            ReplacementIdentity::BytesOnly => return Ok(false),
+            ReplacementIdentity::Legacy => {}
+            ReplacementIdentity::HardLink => {
+                let Some(installed) = checked_file(&self.dir, &format!("installed-{i}"))? else {
+                    return Ok(false);
+                };
+                if !same_file::is_same_file(installed, path)? {
+                    return Ok(false);
+                }
+            }
+        }
+        self.matches_replacement_bytes(i, path)
+    }
+
+    fn matches_replacement_bytes(&self, i: usize, path: &Path) -> Result<bool> {
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Ok(false);
+        }
+        let Some(expected) = checked_file(&self.dir, &format!("next-{i}"))? else {
+            return Ok(false);
+        };
+        Ok(fs::read(expected)? == fs::read(path)?)
     }
 }
 
@@ -2378,6 +2823,86 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_matches_uuid_case_in_indexes_and_preserves_unrelated_data() {
+        const LOWER: &str = "abcdefab-0000-4000-8000-000000000001";
+        const UPPER: &str = "ABCDEFAB-0000-4000-8000-000000000001";
+        let temp = store();
+        let root = temp.path();
+        write_conversations(root, &[UPPER]);
+        let conn = Connection::open(root.join(INDEX_DB)).unwrap();
+        for (table, values) in [
+            ("conversation_summaries", "?1, '', 0"),
+            ("conversations_fts", "?1, 'value'"),
+            ("conversation_parents", "?1, ''"),
+        ] {
+            conn.execute(&format!("INSERT INTO {table} VALUES ({values})"), [LOWER])
+                .unwrap();
+        }
+        drop(conn);
+        let kept_proto = [summary_entry(FORK, false), vec![24, 1]].concat();
+        let removed_proto = [summary_entry(LOWER, false), summary_entry(LOWER, true)].concat();
+        let proto = [removed_proto.clone(), kept_proto.clone()].concat();
+        fs::write(root.join(DESKTOP_INDEX), &proto).unwrap();
+        let ids = BTreeSet::from([UPPER.to_owned()]);
+        assert_eq!(
+            session_index_subset(&proto, &ids, true).unwrap(),
+            removed_proto
+        );
+
+        let metadata = serde_json::json!({"conversations": {LOWER: {}, FORK: {"title": LOWER}}});
+        let recents = serde_json::json!({"/selected": LOWER, "/kept": FORK});
+        fs::write(root.join(METADATA), metadata.to_string()).unwrap();
+        fs::write(root.join(RECENTS), recents.to_string()).unwrap();
+        clean(
+            root,
+            DESKTOP_INDEX,
+            &[UPPER],
+            CleanOptions::default(),
+            || Ok(()),
+        )
+        .unwrap();
+
+        assert_rows(root, &[TARGET, FORK, NESTED]);
+        assert_eq!(fs::read(root.join(DESKTOP_INDEX)).unwrap(), kept_proto);
+        let read_json = |name| {
+            serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(name)).unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            read_json(METADATA),
+            serde_json::json!({"conversations": {FORK: {"title": LOWER}}})
+        );
+        assert_eq!(read_json(RECENTS), serde_json::json!({"/kept": FORK}));
+    }
+
+    #[test]
+    fn index_only_cleanup_preserves_artifacts_with_another_uuid_spelling() {
+        const LOWER: &str = "abcdefab-0000-4000-8000-000000000001";
+        const UPPER: &str = "ABCDEFAB-0000-4000-8000-000000000001";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_conversations(root, &[UPPER]);
+        let index = summary_entry(LOWER, false);
+        fs::write(root.join(CLI_INDEX), &index).unwrap();
+        let error = super::clean(
+            root,
+            CLI_INDEX,
+            ConfirmedTargets {
+                rows: &[(LOWER, true)],
+                approved: &BTreeSet::new(),
+                declined: &BTreeSet::new(),
+            },
+            CleanOptions::default(),
+            Scope::Selected,
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("different ID spelling"));
+        assert!(root.join(format!("conversations/{UPPER}.db")).is_file());
+        assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
+    }
+
+    #[test]
     fn removes_deleted_search_terms_from_disk() {
         let temp = store();
         let root = temp.path();
@@ -2850,6 +3375,159 @@ mod tests {
     }
 
     #[test]
+    fn recovery_preserves_a_new_index_with_identical_bytes_and_can_retry() {
+        let temp = store();
+        let root = temp.path();
+        let index = root.join(DESKTOP_INDEX);
+        let original = fs::read(&index).unwrap();
+        let filtered = summary_entry(FORK, false);
+        let replacements = [Replacement {
+            path: index.clone(),
+            original: original.clone(),
+            filtered: filtered.clone(),
+        }];
+        let stage = Stage::prepare(root, Vec::new(), &replacements, false).unwrap();
+        stage.apply(root, &replacements).unwrap();
+
+        let new_index = root.join("new-index");
+        fs::write(&new_index, &filtered).unwrap();
+        fs::rename(&new_index, &index).unwrap();
+        assert!(recover_locked(root, None)
+            .unwrap_err()
+            .to_string()
+            .contains("Newer data exists"));
+        assert_eq!(fs::read(&index).unwrap(), filtered);
+        assert_eq!(fs::read(stage.saved_file(0)).unwrap(), original);
+
+        rename_exclusive(&index, &new_index).unwrap();
+        recover_locked(root, None).unwrap();
+        assert_eq!(fs::read(&index).unwrap(), original);
+        assert_eq!(fs::read(new_index).unwrap(), filtered);
+        assert!(recovery_dirs(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn denied_hard_link_aborts_before_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let index = root.join(DESKTOP_INDEX);
+        fs::write(&index, b"original").unwrap();
+        let edit = Replacement {
+            path: index.clone(),
+            original: b"original".to_vec(),
+            filtered: Vec::new(),
+        };
+        let result = Stage::prepare_with_link(root, Vec::new(), &[edit], false, |_, _| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let denied = io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
+            #[cfg(windows)]
+            let denied = io::Error::from_raw_os_error(5);
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+            let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+            Err(denied)
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(index).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn unsupported_hard_links_allow_commit_and_preserve_both_versions_during_rollback() {
+        for committed in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let index = root.join(DESKTOP_INDEX);
+            let original = summary_entry(TARGET, false);
+            let filtered = Vec::new();
+            fs::write(&index, &original).unwrap();
+            let replacements = [Replacement {
+                path: index.clone(),
+                original: original.clone(),
+                filtered: filtered.clone(),
+            }];
+            let stage = Stage::prepare_with_link(root, Vec::new(), &replacements, false, |_, _| {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if committed {
+                    return Err(io::Error::from_raw_os_error(
+                        rustix::io::Errno::PERM.raw_os_error(),
+                    ));
+                }
+                #[cfg(windows)]
+                {
+                    Err(io::Error::from_raw_os_error(if committed { 1 } else { 50 }))
+                }
+                #[cfg(not(windows))]
+                Err(io::ErrorKind::Unsupported.into())
+            })
+            .unwrap();
+            let stage = Stage::load(&stage.dir).unwrap();
+            assert!(stage.plan.replacement_identity == ReplacementIdentity::BytesOnly);
+            stage.apply(root, &replacements).unwrap();
+            stage.verify_applied(root, &BTreeMap::new()).unwrap();
+            fs::write(&index, b"concurrent change").unwrap();
+            assert!(stage.verify_applied(root, &BTreeMap::new()).is_err());
+            fs::write(&index, &filtered).unwrap();
+            if committed {
+                stage.commit(None).unwrap();
+                recover_locked(root, None).unwrap();
+                assert_eq!(fs::read(&index).unwrap(), filtered);
+            } else {
+                let error = recover_locked(root, None).unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains("Cannot identify the live replacement"));
+                assert_eq!(fs::read(&index).unwrap(), filtered);
+                assert_eq!(fs::read(stage.saved_file(0)).unwrap(), original);
+                rename_exclusive(&index, &root.join("conflict-copy")).unwrap();
+                recover_locked(root, None).unwrap();
+                assert_eq!(fs::read(&index).unwrap(), original);
+            }
+            assert!(recovery_dirs(root).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn interrupted_legacy_cleanup_retries_receipt_promotion_and_purge() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let active = root.join(format!("{STAGE_PREFIX}123abc"));
+        fs::create_dir(&active).unwrap();
+        fs::write(active.join(PLAN), br#"{"has_index":false,"files":[]}"#).unwrap();
+        fs::write(active.join("committed"), []).unwrap();
+        let receipt = Receipt {
+            local_done: false,
+            ids: BTreeSet::from([TARGET.to_owned()]),
+            deleted_databases: BTreeSet::new(),
+            selected_ids: BTreeSet::new(),
+            options: CleanOptions::default(),
+        };
+        Stage::load(&active)
+            .unwrap()
+            .write_receipt(&receipt)
+            .unwrap();
+
+        let destination = root.join(format!("{RECEIPT_PREFIX}123abc"));
+        fs::write(&destination, b"previous receipt").unwrap();
+        let purge = root.join(format!("{PURGE_PREFIX}def456"));
+        fs::create_dir(&purge).unwrap();
+        let unrelated = root.join(format!("{PREPARE_PREFIX}ghi789"));
+        fs::create_dir(&unrelated).unwrap();
+
+        assert!(recover_locked(root, None).is_err());
+        assert!(active.join(RECEIPT).is_file());
+        assert_eq!(fs::read(&destination).unwrap(), b"previous receipt");
+        rename_exclusive(&destination, &root.join("previous-receipt")).unwrap();
+        recover_locked(root, None).unwrap();
+        assert_eq!(
+            receipts(root).unwrap().as_slice(),
+            std::slice::from_ref(&destination)
+        );
+        assert_eq!(Receipt::read(&destination).unwrap().ids, receipt.ids);
+        assert!(recovery_dirs(root).unwrap().is_empty());
+        assert!(unrelated.is_dir());
+    }
+
+    #[test]
     fn cleanup_preserves_an_index_updated_after_it_was_read() {
         let temp = store();
         let root = temp.path();
@@ -2876,6 +3554,145 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), updated);
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert!(root.join("brain").join(TARGET).is_dir());
+        assert!(recovery_dirs(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cleanup_preserves_a_sidecar_event_reassigned_after_it_was_read() {
+        let temp = store();
+        let root = temp.path();
+        let event = root.join("sidecar_data/plugin/panel/events/one.json");
+        fs::create_dir_all(event.parent().unwrap()).unwrap();
+        fs::write(&event, sidecar_event(TARGET, "", 0)).unwrap();
+        let updated = sidecar_event(FORK, "", 0);
+        let checks = Cell::new(0);
+        let error = clean(
+            root,
+            DESKTOP_INDEX,
+            &[TARGET],
+            CleanOptions::default(),
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    fs::write(&event, &updated)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("changed during cleanup"));
+        assert_eq!(fs::read_to_string(event).unwrap(), updated);
+        assert_rows(root, &[TARGET, FORK, NESTED]);
+        assert!(root.join("brain").join(TARGET).is_dir());
+        assert!(recovery_dirs(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cleanup_rolls_back_if_a_summary_database_appears_before_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_conversations(root, &[TARGET]);
+        let index = summary_entry(TARGET, false);
+        fs::write(root.join(CLI_INDEX), &index).unwrap();
+        let checks = Cell::new(0);
+        let error = clean(root, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                let database = Connection::open(root.join(INDEX_DB))?;
+                database.execute("CREATE TABLE concurrent_write (message TEXT)", [])?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("Summary database appeared"));
+        assert!(root.join(INDEX_DB).is_file());
+        assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
+        assert!(root.join(format!("conversations/{TARGET}.db")).is_file());
+        assert!(recovery_dirs(root).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_check_uses_the_file_opened_by_sqlite() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join(INDEX_DB);
+        let db = Connection::open(&path).unwrap();
+        fs::rename(&path, root.join("retired.db")).unwrap();
+        File::create_new(&path).unwrap();
+        let current_path_identity = index_identity(&path).unwrap();
+        let error = require_current_index(&root, Some((&db, &current_path_identity))).unwrap_err();
+        assert!(error.to_string().contains("Summary database changed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_check_preserves_the_write_lock_for_other_processes() {
+        const PROBE: &str = "ANTI_POWER_INDEX_LOCK_TEST_PATH";
+        const LOCK_CONFIRMED: i32 = 17;
+        if let Some(path) = std::env::var_os(PROBE) {
+            let mut db =
+                Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+            db.busy_timeout(Duration::ZERO).unwrap();
+            let error = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            std::process::exit(LOCK_CONFIRMED);
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join(INDEX_DB);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE fixture (id INTEGER)")
+            .unwrap();
+        let (mut db, identity) = open_index_with_identity(&root).unwrap().unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        require_current_index(&root, Some((&tx, &identity))).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "commands::antigravity_clean::tests::index_check_preserves_the_write_lock_for_other_processes"])
+            .env(PROBE, path)
+            .output().unwrap();
+        assert_eq!(child.status.code(), Some(LOCK_CONFIRMED), "{child:?}");
+        tx.rollback().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_rolls_back_if_an_open_summary_database_is_replaced() {
+        let temp = store();
+        let root = temp.path();
+        let summary = root.join(INDEX_DB);
+        let retired = root.join("retired-summary.db");
+        let original_index = fs::read(root.join(DESKTOP_INDEX)).unwrap();
+        let checks = Cell::new(0);
+        let error = clean(
+            root,
+            DESKTOP_INDEX,
+            &[TARGET],
+            CleanOptions::default(),
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 {
+                    rename_exclusive(&summary, &retired)?;
+                    fs::write(&summary, b"replacement summary database")?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Summary database changed"));
+        assert_eq!(fs::read(summary).unwrap(), b"replacement summary database");
+        assert!(retired.is_file());
+        assert_eq!(fs::read(root.join(DESKTOP_INDEX)).unwrap(), original_index);
+        assert!(root.join(format!("conversations/{TARGET}.db")).is_file());
         assert!(recovery_dirs(root).unwrap().is_empty());
     }
 
@@ -2988,6 +3805,94 @@ mod tests {
     }
 
     #[test]
+    fn matching_receipts_only_redact_ide_records_for_sessions_removed_in_selected_stores() {
+        const REMOTE: &str = "00000000-0000-4000-8000-000000000004";
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app = home.join(".gemini/antigravity");
+        let cli = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&cli).unwrap();
+        fs::rename(store().keep(), &app).unwrap();
+        let conn = Connection::open(cli.join(INDEX_DB)).unwrap();
+        conn.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, nesting_depth INTEGER)").unwrap();
+        for (id, parent, depth) in [(TARGET, "", 0), (NESTED, TARGET, 1), (REMOTE, TARGET, 1)] {
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, parent, depth],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let cache = app.join("sidecar_data/usage-monitor/panel/data/trajectory_usage_cache.json");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let record = serde_json::json!({"appSource": "ide", "title": "private title", "steps": [{"turnPrompt": "private prompt"}]});
+        fs::write(
+            &cache,
+            serde_json::json!({TARGET: record, NESTED: record, REMOTE: record}).to_string(),
+        )
+        .unwrap();
+        let session = |root: &Path, provider: &str, index_only| SessionRef {
+            provider_id: provider.into(),
+            session_id: TARGET.into(),
+            source_path: root.join(format!("conversations/{TARGET}.db")),
+            index_only,
+        };
+        let selected = [session(&app, DESKTOP, false)];
+        let matching = session(&cli, CLI, true);
+        let mut preview = DeletePreview::default();
+        preview
+            .selected_children
+            .insert(app.clone(), BTreeSet::from([NESTED.to_owned()]));
+        preview.matching_indexes.push(matching);
+        preview.matching_ids.insert(
+            cli.clone(),
+            BTreeSet::from([TARGET.to_owned(), NESTED.to_owned()]),
+        );
+        preview
+            .full_ids
+            .extend([TARGET.to_owned(), NESTED.to_owned()]);
+        let confirmed = Cell::new(false);
+        let (report, cleaned) = super::delete_with_indexes(
+            home,
+            &selected,
+            &preview,
+            CleanOptions {
+                usage_monitor: true,
+                ..Default::default()
+            },
+            || Ok(()),
+            &|root, ids, indexes| {
+                assert_eq!(root, cli);
+                assert_eq!(ids, &BTreeSet::from([REMOTE.to_owned()]));
+                assert!(indexes);
+                confirmed.set(true);
+                Ok(())
+            },
+        );
+        assert!(confirmed.get());
+        assert_eq!(report.errors, [None]);
+        assert!(report.recovery.warnings.is_empty());
+        assert_eq!(cleaned, BTreeSet::from([app, cli.clone()]));
+        let receipt = Receipt::read(&receipts(&cli).unwrap()[0]).unwrap();
+        assert_eq!(
+            receipt.ids,
+            BTreeSet::from([TARGET.to_owned(), NESTED.to_owned(), REMOTE.to_owned()])
+        );
+        assert_eq!(
+            receipt.selected_ids,
+            BTreeSet::from([TARGET.to_owned(), NESTED.to_owned()])
+        );
+        let warnings = replay_extras(home, &cli, false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let after: serde_json::Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        assert_eq!(after[REMOTE], record);
+        for id in [TARGET, NESTED] {
+            assert_ne!(after[id]["title"], record["title"]);
+        }
+    }
+
+    #[test]
     fn selected_index_only_placeholder_can_gain_data_during_cleanup() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
@@ -3059,7 +3964,7 @@ mod tests {
                 declined: &BTreeSet::new(),
             },
             CleanOptions::default(),
-            Scope::MatchingIndexes,
+            Scope::MatchingIndexes(&BTreeSet::from([TARGET.to_owned()])),
             || {
                 checks.set(checks.get() + 1);
                 if checks.get() == 3 {
@@ -3397,7 +4302,12 @@ mod tests {
             fs::create_dir_all(panel.join(folder)).unwrap();
         }
         let events = panel.join("events");
+        const MIXED: &str = "abcdef00-0000-4000-8000-000000000001";
+        write_conversations(root, &[MIXED]);
+        let upper = MIXED.to_ascii_uppercase();
+        assert_ne!(upper, MIXED);
         fs::write(events.join("target.json"), sidecar_event(TARGET, "", 0)).unwrap();
+        fs::write(events.join("upper.json"), sidecar_event(&upper, "", 0)).unwrap();
         fs::write(events.join("nested.json"), sidecar_event(TARGET, TARGET, 1)).unwrap();
         fs::write(events.join("fork.json"), sidecar_event(TARGET, TARGET, 0)).unwrap();
         fs::write(events.join("other.json"), sidecar_event(FORK, "", 0)).unwrap();
@@ -3411,14 +4321,14 @@ mod tests {
         let log = panel.join("logs/sidecar.log");
         fs::write(
             &log,
-            format!("start\nloading {TARGET}\nloading {NESTED}\nloading {FORK}\n"),
+            format!("start\nloading {TARGET}\nloading {upper}\nloading {NESTED}\nloading {FORK}\n"),
         )
         .unwrap();
 
         clean(
             root,
             DESKTOP_INDEX,
-            &[TARGET],
+            &[TARGET, MIXED],
             CleanOptions::default(),
             || Ok(()),
         )
@@ -3789,7 +4699,10 @@ mod tests {
         let preview = magpie_probes::preview(root.clone()).unwrap();
         assert_eq!(preview.ids, [TARGET]);
 
+        let write_during_staging = Cell::new(false);
+        let writer = fs::OpenOptions::new().append(true).open(&empty).unwrap();
         let attempt = || {
+            let checks = Cell::new(0);
             super::clean(
                 &root,
                 CLI_INDEX,
@@ -3800,7 +4713,13 @@ mod tests {
                 },
                 CleanOptions::default(),
                 Scope::MagpieProbes,
-                || Ok(()),
+                || {
+                    checks.set(checks.get() + 1);
+                    if write_during_staging.get() && checks.get() == 3 {
+                        (&writer).write_all(b"late data")?;
+                    }
+                    Ok(())
+                },
             )
         };
         let update = |steps: u8| {
@@ -3814,6 +4733,29 @@ mod tests {
         update(1);
         assert!(attempt().is_err() && empty.exists());
         update(0);
+        let history_path = root.join(HISTORY);
+        let original_history = fs::read(&history_path).unwrap();
+        let escaped_target = TARGET.replacen('0', r"\u0030", 1);
+        fs::write(
+            &history_path,
+            format!("{{\"conversationId\":\"{escaped_target}\"}}\n"),
+        )
+        .unwrap();
+        assert!(attempt().is_err() && empty.exists());
+        fs::write(&history_path, original_history).unwrap();
+
+        let original_db = fs::read(&empty).unwrap();
+        write_during_staging.set(true);
+        assert!(attempt()
+            .unwrap_err()
+            .to_string()
+            .contains("Magpie probe changed"));
+        assert_eq!(
+            fs::read(&empty).unwrap(),
+            [original_db.as_slice(), b"late data"].concat()
+        );
+        fs::write(&empty, original_db).unwrap();
+        write_during_staging.set(false);
         attempt().unwrap();
 
         assert!(!empty.exists() && real.exists());
@@ -3998,5 +4940,33 @@ mod tests {
         let error = stage.restore(root).unwrap_err().to_string();
         assert!(error.contains("Newer data exists"));
         assert!(db.is_file());
+    }
+
+    #[test]
+    fn recovery_restores_unrelated_files_when_a_parent_is_missing_and_retries() {
+        let temp = store();
+        let root = temp.path();
+        let db = root.join(format!("conversations/{TARGET}.db"));
+        let recents = root.join(RECENTS);
+        let original = fs::read(&recents).unwrap();
+        let replacements = [Replacement {
+            path: recents.clone(),
+            original: original.clone(),
+            filtered: b"{}".to_vec(),
+        }];
+        let stage = Stage::prepare(root, vec![db.clone()], &replacements, false).unwrap();
+        stage.apply(root, &replacements).unwrap();
+        rename_exclusive(&root.join("cache"), &root.join("old-cache")).unwrap();
+
+        assert!(recover_locked(root, None).is_err());
+        assert!(db.is_file());
+        assert_eq!(fs::read(stage.saved_file(1)).unwrap(), original);
+        fs::create_dir(root.join("cache")).unwrap();
+        recover_locked(root, None).unwrap();
+        assert_eq!(fs::read(recents).unwrap(), original);
+        assert_eq!(
+            fs::read(root.join("old-cache/last_conversations.json")).unwrap(),
+            b"{}"
+        );
     }
 }

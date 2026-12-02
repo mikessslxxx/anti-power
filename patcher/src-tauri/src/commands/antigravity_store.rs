@@ -16,17 +16,30 @@ pub(super) const APP_DATA: &str = "AppData/Roaming/Antigravity";
 pub(super) const APP_DATA: &str = ".config/Antigravity";
 
 pub(super) fn roots(home: &Path, provider_id: &str) -> io::Result<Vec<PathBuf>> {
-    store_roots(home, provider_id, ProfileScan::Listing)
+    listing_roots(home, provider_id, &mut Vec::new())
+}
+
+pub(super) fn listing_roots(
+    home: &Path,
+    provider_id: &str,
+    warnings: &mut Vec<String>,
+) -> io::Result<Vec<PathBuf>> {
+    store_roots(home, provider_id, ProfileScan::Listing, warnings)
 }
 
 pub(super) fn strict_roots(home: &Path, provider_id: &str) -> io::Result<Vec<PathBuf>> {
-    store_roots(home, provider_id, ProfileScan::RequireAll)
+    store_roots(home, provider_id, ProfileScan::RequireAll, &mut Vec::new())
 }
 
 // Linked profiles are outside ledger discovery, but inaccessible directories need a retry
 pub(super) fn ledger_roots(home: &Path) -> io::Result<Vec<PathBuf>> {
     let mut stores = roots(home, DESKTOP)?;
-    stores.extend(store_roots(home, CLI, ProfileScan::FindLedgers)?);
+    stores.extend(store_roots(
+        home,
+        CLI,
+        ProfileScan::FindLedgers,
+        &mut Vec::new(),
+    )?);
     Ok(stores)
 }
 
@@ -37,68 +50,105 @@ enum ProfileScan {
     RequireAll,
 }
 
-fn store_roots(home: &Path, provider_id: &str, scan: ProfileScan) -> io::Result<Vec<PathBuf>> {
-    let strict = scan == ProfileScan::RequireAll;
+fn store_roots(
+    home: &Path,
+    provider_id: &str,
+    scan: ProfileScan,
+    warnings: &mut Vec<String>,
+) -> io::Result<Vec<PathBuf>> {
     let gemini = home.join(".gemini");
     match provider_id {
-        DESKTOP => Ok(vec![gemini.join("antigravity")]),
-        CLI => {
-            let mut roots = vec![gemini.join("antigravity-cli")];
-            let profiles = match resolve_path(home, Path::new(".cc-switch/agy"), true) {
-                Ok(Some(path)) => path,
-                Ok(None) => return Ok(roots),
-                Err(error) if !strict && error.kind() == io::ErrorKind::InvalidData => {
-                    return Ok(roots);
-                }
-                Err(error) => return Err(error),
-            };
-            let entries = match fs::read_dir(profiles) {
-                Ok(entries) => entries,
-                // CC Switch profiles are optional, so a missing directory is not an error
-                Err(error)
-                    if error.kind() == io::ErrorKind::NotFound
-                        || (!strict && error.kind() == io::ErrorKind::NotADirectory) =>
-                {
-                    return Ok(roots);
-                }
-                Err(error) => return Err(error),
-            };
-            for entry in entries {
-                let entry = entry?;
-                let kind = entry.file_type()?;
-                if strict && kind.is_symlink() {
-                    return Err(io::Error::other(format!(
-                        "Cannot inspect linked profile: {}",
-                        entry.path().display()
-                    )));
-                }
-                if !kind.is_dir() {
-                    continue;
-                }
-                let root = entry.path().join("antigravity-cli");
-                match fs::symlink_metadata(&root) {
-                    Ok(meta) if meta.is_dir() => roots.push(root),
-                    Ok(_) if !strict => {}
-                    Ok(_) => {
-                        return Err(io::Error::other(format!(
-                            "Invalid profile store: {}",
-                            root.display()
-                        )));
-                    }
-                    Err(error)
-                        if scan == ProfileScan::Listing
-                            || error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            roots[1..].sort();
-            Ok(roots)
+        DESKTOP => return Ok(vec![session_store_path(gemini.join("antigravity"))?]),
+        CLI => {}
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unknown Antigravity session source",
+            ))
         }
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Unknown Antigravity session source",
+    }
+    let mut roots = vec![session_store_path(gemini.join("antigravity-cli"))?];
+    let relative = Path::new(".cc-switch/agy");
+    let entries = match resolve_path(home, relative, true)
+        .and_then(|path| path.map(fs::read_dir).transpose())
+    {
+        Ok(Some(entries)) => entries,
+        Ok(None) => return Ok(roots),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || (scan == ProfileScan::FindLedgers
+                    && error.kind() == io::ErrorKind::InvalidData) =>
+        {
+            return Ok(roots);
+        }
+        Err(error) if scan == ProfileScan::Listing => {
+            warnings.push(format!("{}: {error}", home.join(relative).display()));
+            return Ok(roots);
+        }
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if scan == ProfileScan::Listing => {
+                warnings.push(format!("{}: {error}", home.join(relative).display()));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match profile_store(entry, scan) {
+            Ok(Some(path)) => roots.push(path),
+            Ok(None) => {}
+            Err(error) if scan == ProfileScan::Listing => warnings.push(error.to_string()),
+            Err(error) => return Err(error),
+        }
+    }
+    roots[1..].sort();
+    Ok(roots)
+}
+
+fn profile_store(entry: fs::DirEntry, scan: ProfileScan) -> io::Result<Option<PathBuf>> {
+    let kind = entry.file_type().map_err(|error| {
+        io::Error::new(error.kind(), format!("{}: {error}", entry.path().display()))
+    })?;
+    if scan == ProfileScan::RequireAll && kind.is_symlink() {
+        return Err(io::Error::other(format!(
+            "Cannot inspect linked profile: {}",
+            entry.path().display()
+        )));
+    }
+    if !kind.is_dir() {
+        return Ok(None);
+    }
+    let root = entry.path().join("antigravity-cli");
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.is_dir() => session_store_path(root).map(Some),
+        Ok(meta) if meta.is_symlink() && scan != ProfileScan::RequireAll => Ok(None),
+        Ok(_) if scan == ProfileScan::FindLedgers => Ok(None),
+        Ok(_) => Err(io::Error::other(format!(
+            "Invalid profile store: {}",
+            root.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{}: {error}", root.display()),
         )),
     }
+}
+
+// The viewer returns this path over JSON to select data for deletion
+fn session_store_path(root: PathBuf) -> io::Result<PathBuf> {
+    if root.to_str().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Session store path cannot be represented as Unicode: {}",
+                root.display()
+            ),
+        ));
+    }
+    Ok(root)
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -130,8 +180,11 @@ pub(super) fn locate(
     Ok((root, id.to_owned()))
 }
 
-pub(super) fn checked_file(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
-    let path = checked_path(root, Path::new(name))?;
+pub(super) fn checked_file(
+    root: &Path,
+    relative: &(impl AsRef<Path> + ?Sized),
+) -> io::Result<Option<PathBuf>> {
+    let path = checked_path(root, relative.as_ref())?;
     if let Some(file) = &path {
         if !fs::symlink_metadata(file)?.is_file() {
             return Err(io::Error::new(
@@ -179,4 +232,63 @@ fn resolve_path(
         io::ErrorKind::InvalidInput,
         "Invalid store path",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_address_a_different_store_through_a_lossy_profile_name() {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = PathBuf::from(std::ffi::OsString::from_vec(
+            b"profiles/\xff/antigravity-cli".to_vec(),
+        ));
+        let other = PathBuf::from(invalid.to_string_lossy().as_ref());
+        assert_ne!(invalid, other);
+        assert!(session_store_path(invalid).is_err());
+        assert_eq!(session_store_path(other.clone()).unwrap(), other);
+    }
+
+    #[test]
+    fn lists_usable_cli_stores_when_a_profile_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let main = home.join(".gemini/antigravity-cli");
+        let profiles = home.join(".cc-switch/agy");
+        let good = profiles.join("good/antigravity-cli");
+        let broken = profiles.join("broken/antigravity-cli");
+        fs::create_dir_all(&good).unwrap();
+        fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        fs::write(&broken, b"not a store").unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(
+            listing_roots(home, CLI, &mut warnings).unwrap(),
+            [main.clone(), good]
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(broken.to_str().unwrap()));
+        assert!(strict_roots(home, CLI).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions = fs::metadata(&profiles).unwrap().permissions();
+            fs::set_permissions(&profiles, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read_dir(&profiles).is_err() {
+                warnings.clear();
+                assert_eq!(
+                    listing_roots(home, CLI, &mut warnings).unwrap(),
+                    std::slice::from_ref(&main)
+                );
+                assert!(!warnings.is_empty());
+                let id = "aaaaaaaa-0000-4000-8000-000000000001";
+                let source = main.join("conversations").join(format!("{id}.db"));
+                assert_eq!(locate(home, CLI, &source).unwrap().0, main);
+                assert!(strict_roots(home, CLI).is_err());
+            }
+            fs::set_permissions(profiles, permissions).unwrap();
+        }
+    }
 }

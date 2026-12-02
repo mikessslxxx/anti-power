@@ -1,6 +1,6 @@
 //! Install the upstream Usage Monitor release into the Antigravity plugin directory
 
-use super::antigravity_store::checked_path;
+use super::antigravity_store::{checked_file, checked_path};
 use super::{plugin_links, vscode_quota_patch};
 use serde::Serialize;
 use serde_json::Value;
@@ -15,6 +15,7 @@ const NAME: &str = "usage-monitor";
 const RELEASE: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest/download/usage-monitor.zip";
 const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
 const EXTRACT_LIMIT: u64 = 64 * 1024 * 1024;
+const MEMBER_LIMIT: usize = 8192;
 const INSTALL_PREFIX: &str = ".usage-monitor-install-";
 const UNINSTALL_PREFIX: &str = ".usage-monitor-uninstall-";
 const STAGE_SUFFIX_LEN: usize = 12;
@@ -35,7 +36,7 @@ pub struct PluginStatus {
 }
 
 fn version(dir: &Path) -> Result<String> {
-    let path = checked_path(dir, Path::new("plugin.json"))?.ok_or("Missing plugin manifest")?;
+    let path = checked_file(dir, Path::new("plugin.json"))?.ok_or("Missing plugin manifest")?;
     let manifest: Value = serde_json::from_slice(&fs::read(path)?)?;
     if manifest["name"] != NAME {
         return Err("The folder belongs to a different plugin".into());
@@ -110,22 +111,31 @@ fn plugins_dir(home: &Path) -> Result<PathBuf> {
     Ok(home.join(relative))
 }
 
-fn change_lock(plugins: &Path) -> Result<fs::File> {
-    let config = plugins.parent().ok_or("Missing config folder")?;
-    let name = ".anti-power-usage-monitor.lock";
-    checked_path(config, Path::new(name))?;
+pub(super) fn lock_file(root: &Path, relative: &Path) -> Result<fs::File> {
+    checked_file(root, relative)?;
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(config.join(name))?;
+        .open(root.join(relative))?;
+    if !lock.metadata()?.is_file() {
+        return Err("Invalid lock file".into());
+    }
     lock.lock()?;
     Ok(lock)
 }
 
+fn change_lock(plugins: &Path) -> Result<fs::File> {
+    let config = plugins.parent().ok_or("Missing config folder")?;
+    lock_file(config, Path::new(".anti-power-usage-monitor.lock"))
+}
+
 fn unpack(bytes: &[u8], stage: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    if archive.len() > MEMBER_LIMIT {
+        return Err("Release contains too many archive members".into());
+    }
     let mut remaining = EXTRACT_LIMIT;
     for i in 0..archive.len() {
         let member = archive.by_index(i)?;
@@ -197,7 +207,7 @@ fn remove_stage(path: &Path) -> io::Result<()> {
 }
 
 fn sweep_stale(plugins: &Path) {
-    let Ok(entries) = fs::read_dir(plugins) else {
+    let (Some(config), Ok(entries)) = (plugins.parent(), fs::read_dir(plugins)) else {
         return;
     };
     for entry in entries.flatten() {
@@ -215,6 +225,9 @@ fn sweep_stale(plugins: &Path) {
         let path = entry.path();
         if fs::symlink_metadata(path.join(STAGE_MARKER)).is_ok_and(|m| m.is_file() && m.len() == 0)
         {
+            if name.starts_with(UNINSTALL_PREFIX) && save_retired(&path, config).is_err() {
+                continue;
+            }
             let _ = remove_stage(&path);
         }
     }
@@ -247,28 +260,54 @@ fn refresh_links(home: &Path) -> Result<PluginStatus> {
     Ok(status(home))
 }
 
+fn has_local_files(dir: &Path) -> io::Result<bool> {
+    Ok(checked_path(dir, Path::new(".git"))?.is_some()
+        || checked_path(dir, Path::new("sidecars/panel/.data"))?.is_some())
+}
+
+fn save_retired(retired: &Path, config: &Path) -> Result<Option<PathBuf>> {
+    let Some(dir) = checked_path(retired, Path::new(NAME))? else {
+        return Ok(None);
+    };
+    if !has_local_files(&dir)? {
+        return Ok(None);
+    }
+    let backup = tempfile::Builder::new()
+        .prefix("usage-monitor-backup-")
+        .tempdir_in(config)?;
+    let saved = backup.path().join(NAME);
+    fs::rename(dir, &saved)?;
+    Ok(Some(backup.keep().join(NAME)))
+}
+
 fn uninstall(home: &Path) -> Result<PluginStatus> {
     let plugins = plugins_dir(home)?;
     let _lock = change_lock(&plugins)?;
     sweep_stale(&plugins);
     if installed(home)?.is_some() {
         let dir = plugins.join(NAME);
-        if checked_path(&dir, Path::new(".git"))?.is_some()
-            || checked_path(&dir, Path::new("sidecars/panel/.data"))?.is_some()
-        {
-            let backup = tempfile::Builder::new()
-                .prefix("usage-monitor-backup-")
-                .tempdir_in(plugins.parent().ok_or("Missing config folder")?)?;
-            let saved = backup.path().join(NAME);
-            fs::rename(dir, &saved)?;
-            let _ = backup.keep();
-            let mut result = status(home);
-            result.saved_folder = Some(saved.display().to_string());
-            return Ok(result);
-        }
+        let config = plugins.parent().ok_or("Missing config folder")?;
         let retired = plugin_stage(&plugins, UNINSTALL_PREFIX)?;
-        fs::rename(dir, retired.path().join(NAME))?;
-        let _ = remove_stage(&retired.keep());
+        fs::rename(&dir, retired.path().join(NAME))?;
+        let retired = retired.keep();
+        let saved = match save_retired(&retired, config) {
+            Ok(saved) => saved,
+            Err(error) => {
+                if let Err(restore) = fs::rename(retired.join(NAME), &dir) {
+                    return Err(format!(
+                        "{error}. Could not restore Usage Monitor: {restore}. Files remain in {}",
+                        retired.display()
+                    )
+                    .into());
+                }
+                let _ = remove_stage(&retired);
+                return Err(error);
+            }
+        };
+        let _ = remove_stage(&retired);
+        let mut result = status(home);
+        result.saved_folder = saved.map(|path| path.display().to_string());
+        return Ok(result);
     }
     Ok(status(home))
 }
@@ -278,6 +317,7 @@ async fn download() -> std::result::Result<Vec<u8>, String> {
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(120))
         .user_agent("Anti-Power")
         .build()
         .map_err(|e| e.to_string())?;
@@ -297,6 +337,14 @@ async fn download() -> std::result::Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn status_if_installed(home: &Path) -> Result<Option<PluginStatus>> {
+    let Some(plugins) = checked_path(home, Path::new(PLUGINS))? else {
+        return Ok(None);
+    };
+    let _lock = change_lock(&plugins)?;
+    Ok(installed(home)?.map(|_| status(home)))
+}
+
 fn home_dir() -> std::result::Result<PathBuf, String> {
     std::env::home_dir().ok_or_else(|| "Cannot find the home directory".into())
 }
@@ -309,8 +357,14 @@ pub fn plugin_status() -> std::result::Result<PluginStatus, String> {
 #[tauri::command]
 pub async fn install_plugin() -> std::result::Result<PluginStatus, String> {
     let home = home_dir()?;
-    if installed(&home).map_err(|e| e.to_string())?.is_some() {
-        return Ok(status(&home));
+    let existing_home = home.clone();
+    if let Some(current) = tauri::async_runtime::spawn_blocking(move || {
+        status_if_installed(&existing_home).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??
+    {
+        return Ok(current);
     }
     let bytes = download().await?;
     tauri::async_runtime::spawn_blocking(move || install(&home, &bytes).map_err(|e| e.to_string()))
@@ -576,6 +630,82 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_uninstall_preserves_retired_local_data() {
+        let home = tempfile::tempdir().unwrap();
+        let release = archive("usage-monitor/LICENSE");
+        install(home.path(), &release).unwrap();
+        let plugins = plugins_dir(home.path()).unwrap();
+        let retired = plugin_stage(&plugins, UNINSTALL_PREFIX).unwrap().keep();
+        let history = retired.join(NAME).join("sidecars/panel/.data/history");
+        fs::rename(plugins.join(NAME), retired.join(NAME)).unwrap();
+        fs::create_dir(history.parent().unwrap()).unwrap();
+        fs::write(&history, "local data").unwrap();
+
+        install(home.path(), &release).unwrap();
+        let config = plugins.parent().unwrap();
+        let saved = fs::read_dir(config)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("usage-monitor-backup-")
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(saved.path().join(NAME).join("sidecars/panel/.data/history"))
+                .unwrap(),
+            "local data"
+        );
+        assert!(!retired.exists());
+    }
+
+    #[test]
+    fn simultaneous_installs_publish_one_complete_plugin() {
+        let home = tempfile::tempdir().unwrap();
+        let release = archive("usage-monitor/LICENSE");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    assert_eq!(
+                        install(home.path(), &release)
+                            .unwrap()
+                            .installed_version
+                            .as_deref(),
+                        Some("1.5.3")
+                    );
+                });
+            }
+        });
+        let plugins = plugins_dir(home.path()).unwrap();
+        assert_eq!(fs::read_dir(plugins).unwrap().count(), 1);
+        assert!(status_if_installed(home.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn archive_member_limit_applies_to_empty_files() {
+        let stage = tempfile::tempdir().unwrap();
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..=MEMBER_LIMIT {
+            writer
+                .start_file(
+                    format!("usage-monitor/{index}"),
+                    SimpleFileOptions::default(),
+                )
+                .unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        assert_eq!(
+            unpack(&bytes, stage.path()).unwrap_err().to_string(),
+            "Release contains too many archive members"
+        );
+        assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn detects_upstream_and_local_vscode_overlay_modules() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
@@ -657,6 +787,7 @@ mod tests {
         let root = staging.path().join(NAME);
         let script = r#"
             import assert from 'node:assert/strict';
+            import { execFileSync } from 'node:child_process';
             import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
             import fsPromises from 'node:fs/promises';
             import { syncBuiltinESMExports } from 'node:module';
@@ -727,28 +858,28 @@ mod tests {
             assertUnpatched();
             rmSync(dest, { recursive: true });
 
-            // A write failure after the first patched file must reach the upstream updater
+            // A rename failure after the first patched file must reach the upstream updater
             const hook = hooks.find(hook => hook.path === 'backend/plugin-updater.mjs');
             const harness = join(assets, '../backend/update-hook-test.mjs');
             writeFileSync(harness, `export async function update(extractedRoot) { ${hook.code} }`);
             const { update } = await import(pathToFileURL(harness));
-            const write = fsPromises.writeFile;
-            const fault = mock.method(fsPromises, 'writeFile', (file, ...args) => {
-                if (basename(file) === 'main.mjs') throw new Error('staging write failed');
-                return write(file, ...args);
+            const rename = fsPromises.rename;
+            const fault = mock.method(fsPromises, 'rename', (from, to) => {
+                if (basename(to) === 'main.mjs') throw new Error('staging rename failed');
+                return rename(from, to);
             });
             syncBuiltinESMExports();
             try {
-                await assert.rejects(update(root), /staging write failed/);
-                assert.notDeepEqual(readFileSync(join(updatePanel, 'app.js')), original[0]);
+                await assert.rejects(update(root), /staging rename failed/);
+                assertUnpatched();
+                assert.equal(existsSync(dest), false);
             } finally {
                 fault.mock.restore();
                 syncBuiltinESMExports();
             }
-            hooks.forEach((hook, i) => writeFileSync(join(updatePanel, hook.path), original[i]));
-            rmSync(dest, { recursive: true });
             rmSync(harness);
             assert.equal(await prepareUpdate(root), true);
+            for (const { path } of hooks) execFileSync(process.execPath, ['--check', join(updatePanel, path)]);
             const backend = join(root, 'sidecars/panel/backend');
             if (existsSync(join(backend, 'vscode-host-support.mjs'))) {
                 process.env.USAGE_MONITOR_DATA_DIR = join(root, 'test-data');
@@ -766,6 +897,9 @@ mod tests {
             .args(["--input-type=module", "-e", script])
             .arg(installed.join("anti-power"))
             .arg(&root)
+            .env("HOME", temp.path())
+            .env("USERPROFILE", temp.path())
+            .current_dir(temp.path())
             .status()
             .unwrap();
         assert!(check.success());

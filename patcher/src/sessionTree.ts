@@ -33,6 +33,7 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
     if (!known || (known.indexOnly && !row.indexOnly)) byId.set(key, row);
   }
   const owner = new Map<T, T>();
+  const children = new Map<T, T[]>();
   const rootOf = (row: T): T => {
     let current = row;
     for (let next = owner.get(current); next; next = owner.get(current)) current = next;
@@ -46,6 +47,9 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
       // Skip links that would close a cycle
       if (found && rootOf(found) !== row) {
         owner.set(row, found);
+        const siblings = children.get(found);
+        if (siblings) siblings.push(row);
+        else children.set(found, [row]);
         break;
       }
     }
@@ -59,6 +63,8 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
     return id ? { id, session, isParent } : null;
   }
 
+  const childrenOf = (row: T): readonly T[] => children.get(row) ?? [];
+
   function families(matches: ReadonlySet<T>): Family<T>[] {
     const visible = new Set<T>();
     for (const match of matches) {
@@ -67,29 +73,39 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
       }
     }
     const byRoot = new Map<T, Family<T>>();
-    const children = new Map<T, T[]>();
+    const roots = new Map<T, T>();
     for (const row of rows) {
       if (!visible.has(row)) continue;
-      const root = rootOf(row);
+      let ancestor = row;
+      const path: T[] = [];
+      for (let parent = owner.get(ancestor); parent && !roots.has(ancestor); parent = owner.get(ancestor)) {
+        path.push(ancestor);
+        ancestor = parent;
+      }
+      const root = roots.get(ancestor) ?? ancestor;
+      for (const member of path) roots.set(member, root);
       // The first visible row is the family's most recent activity
       if (!byRoot.has(root)) byRoot.set(root, { root, lastActiveAt: row.lastActiveAt, members: [] });
-      const parent = owner.get(row);
-      if (!parent) continue;
-      const siblings = children.get(parent);
-      if (siblings) siblings.push(row);
-      else children.set(parent, [row]);
     }
-    function visit(family: Family<T>, parent: T, depth: number) {
-      for (const child of children.get(parent) ?? []) {
-        family.members.push({ row: child, depth });
-        visit(family, child, depth + 1);
+    for (const family of byRoot.values()) {
+      const stack: Family<T>['members'] = [];
+      function pushChildren(parent: T, depth: number) {
+        const siblings = childrenOf(parent);
+        for (let i = siblings.length - 1; i >= 0; i--) {
+          const row = siblings[i];
+          if (visible.has(row)) stack.push({ row, depth });
+        }
+      }
+      pushChildren(family.root, 1);
+      for (let member = stack.pop(); member; member = stack.pop()) {
+        family.members.push(member);
+        pushChildren(member.row, member.depth + 1);
       }
     }
-    for (const family of byRoot.values()) visit(family, family.root, 1);
     return [...byRoot.values()];
   }
 
-  return { ownerOf, families };
+  return { ownerOf, childrenOf, families };
 }
 
 // Stable tone index for an agent name

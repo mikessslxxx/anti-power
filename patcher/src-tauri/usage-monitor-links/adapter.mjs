@@ -1,9 +1,9 @@
 // The host opens only typed local navigation targets. Standalone browsers use their own URL handler
 import { execFile } from 'node:child_process';
-import { cp, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { promisify, TextDecoder } from 'node:util';
 
 function navigationUrl(raw) {
   if (raw === 'antipower://plugins' || raw === 'antipower://plugins/') return 'antipower://plugins';
@@ -25,40 +25,73 @@ export async function openTarget(data, local, run = promisify(execFile), platfor
   const url = navigationUrl(data?.url);
   if (!url) return reply(400, { error: 'Invalid Anti-Power link' });
   try {
-    if (platform === 'darwin') await run('/usr/bin/open', [url]);
-    else if (platform === 'win32') await run('rundll32.exe', ['url.dll,FileProtocolHandler', url]);
-    else await run('xdg-open', [url]);
+    const options = { timeout: 5000, maxBuffer: 64 * 1024 };
+    if (platform === 'darwin') await run('/usr/bin/open', [url], options);
+    else if (platform === 'win32') await run('rundll32.exe', ['url.dll,FileProtocolHandler', url], options);
+    else await run('xdg-open', [url], options);
     return reply(200, { ok: true });
   } catch (err) {
     return reply(500, { error: err.message });
   }
 }
 
-// Patch the upstream updater's staging tree using the same hooks as the desktop installer
+const pendingUpdates = new Map();
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+async function readPatchFile(file) {
+  if (await realpath(file) !== file) throw Error('Invalid Usage Monitor file: ' + file);
+  const stat = await lstat(file);
+  if (!stat.isFile()) throw Error('Invalid Usage Monitor file: ' + file);
+  return { source: utf8.decode(await readFile(file)), mode: stat.mode & 0o777 };
+}
+
 export async function prepareUpdate(extractedRoot) {
-  const assets = dirname(fileURLToPath(import.meta.url));
   const root = await realpath(extractedRoot);
+  const pending = pendingUpdates.get(root);
+  if (pending) return pending;
+  const update = patchStagedUpdate(root);
+  pendingUpdates.set(root, update);
+  try {
+    return await update;
+  } finally {
+    pendingUpdates.delete(root);
+  }
+}
+
+// Patch the upstream updater's staging tree using the same hooks as the desktop installer
+async function patchStagedUpdate(root) {
+  const assets = await realpath(dirname(fileURLToPath(import.meta.url)));
   const panel = join(root, 'sidecars', 'panel');
-  const manifest = JSON.parse(await readFile(join(root, 'plugin.json'), 'utf8'));
+  const manifest = JSON.parse((await readPatchFile(join(root, 'plugin.json'))).source);
   if (manifest.name !== 'usage-monitor' || await realpath(panel) !== panel) throw Error('Invalid Usage Monitor archive');
-  const hooks = JSON.parse(await readFile(join(assets, 'hooks.json'), 'utf8'));
+  const names = ['hooks.json', 'panel.js', 'adapter.mjs'];
+  const [hookSource, panelScript, adapter] = await Promise.all(names.map(async name => {
+    return (await readPatchFile(join(assets, name))).source;
+  }));
   const updates = new Map();
-  for (const hook of hooks) {
+  for (const hook of JSON.parse(hookSource)) {
     const file = resolve(panel, hook.path);
-    let target;
-    try {
-      target = await realpath(file);
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
-      throw error;
+    const path = relative(panel, file);
+    if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) {
+      throw Error('Invalid Usage Monitor hook path: ' + hook.path);
     }
-    if (target !== file || !(await lstat(file)).isFile()) throw Error('Invalid Usage Monitor file: ' + hook.path);
-    const source = updates.has(file) ? updates.get(file) : await readFile(file, 'utf8');
-    const matches = [...source.matchAll(new RegExp(hook.before || hook.after, 'g'))];
-    if (matches.length !== 1) return false;
-    const code = hook.code === '@panel' ? await readFile(join(assets, 'panel.js'), 'utf8') : hook.code;
-    const pos = matches[0].index + (hook.after ? matches[0][0].length : 0);
-    updates.set(file, source.slice(0, pos) + '\n' + code + '\n' + source.slice(pos));
+    let edit = updates.get(file);
+    if (!edit) {
+      try {
+        const { source: before, mode } = await readPatchFile(file);
+        edit = { file, before, after: before, mode };
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+        throw error;
+      }
+      updates.set(file, edit);
+    }
+    const pattern = new RegExp(hook.before || hook.after, 'g');
+    const match = pattern.exec(edit.after);
+    if (!match || pattern.test(edit.after)) return false;
+    const code = hook.code === '@panel' ? panelScript : hook.code;
+    const pos = match.index + (hook.after ? match[0].length : 0);
+    edit.after = edit.after.slice(0, pos) + '\n' + code + '\n' + edit.after.slice(pos);
   }
   const dest = join(panel, 'anti-power');
   try {
@@ -67,12 +100,46 @@ export async function prepareUpdate(extractedRoot) {
     if (error.code === 'EEXIST') return false;
     throw error;
   }
-  // Past this point, failures must abort the upstream update
-  for (const name of ['hooks.json', 'panel.js', 'adapter.mjs']) {
-    await cp(join(assets, name), join(dest, name), { force: false, errorOnExist: true });
+  const applied = [];
+  try {
+    const contents = [hookSource, panelScript, adapter];
+    for (const [index, name] of names.entries()) {
+      await writeFile(join(dest, name), contents[index], { flag: 'wx' });
+    }
+    const staged = await mkdtemp(join(dest, '.edit-'));
+    for (const [index, edit] of [...updates.values()].entries()) {
+      edit.original = join(staged, `${index}.original`);
+      edit.replacement = join(staged, `${index}.replacement`);
+      for (const [path, content] of [[edit.original, edit.before], [edit.replacement, edit.after]]) {
+        await writeFile(path, content, { flag: 'wx', mode: edit.mode });
+        await chmod(path, edit.mode);
+      }
+    }
+    for (const edit of updates.values()) {
+      if ((await readPatchFile(edit.file)).source !== edit.before) throw Error('Usage Monitor changed: ' + edit.file);
+      await rename(edit.replacement, edit.file);
+      applied.push(edit);
+    }
+    await rm(staged, { recursive: true });
+    return true;
+  } catch (error) {
+    const failures = [];
+    for (const edit of applied.reverse()) {
+      try {
+        if ((await readPatchFile(edit.file)).source !== edit.after) throw Error('Usage Monitor changed: ' + edit.file);
+        await rename(edit.original, edit.file);
+      } catch (restore) {
+        failures.push(restore);
+      }
+    }
+    if (!failures.length) {
+      try {
+        await rm(dest, { recursive: true });
+      } catch (cleanup) {
+        failures.push(cleanup);
+      }
+    }
+    if (failures.length) throw new AggregateError([error, ...failures], 'Could not fully restore Usage Monitor staging');
+    throw error;
   }
-  for (const [file, content] of updates) {
-    await writeFile(file, content);
-  }
-  return true;
 }

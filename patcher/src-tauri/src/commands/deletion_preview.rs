@@ -191,6 +191,69 @@ mod tests {
     }
 
     #[test]
+    fn skips_leftover_indexes_while_another_store_is_being_modified() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let selected = [row(home, DESKTOP, P, None, true)];
+        let other = row(home, CLI, C, None, false);
+        let root = locate_store(home, &other).unwrap();
+        assert_eq!(preview(home, &selected).orphan_indexes.len(), 1);
+        crate::commands::antigravity_clean::with_store_lock(&root, |_| {
+            let plan = preview(home, &selected);
+            assert!(plan.orphan_indexes.is_empty());
+            assert!(plan.index_warning.is_some());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(preview(home, &selected).orphan_indexes.len(), 1);
+    }
+
+    #[test]
+    fn leftover_cleanup_preserves_prompts_in_any_store_including_after_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let selected = [row(home, DESKTOP, P, None, true)];
+        let remote_history = row(home, CLI, C, None, false);
+        let late_history = row(home, CLI, D, None, false);
+        let empty = row(home, CLI, E, None, false);
+        let app = locate_store(home, &selected[0]).unwrap();
+        let cli = locate_store(home, &late_history).unwrap();
+        let line =
+            |id: &str| format!(r#"{{"conversationId":"{id}","display":"saved prompt"}}"#) + "\n";
+        let other_prompt = line(&C.to_ascii_uppercase());
+        fs::write(app.join("history.jsonl"), line(P) + &other_prompt).unwrap();
+        let plan = preview(home, &selected);
+        assert_eq!(
+            plan.orphan_indexes
+                .iter()
+                .map(|row| row.session_id.as_str())
+                .collect::<Vec<_>>(),
+            [D, E]
+        );
+
+        let late_prompt = line(D);
+        fs::write(cli.join("history.jsonl"), &late_prompt).unwrap();
+        let report = delete_confirmed(home, &selected, &plan);
+        assert_eq!(report.errors, [None]);
+        assert_eq!(report.orphan_indexes_deleted, 1);
+        assert!(report
+            .recovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(D)));
+        assert!(indexed(home, &remote_history) && indexed(home, &late_history));
+        assert!(!indexed(home, &empty));
+        assert_eq!(
+            fs::read_to_string(app.join("history.jsonl")).unwrap(),
+            other_prompt
+        );
+        assert_eq!(
+            fs::read_to_string(cli.join("history.jsonl")).unwrap(),
+            late_prompt
+        );
+    }
+
+    #[test]
     fn previews_new_children_and_rechecks_their_identity_after_each_confirmation() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();

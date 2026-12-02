@@ -102,6 +102,16 @@ impl AgentMetadata {
     }
 
     pub fn read_database(&mut self, db: &Connection, id: &str) -> Option<i64> {
+        let _ = db.query_row(
+            "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'",
+            [],
+            |row| {
+                if let Ok(bytes) = row.get_ref(0)?.as_blob() {
+                    self.read_metadata(bytes, id);
+                }
+                Ok(())
+            },
+        );
         let (first, last, nested) = db
             .query_row(
                 "SELECT MIN(source) FILTER (WHERE trajectory_type = 4),
@@ -120,16 +130,6 @@ impl AgentMetadata {
             )
             .ok()?;
         self.nested |= nested == Some(true);
-        let _ = db.query_row(
-            "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'",
-            [],
-            |row| {
-                if let Ok(bytes) = row.get_ref(0)?.as_blob() {
-                    self.read_metadata(bytes, id);
-                }
-                Ok(())
-            },
-        );
         first.filter(|_| first == last)
     }
 
@@ -139,5 +139,48 @@ impl AgentMetadata {
             && self.info.root_id.is_some()
             && self.info.parent_id.is_none();
         (!self.fork && (self.nested || named_worker)).then_some(self.info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHILD: &str = "10000000-0000-4000-8000-000000000002";
+    const ROOT: &str = "10000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn reads_agent_metadata_without_an_origin_row_or_table() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute(
+            "CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)",
+            [],
+        )
+        .unwrap();
+        let mut blob = vec![34, 8, 10, 6];
+        blob.extend_from_slice(b"worker");
+        blob.extend([50, 36]);
+        blob.extend_from_slice(ROOT.as_bytes());
+        db.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+            [&blob],
+        )
+        .unwrap();
+
+        let check = |expected_origin| {
+            let mut metadata = AgentMetadata::default();
+            assert_eq!(metadata.read_database(&db, CHILD), expected_origin);
+            let agent = metadata.subagent().unwrap();
+            assert_eq!(agent.name.as_deref(), Some("worker"));
+            assert_eq!(agent.root_id.as_deref(), Some(ROOT));
+            assert!(!agent.with_parent);
+        };
+        check(None);
+        db.execute("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_type INTEGER, source INTEGER)", [])
+            .unwrap();
+        check(None);
+        db.execute("INSERT INTO trajectory_meta VALUES (?1, 4, 22)", [CHILD])
+            .unwrap();
+        check(Some(22));
     }
 }

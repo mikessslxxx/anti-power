@@ -1,6 +1,8 @@
-use super::antigravity_clean::{index_name, indexed_ids, HISTORY, RECENTS, STAGE_PREFIX};
+use super::antigravity_clean::{
+    index_name, indexed_ids, read_store, HISTORY, RECENTS, STAGE_PREFIX,
+};
 use super::antigravity_store::{
-    checked_file, checked_path, locate, roots, valid_id, DESKTOP, INDEX_DB, METADATA,
+    checked_file, checked_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
 };
 use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
 use super::subagents::AgentMetadata;
@@ -26,66 +28,123 @@ struct Candidate {
     file_at: Option<SystemTime>,
 }
 
-type Candidates = BTreeMap<String, Candidate>;
+#[derive(Default)]
+struct Candidates {
+    rows: BTreeMap<String, Candidate>,
+    // None marks ambiguous casings of the same UUID in a case-sensitive store
+    spellings: HashMap<String, Option<String>>,
+}
+
+fn record_spelling(spellings: &mut HashMap<String, Option<String>>, id: &str) {
+    spellings
+        .entry(id.to_ascii_lowercase())
+        .and_modify(|known| {
+            if known.as_deref() != Some(id) {
+                *known = None;
+            }
+        })
+        .or_insert_with(|| Some(id.to_owned()));
+}
+
+impl Candidates {
+    fn record_file(&mut self, id: &str, modified: SystemTime) {
+        record_spelling(&mut self.spellings, id);
+        let row = self.rows.entry(id.to_owned()).or_default();
+        row.file_at = row.file_at.max(Some(modified));
+    }
+
+    fn indexed(&mut self, id: &str) -> &mut Candidate {
+        let spelling = self
+            .spellings
+            .entry(id.to_ascii_lowercase())
+            .or_insert_with(|| Some(id.to_owned()));
+        self.rows
+            .entry(spelling.as_deref().unwrap_or(id).to_owned())
+            .or_default()
+    }
+}
 type ScanResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(test)]
 pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, String> {
+    let roots =
+        super::antigravity_store::roots(home, provider_id).map_err(|error| error.to_string())?;
+    Ok(scan_roots(home, provider_id, roots, &mut Vec::new()))
+}
+
+pub(super) fn scan_roots(
+    home: &Path,
+    provider_id: &str,
+    roots: Vec<PathBuf>,
+    warnings: &mut Vec<String>,
+) -> Vec<SessionMeta> {
     let mut sessions = Vec::new();
-    for root in roots(home, provider_id).map_err(|error| error.to_string())? {
+    for root in roots {
         if checked_root(home, &root).is_err() {
             continue;
         }
-        let mut candidates = Candidates::new();
-        if let Ok(Some(path)) = checked_path(&root, Path::new(INDEX_DB)) {
-            if let Ok(db) = open_db(&path) {
-                read_index(&db, &mut candidates);
+        match read_store(&root, || Ok(scan_root(&root, provider_id))) {
+            Ok((rows, notices)) => {
+                sessions.extend(rows);
+                warnings.extend(notices);
             }
-        }
-        read_metadata(&root, &mut candidates);
-        if let Ok(Some(path)) = checked_path(&root, Path::new(index_name(provider_id))) {
-            if let Ok(bytes) = fs::read(path) {
-                for id in indexed_ids(&bytes, provider_id == DESKTOP, false).unwrap_or_default() {
-                    candidates.entry(id).or_default();
-                }
-            }
-        }
-        collect_files(&root, &mut candidates);
-
-        for (id, mut candidate) in candidates {
-            if candidate.title.is_none() {
-                if let Ok(preview) = transcript_messages(&root, &id, PREVIEW_BYTES) {
-                    if let Some(message) = preview.iter().find(|message| message.role == "user") {
-                        candidate.title = Some(shorten(&message.content, 80));
-                        candidate
-                            .summary
-                            .get_or_insert_with(|| shorten(&message.content, 160));
-                    }
-                }
-            }
-            let index_only = candidate.file_at.is_none();
-            let origin = if index_only {
-                SessionOrigin::Unknown
-            } else {
-                trajectory_origin(&root, &id, provider_id, &mut candidate.agent)
-            };
-            let source_path = conversation_path(&root, &id).to_string_lossy().into_owned();
-            sessions.push(SessionMeta {
-                provider_id: provider_id.to_owned(),
-                origin,
-                subagent: candidate.agent.subagent(),
-                session_id: id,
-                title: candidate.title,
-                summary: candidate.summary,
-                project_dir: candidate.project_dir,
-                last_active_at: candidate
-                    .indexed_at
-                    .or_else(|| candidate.file_at.and_then(epoch_millis)),
-                source_path,
-                index_only,
-            });
+            Err(error) => warnings.push(format!("{}: {error}", root.display())),
         }
     }
-    Ok(sessions)
+    sessions
+}
+
+fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) {
+    let mut sessions = Vec::new();
+    let mut warnings = Vec::new();
+    let mut candidates = Candidates::default();
+    collect_files(root, &mut candidates, &mut warnings);
+    read_source(root, INDEX_DB, &mut warnings, |path| {
+        read_index(path, &mut candidates)
+    });
+    read_source(root, METADATA, &mut warnings, |path| {
+        read_metadata(path, &mut candidates)
+    });
+    read_source(root, index_name(provider_id), &mut warnings, |path| {
+        for id in indexed_ids(&fs::read(path)?, provider_id == DESKTOP, false)? {
+            candidates.indexed(&id);
+        }
+        Ok(())
+    });
+    for (id, mut candidate) in candidates.rows {
+        if candidate.title.is_none() {
+            if let Ok(preview) = transcript_messages(root, &id, PREVIEW_BYTES) {
+                if let Some(message) = preview.iter().find(|message| message.role == "user") {
+                    candidate.title = Some(shorten(&message.content, 80));
+                    candidate
+                        .summary
+                        .get_or_insert_with(|| shorten(&message.content, 160));
+                }
+            }
+        }
+        let index_only = candidate.file_at.is_none();
+        let origin = if index_only {
+            SessionOrigin::Unknown
+        } else {
+            trajectory_origin(root, &id, provider_id, &mut candidate.agent)
+        };
+        let source_path = conversation_path(root, &id).to_string_lossy().into_owned();
+        sessions.push(SessionMeta {
+            provider_id: provider_id.to_owned(),
+            origin,
+            subagent: candidate.agent.subagent(),
+            session_id: id,
+            title: candidate.title,
+            summary: candidate.summary,
+            project_dir: candidate.project_dir,
+            last_active_at: candidate
+                .indexed_at
+                .or_else(|| candidate.file_at.and_then(epoch_millis)),
+            source_path,
+            index_only,
+        });
+    }
+    (sessions, warnings)
 }
 
 fn trajectory_origin(
@@ -94,8 +153,7 @@ fn trajectory_origin(
     provider_id: &str,
     agent: &mut AgentMetadata,
 ) -> SessionOrigin {
-    let relative = Path::new("conversations").join(format!("{id}.db"));
-    let source = checked_path(root, &relative)
+    let source = checked_file(root, &format!("conversations/{id}.db"))
         .ok()
         .flatten()
         .and_then(|path| open_db(&path).ok())
@@ -136,11 +194,9 @@ pub(super) fn load_messages(
     source_path: &Path,
 ) -> Result<Vec<SessionMessage>, String> {
     let (root, id) = locate(home, provider_id, source_path)?;
-    let result = (|| {
-        checked_root(home, &root)?;
-        transcript_messages(&root, &id, u64::MAX)
-    })();
-    result.map_err(|error| error.to_string())
+    checked_root(home, &root).map_err(|error| error.to_string())?;
+    read_store(&root, || Ok(transcript_messages(&root, &id, u64::MAX)?))
+        .map_err(|error| format!("{}: {error}", root.display()))
 }
 
 pub(super) fn mentions_any(bytes: &[u8], ids: &BTreeSet<String>) -> bool {
@@ -191,6 +247,35 @@ pub(super) fn history_owner(line: &[u8]) -> Option<String> {
     owner
 }
 
+// Match prompt history against lowercase candidate UUIDs
+pub(super) fn history_matches(root: &Path, ids: &HashSet<String>) -> ScanResult<HashSet<String>> {
+    let mut matches = HashSet::new();
+    if ids.is_empty() {
+        return Ok(matches);
+    }
+    let Some(path) = checked_file(root, HISTORY)? else {
+        return Ok(matches);
+    };
+    for line in BufReader::new(File::open(path)?).split(b'\n') {
+        let line = line?;
+        let mut owner = history_owner(&line);
+        if owner.is_none() && !line.iter().all(u8::is_ascii_whitespace) {
+            // Preserve candidates named in rows with ambiguous ownership
+            matches.extend(ids.iter().filter(|id| mentions_id(&line, id)).cloned());
+            if let Ok(row) = serde_json::from_slice::<Value>(&line) {
+                owner = row["conversationId"].as_str().map(str::to_owned);
+            }
+        }
+        if let Some(id) = owner.and_then(|owner| ids.get(&owner.to_ascii_lowercase())) {
+            matches.insert(id.clone());
+        }
+        if matches.len() == ids.len() {
+            break;
+        }
+    }
+    Ok(matches)
+}
+
 /// IDs with any trace in a store, including nested agent runs
 pub(super) fn live_ids(
     home: &Path,
@@ -201,7 +286,7 @@ pub(super) fn live_ids(
     checked_path(home, root.strip_prefix(home)?)?.ok_or("Antigravity store no longer exists")?;
     require_idle_store(root)?;
     let mut ids = store_index_ids(root, provider_id, selected)?;
-    if let Some(path) = checked_path(root, Path::new(RECENTS))? {
+    if let Some(path) = checked_file(root, RECENTS)? {
         let bytes = fs::read(path)?;
         match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
             Ok(recent) => ids.extend(recent.into_values()),
@@ -371,18 +456,31 @@ fn conversation_path(root: &Path, id: &str) -> PathBuf {
 }
 
 fn transcript_messages(root: &Path, id: &str, limit: u64) -> io::Result<Vec<SessionMessage>> {
-    let brain = Path::new("brain").join(id);
     for log in [TRANSCRIPT, ".system_generated/logs/transcript.jsonl"] {
-        if let Some(path) = checked_path(root, &brain.join(log))? {
-            if fs::symlink_metadata(&path)?.is_file() {
-                let messages = read_messages(BufReader::new(File::open(path)?.take(limit)))?;
-                if !messages.is_empty() {
-                    return Ok(messages);
-                }
-            }
+        let relative = format!("brain/{id}/{log}");
+        let Some(path) = checked_file(root, &relative)
+            .map_err(|error| transcript_error(&root.join(relative), error))?
+        else {
+            continue;
+        };
+        let messages = (|| {
+            let file = File::open(&path)?;
+            let len = file.metadata()?.len();
+            read_messages(BufReader::new(file.take(limit.min(len))))
+        })()
+        .map_err(|error| transcript_error(&path, error))?;
+        if !messages.is_empty() {
+            return Ok(messages);
         }
     }
     Ok(Vec::new())
+}
+
+fn transcript_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("Cannot read {}: {error}", path.display()),
+    )
 }
 
 pub(super) fn open_db(path: &Path) -> Result<Connection, rusqlite::Error> {
@@ -409,58 +507,90 @@ pub(super) fn open_db(path: &Path) -> Result<Connection, rusqlite::Error> {
     Ok(db)
 }
 
-fn read_index(db: &Connection, candidates: &mut Candidates) {
-    if let Ok(mut query) = db.prepare("SELECT * FROM conversation_summaries") {
-        if let Ok(mut rows) = query.query([]) {
-            while let Ok(Some(row)) = rows.next() {
-                let Ok(id) = row.get::<_, String>("conversation_id") else {
-                    continue;
-                };
-                if valid_id(&id) {
-                    let agent = AgentMetadata::from_summary(row, &id);
-                    let candidate = candidates.entry(id).or_default();
-                    candidate.agent = agent;
-                    candidate.title = index_text(row, "title")
-                        .as_deref()
-                        .and_then(user_text)
-                        .map(|text| shorten(text, 120));
-                    candidate.summary = index_text(row, "preview")
-                        .as_deref()
-                        .and_then(user_text)
-                        .map(|text| shorten(text, 160));
-                    candidate.project_dir = index_text(row, "workspace_uris")
-                        .as_deref()
-                        .and_then(workspace_dir);
-                    candidate.indexed_at = index_time(row, "last_modified_time");
-                }
-            }
+fn read_source(
+    root: &Path,
+    name: &str,
+    warnings: &mut Vec<String>,
+    read: impl FnOnce(&Path) -> ScanResult<()>,
+) {
+    let result: ScanResult<()> = (|| {
+        if let Some(path) = checked_file(root, name)? {
+            read(&path)?;
         }
-    }
-    for table in ["conversations_fts", "conversation_parents"] {
-        let Ok(mut query) = db.prepare(&format!("SELECT DISTINCT conversation_id FROM {table}"))
-        else {
-            continue;
-        };
-        if let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0)) {
-            for id in rows.flatten().filter(|id| valid_id(id)) {
-                candidates.entry(id).or_default();
-            }
-        };
+        Ok(())
+    })();
+    if let Err(error) = result {
+        warnings.push(format!("{}: {error}", root.join(name).display()));
     }
 }
 
+fn read_index(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
+    let db = open_db(path)?;
+    let mut tables = db.prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN
+         ('conversation_summaries', 'conversation_parents', 'conversations_fts')",
+    )?;
+    let names = tables.query_map([], |row| row.get::<_, String>(0))?;
+    let mut errors = Vec::new();
+    for name in names {
+        let name = name?;
+        if let Err(error) = read_index_table(&db, &name, candidates) {
+            errors.push(format!("{name}: {error}"));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join(", ").into());
+    }
+    Ok(())
+}
+
+fn read_index_table(
+    db: &Connection,
+    table: &str,
+    candidates: &mut Candidates,
+) -> rusqlite::Result<()> {
+    let query = match table {
+        "conversation_summaries" => "SELECT * FROM conversation_summaries",
+        "conversations_fts" => "SELECT DISTINCT conversation_id FROM conversations_fts",
+        "conversation_parents" => "SELECT DISTINCT conversation_id FROM conversation_parents",
+        _ => return Ok(()),
+    };
+    let mut statement = db.prepare(query)?;
+    let column = statement.column_index("conversation_id")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let Ok(id) = row.get::<_, String>(column) else {
+            continue;
+        };
+        if !valid_id(&id) {
+            continue;
+        }
+        let candidate = candidates.indexed(&id);
+        if table == "conversation_summaries" {
+            candidate.agent = AgentMetadata::from_summary(row, &id);
+            candidate.title = index_text(row, "title")
+                .as_deref()
+                .and_then(user_text)
+                .map(|text| shorten(text, 120));
+            candidate.summary = index_text(row, "preview")
+                .as_deref()
+                .and_then(user_text)
+                .map(|text| shorten(text, 160));
+            candidate.project_dir = index_text(row, "workspace_uris")
+                .as_deref()
+                .and_then(workspace_dir);
+            candidate.indexed_at = index_time(row, "last_modified_time");
+        }
+    }
+    Ok(())
+}
+
 // The CLI caches summaries for conversations that its index may not list
-fn read_metadata(root: &Path, candidates: &mut Candidates) {
-    let Ok(Some(path)) = checked_path(root, Path::new(METADATA)) else {
-        return;
-    };
-    let Ok(bytes) = fs::read(path) else { return };
-    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-        return;
-    };
-    let Some(entries) = value["conversations"].as_object() else {
-        return;
-    };
+fn read_metadata(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
+    let value: Value = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+    let entries = value["conversations"]
+        .as_object()
+        .ok_or("Unknown session metadata format")?;
     for (id, entry) in entries.iter().filter(|(id, _)| valid_id(id)) {
         let summary = &entry["summary"];
         let text = |name: &str, max_chars| {
@@ -469,7 +599,7 @@ fn read_metadata(root: &Path, candidates: &mut Candidates) {
                 .and_then(user_text)
                 .map(|text| shorten(text, max_chars))
         };
-        let candidate = candidates.entry(id.clone()).or_default();
+        let candidate = candidates.indexed(id);
         candidate.title = candidate.title.take().or_else(|| text("Title", 120));
         candidate.summary = candidate.summary.take().or_else(|| text("Preview", 160));
         candidate.project_dir = candidate.project_dir.take().or_else(|| {
@@ -486,6 +616,7 @@ fn read_metadata(root: &Path, candidates: &mut Candidates) {
                 .find_map(|time| time.as_str().and_then(parse_time))
         });
     }
+    Ok(())
 }
 
 fn index_text(row: &Row<'_>, name: &str) -> Option<String> {
@@ -512,15 +643,27 @@ fn file_uri_path(uri: &str) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
-fn collect_files(root: &Path, candidates: &mut Candidates) {
-    for dir in ["conversations", "annotations", "brain"] {
-        let Ok(Some(path)) = checked_path(root, Path::new(dir)) else {
-            continue;
+fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<String>) {
+    let mut placeholders = HashMap::new();
+    for dir in ["conversations", "annotations", "brain", "presence"] {
+        let entries =
+            checked_path(root, Path::new(dir)).and_then(|path| path.map(fs::read_dir).transpose());
+        let entries = match entries {
+            Ok(Some(entries)) => entries,
+            Ok(None) => continue,
+            Err(error) => {
+                warnings.push(format!("{}: {error}", root.join(dir).display()));
+                continue;
+            }
         };
-        let Ok(entries) = fs::read_dir(path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    warnings.push(format!("{}: {error}", root.join(dir).display()));
+                    continue;
+                }
+            };
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let path = entry.path();
@@ -530,50 +673,39 @@ fn collect_files(root: &Path, candidates: &mut Candidates) {
                     name.strip_suffix(".pbtxt").unwrap_or_default(),
                     nonempty_file_time(&path),
                 ),
-                "conversations" => conversation_artifact(root, name, &path, candidates),
+                "presence" => (name.strip_suffix(".lock").unwrap_or_default(), None),
+                "conversations" => conversation_artifact(name, &path),
                 _ => continue,
             };
             if valid_id(id) {
                 if let Some(modified) = modified {
-                    let candidate = candidates.entry(id.to_owned()).or_default();
-                    candidate.file_at = candidate.file_at.max(Some(modified));
+                    candidates.record_file(id, modified);
+                } else {
+                    record_spelling(&mut placeholders, id);
                 }
             }
         }
     }
+    for (id, spelling) in placeholders {
+        candidates.spellings.entry(id).or_insert(spelling);
+    }
 }
 
-fn conversation_artifact<'a>(
-    root: &Path,
-    name: &'a str,
-    path: &Path,
-    candidates: &Candidates,
-) -> (&'a str, Option<SystemTime>) {
+fn conversation_artifact<'a>(name: &'a str, path: &Path) -> (&'a str, Option<SystemTime>) {
     let Some((id, extension)) = name.split_once('.') else {
         return ("", None);
     };
     if !valid_id(id) {
         return ("", None);
     }
+    // Index-only cleanup requires zero-byte placeholders even when a database has no steps
     let modified = match extension {
-        "pb" => nonempty_file_time(path),
-        "db" => nonempty_file_time(path).filter(|_| {
-            candidates.contains_key(id)
-                || open_db(path)
-                    .and_then(|db| has_conversation_data(&db))
-                    .unwrap_or(true)
-        }),
-        "db-wal" | "db-shm" | "db-journal"
-            if nonempty_file_time(&conversation_path(root, id)).is_none() =>
-        {
-            nonempty_file_time(path)
-        }
-        _ => None,
-    };
-    let modified = if extension == "db" && modified.is_some() {
-        modified.max(nonempty_file_time(&path.with_extension("db-wal")))
-    } else {
-        modified
+        "pb" | "db" | "db-wal" => nonempty_file_time(path),
+        "db-shm" | "db-journal" => nonempty_file_time(&path.with_extension("db"))
+            .is_none()
+            .then(|| nonempty_file_time(path))
+            .flatten(),
+        _ => return ("", None),
     };
     (id, modified)
 }
@@ -636,16 +768,14 @@ fn epoch_millis(time: SystemTime) -> Option<u64> {
     u64::try_from(elapsed.as_millis()).ok()
 }
 
-fn read_messages(reader: impl BufRead) -> io::Result<Vec<SessionMessage>> {
+fn read_messages(mut reader: impl BufRead) -> io::Result<Vec<SessionMessage>> {
     let mut indexed_steps = BTreeMap::new();
     let mut slots = Vec::new();
-    for line in reader.lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
-            Err(error) => return Err(error),
-        };
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        let row = serde_json::from_slice::<Value>(&line);
+        line.clear();
+        let Ok(row) = row else {
             continue;
         };
         let message = visible_message(&row);
@@ -895,6 +1025,98 @@ mod tests {
              )",
             params![id, title, depth, parent],
         ).unwrap();
+    }
+
+    #[test]
+    fn readers_retry_after_the_first_cleanup_and_skip_an_active_writer() {
+        use super::super::antigravity_clean::{store_read_lock, with_store_lock};
+        use std::cell::Cell;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".gemini/antigravity");
+        let db = create_index(&root);
+        insert_summary(&db, PARENT, "Session", 0, None);
+        let reads = Cell::new(0);
+        let observed = read_store(&root, || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                with_store_lock(&root, |_| Ok(()))?;
+                return Ok("first read");
+            }
+            assert!(store_read_lock(&root).is_ok());
+            assert!(with_store_lock(&root, |_| Ok(())).is_err());
+            Ok("second read")
+        })
+        .unwrap();
+        assert_eq!(observed, "second read");
+
+        with_store_lock(&root, |_| {
+            let mut warnings = Vec::new();
+            assert!(scan_roots(home, DESKTOP, vec![root.clone()], &mut warnings).is_empty());
+            assert_eq!(warnings.len(), 1);
+            assert!(load_messages(home, DESKTOP, &conversation_path(&root, PARENT)).is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(scan(home, DESKTOP).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_mixed_case_index_uses_the_actual_conversation_path() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let db = create_index(&root);
+        let upper = PARENT.to_ascii_uppercase();
+        insert_summary(&db, &upper, "Indexed title", 0, None);
+        fs::create_dir(root.join("conversations")).unwrap();
+        fs::write(root.join(format!("conversations/{PARENT}.pb")), b"session").unwrap();
+
+        fs::create_dir(root.join("presence")).unwrap();
+        fs::write(root.join(format!("presence/{upper}.lock")), []).unwrap();
+        fs::create_dir(root.join("annotations")).unwrap();
+        fs::write(root.join(format!("annotations/{upper}.pbtxt")), []).unwrap();
+        let rows = scan(home.path(), DESKTOP).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, PARENT);
+        assert_eq!(rows[0].title.as_deref(), Some("Indexed title"));
+        assert!(!rows[0].index_only);
+
+        let mut distinct = Candidates::default();
+        distinct.record_file(PARENT, UNIX_EPOCH);
+        distinct.record_file(&upper, UNIX_EPOCH);
+        distinct.indexed(&upper).title = Some("Upper".to_owned());
+        assert_eq!(distinct.rows.len(), 2);
+        assert!(distinct.rows[PARENT].title.is_none());
+    }
+
+    #[test]
+    fn a_partial_scan_names_damaged_sources_and_keeps_readable_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".gemini/antigravity");
+        fs::create_dir_all(root.join("cache")).unwrap();
+        let catalog = Connection::open(root.join(INDEX_DB)).unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (unknown TEXT);
+            CREATE TABLE conversation_parents (conversation_id TEXT)",
+            )
+            .unwrap();
+        catalog
+            .execute("INSERT INTO conversation_parents VALUES (?1)", [PARENT])
+            .unwrap();
+        fs::write(root.join(METADATA), b"truncated").unwrap();
+        fs::write(root.join(index_name(DESKTOP)), [10, 255]).unwrap();
+        let mut warnings = Vec::new();
+        let rows = scan_roots(home, DESKTOP, vec![root], &mut warnings);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, PARENT);
+        for path in [INDEX_DB, METADATA, index_name(DESKTOP)] {
+            assert!(
+                warnings.iter().any(|message| message.contains(path)),
+                "{warnings:?}"
+            );
+        }
     }
 
     #[test]
@@ -1238,6 +1460,44 @@ mod tests {
     }
 
     #[test]
+    fn reports_a_non_file_transcript_with_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let full = root.join("brain").join(PARENT).join(TRANSCRIPT);
+        fs::create_dir_all(&full).unwrap();
+        fs::write(
+            full.with_file_name("transcript.jsonl"),
+            r#"{"role":"user","content":"Compact log"}"#,
+        )
+        .unwrap();
+        let error =
+            load_messages(home.path(), DESKTOP, &conversation_path(&root, PARENT)).unwrap_err();
+        assert!(error.contains(TRANSCRIPT), "{error}");
+        assert!(error.contains("Expected a file"), "{error}");
+    }
+
+    #[test]
+    fn skips_invalid_utf8_records_but_propagates_invalid_data_read_errors() {
+        let bytes = b"\xff\n{\"role\":\"user\",\"content\":\"visible\"}\n";
+        assert_eq!(
+            read_messages(bytes.as_slice()).unwrap()[0].content,
+            "visible"
+        );
+
+        struct FailingRead;
+        impl Read for FailingRead {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::InvalidData, "Read failed"))
+            }
+        }
+        let reader = BufReader::new(bytes.as_slice().chain(FailingRead));
+        assert_eq!(
+            read_messages(reader).unwrap_err().to_string(),
+            "Read failed"
+        );
+    }
+
+    #[test]
     fn lists_records_that_only_the_cli_metadata_cache_holds() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity-cli");
@@ -1272,7 +1532,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_database_wal_and_legacy_payloads_but_skips_shells() {
+    fn keeps_nonempty_database_wal_and_legacy_payloads() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity");
         let conversations = root.join("conversations");
@@ -1297,7 +1557,7 @@ mod tests {
 
         let rows = scan(home.path(), "antigravity").unwrap();
         let ids: HashSet<_> = rows.iter().map(|row| row.session_id.as_str()).collect();
-        assert_eq!(ids, HashSet::from([PARENT, FORK]));
+        assert_eq!(ids, HashSet::from([PARENT, AGENT, FORK]));
         assert!(rows.iter().all(|row| !row.index_only));
         assert!(load_messages(
             home.path(),
@@ -1306,6 +1566,87 @@ mod tests {
         )
         .unwrap()
         .is_empty());
+    }
+
+    #[test]
+    fn selected_deletion_uses_the_scan_classification_for_empty_sqlite_databases() {
+        use super::super::sessions::SessionRef;
+        use super::super::{antigravity_clean::delete_with_indexes, deletion_preview::preview};
+
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let root = home.join(".gemini/antigravity");
+        let index = create_index(&root);
+        let upper_orphan = ORPHAN.to_ascii_uppercase();
+        insert_summary(&index, AGENT, "Indexed database", 0, None);
+        insert_summary(&index, ORPHAN, "Zero-byte placeholder", 0, None);
+        drop(index);
+        fs::create_dir(root.join("conversations")).unwrap();
+        fs::create_dir(root.join("presence")).unwrap();
+        for id in [PARENT, AGENT] {
+            let path = conversation_path(&root, id);
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE steps (idx INTEGER);
+                 CREATE TABLE gen_metadata (data BLOB);",
+            )
+            .unwrap();
+            assert!(!has_conversation_data(&db).unwrap());
+            assert!(path.metadata().unwrap().len() > 0);
+        }
+        fs::write(conversation_path(&root, &upper_orphan), []).unwrap();
+        fs::write(
+            root.join("presence").join(format!("{upper_orphan}.lock")),
+            [],
+        )
+        .unwrap();
+
+        let selected: Vec<_> = scan(home, DESKTOP)
+            .unwrap()
+            .into_iter()
+            .map(|row| SessionRef {
+                provider_id: row.provider_id,
+                source_path: row.source_path.into(),
+                session_id: row.session_id,
+                index_only: row.index_only,
+            })
+            .collect();
+        assert_eq!(
+            selected
+                .iter()
+                .map(|r| (r.session_id.as_str(), r.index_only))
+                .collect::<Vec<_>>(),
+            [
+                (upper_orphan.as_str(), true),
+                (PARENT, false),
+                (AGENT, false),
+            ]
+        );
+        let delete = |rows: &[SessionRef]| {
+            delete_with_indexes(
+                home,
+                rows,
+                &preview(home, rows),
+                Default::default(),
+                || Ok(()),
+                &|_, _, _| panic!("Unexpected confirmation"),
+            )
+            .0
+        };
+
+        let mut stale = selected[1].clone();
+        stale.index_only = true;
+        let report = delete(std::slice::from_ref(&stale));
+        assert!(report.errors[0]
+            .as_deref()
+            .unwrap()
+            .contains("Session data is present"));
+        assert!(stale.source_path.is_file());
+
+        let report = delete(&selected);
+        assert_eq!(report.errors, vec![None; selected.len()]);
+        assert!(scan(home, DESKTOP).unwrap().is_empty());
+        assert!(selected.iter().all(|row| !row.source_path.exists()));
     }
 
     #[test]

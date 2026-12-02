@@ -1,7 +1,7 @@
 //! Publish session exports to the user's preferred directory
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -23,16 +23,27 @@ fn setting_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn saved_directory(file: &Path) -> ResultFile<Option<PathBuf>> {
+    let read_error =
+        |e: io::Error| format!("Cannot access export settings at {}: {e}", file.display());
+    match fs::metadata(file) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(format!("Expected an export settings file at {}", file.display()).into())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(read_error(e).into()),
+    }
     match File::open(file) {
         Ok(input) => {
-            let dir: PathBuf = serde_json::from_reader(input)?;
+            let dir: PathBuf = serde_json::from_reader(BufReader::new(input))
+                .map_err(|e| format!("Cannot read export settings at {}: {e}", file.display()))?;
             if !dir.is_absolute() {
                 return Err("Expected an absolute export directory".into());
             }
             Ok(Some(dir))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(read_error(e).into()),
     }
 }
 
@@ -103,14 +114,25 @@ pub fn configure_export_directory(
 fn output_directory(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dest = get_export_directory(app.clone())?;
     if dest.custom {
-        if !dest.path.is_dir() {
+        let metadata = fs::metadata(&dest.path).map_err(|e| {
+            format!(
+                "Cannot access export directory {}: {e}",
+                dest.path.display()
+            )
+        })?;
+        if !metadata.is_dir() {
             return Err(format!(
                 "Export directory unavailable: {}",
                 dest.path.display()
             ));
         }
     } else {
-        fs::create_dir_all(&dest.path).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dest.path).map_err(|e| {
+            format!(
+                "Cannot create export directory {}: {e}",
+                dest.path.display()
+            )
+        })?;
     }
     Ok(dest.path)
 }
@@ -132,8 +154,8 @@ pub async fn export_session_archive(
     title: String,
 ) -> Result<PathBuf, String> {
     let home = std::env::home_dir().ok_or("Cannot find the home directory")?;
-    let dir = output_directory(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let dir = output_directory(&app)?;
         save_export(&dir, &title, "zip", |out| {
             super::session_archive::write_archive(&home, &provider_id, &source_path, &dir, out)
         })
@@ -176,9 +198,12 @@ fn save_export(
     } else {
         format!("Antigravity - {title}")
     };
-    let mut temp = NamedTempFile::new_in(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)
+        .map_err(|e| format!("Cannot create a temporary export in {}: {e}", dir.display()))?;
     write(temp.as_file_mut())?;
-    temp.as_file().sync_all()?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| format!("Cannot sync the temporary export in {}: {e}", dir.display()))?;
     let mut filename = format!("{name}.{ext}");
     let mut n = 0u64;
     loop {
@@ -192,7 +217,7 @@ fn save_export(
         match published {
             Ok(_) => return Ok(path),
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => temp = e.file,
-            Err(e) => return Err(e.error.into()),
+            Err(e) => return Err(format!("Cannot publish {}: {}", path.display(), e.error).into()),
         }
         n += 1;
         filename = format!("{name} ({n}).{ext}");
@@ -271,6 +296,38 @@ mod tests {
             fs::read(dir.path().join("session (1).zip")).unwrap(),
             b"export"
         );
+    }
+
+    #[test]
+    fn reports_invalid_export_settings_with_the_file_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("export-directory.json");
+        fs::create_dir(&settings).unwrap();
+        let err = saved_directory(&settings).unwrap_err().to_string();
+        assert!(err.contains("Expected an export settings file"), "{err}");
+        assert!(err.contains("export-directory.json"), "{err}");
+        fs::remove_dir(&settings).unwrap();
+        fs::write(&settings, "{").unwrap();
+        let err = saved_directory(&settings).unwrap_err().to_string();
+        assert!(err.contains("Cannot read export settings"), "{err}");
+        assert!(err.contains("export-directory.json"), "{err}");
+    }
+
+    #[test]
+    fn failed_export_preserves_the_previous_backup_and_removes_partial_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = save_export(dir.path(), "chat", "zip", |out| {
+            Ok(out.write_all(b"original")?)
+        })
+        .unwrap();
+        let err = save_export(dir.path(), "chat", "zip", |out| {
+            out.write_all(b"partial")?;
+            Err(io::Error::other("Synthetic write failure").into())
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Synthetic write failure");
+        assert_eq!(fs::read(backup).unwrap(), b"original");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 
     #[test]

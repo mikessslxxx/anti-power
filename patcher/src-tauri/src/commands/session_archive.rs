@@ -6,11 +6,13 @@ use super::antigravity_clean::{
 use super::antigravity_scan::{
     checked_root, contains_id, history_row_id, open_db, require_idle_store,
 };
-use super::antigravity_store::{checked_file, checked_path, locate, DESKTOP, INDEX_DB, METADATA};
+use super::antigravity_store::{
+    checked_file, checked_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
+};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use same_file::Handle;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -34,59 +36,67 @@ pub(super) fn write_archive(
     let scratch = tempfile::tempdir()?;
     // SQLite also applies NOFOLLOW to the VACUUM destination (macOS /var is a symlink)
     let scratch_path = scratch.path().canonicalize()?;
-    let catalog = checked_file(&root, INDEX_DB)?
-        .map(|p| open_db(&p))
-        .transpose()?;
-    let tx = catalog
-        .as_ref()
-        .map(Connection::unchecked_transaction)
-        .transpose()?;
-    let ids = related_ids(tx.as_deref(), &[&id])?;
+    let (ids, summary_snapshot) = {
+        let catalog = checked_file(&root, INDEX_DB)?
+            .map(|p| open_db(&p))
+            .transpose()?;
+        let tx = catalog
+            .as_ref()
+            .map(Connection::unchecked_transaction)
+            .transpose()?;
+        let ids = related_ids(tx.as_deref(), &[&id])?;
+        let summary_snapshot = if let Some(tx) = tx {
+            let path = scratch_path.join(INDEX_DB);
+            copy_summary_rows(&tx, &path, &ids)?;
+            Some(path)
+        } else {
+            None
+        };
+        (ids, summary_snapshot)
+    };
     let destination = Handle::from_path(destination)?;
     let mut zip = ZipWriter::new(output);
     let mut skipped_links = Vec::new();
 
-    for cid in &ids {
-        let db_rel = format!("conversations/{cid}.db");
-        let pb_rel = format!("conversations/{cid}.pb");
-        let db = original_file(&root, &db_rel)?;
-        let pb = original_file(&root, &pb_rel)?;
-        if cid == &id && db.is_none() && pb.is_none() {
-            return Err("Missing original conversation database (.db or .pb) in this store".into());
+    let mut main_found = false;
+    for (relative, cid) in session_entries(&root, "conversations", &[".db", ".pb"], &ids)? {
+        let path = checked_file(&root, &relative)?.ok_or("Conversation file disappeared")?;
+        if path.metadata()?.len() == 0 {
+            continue;
         }
-        if let Some(path) = db {
+        main_found |= id.eq_ignore_ascii_case(&cid);
+        if relative.ends_with(".db") {
             let snapshot = scratch_path.join(format!("{cid}.db"));
+            let target = snapshot.to_str().ok_or("Invalid snapshot path")?;
             // Snapshot DB including committed WAL pages
-            open_db(&path)?.execute(
-                "VACUUM INTO ?1",
-                [snapshot.to_str().ok_or("Invalid snapshot path")?],
-            )?;
-            add_file(&mut zip, &prefix.join(db_rel), &snapshot)?;
+            open_db(&path)
+                .and_then(|db| db.execute("VACUUM INTO ?1", [target]))
+                .map_err(|error| format!("Cannot snapshot {}: {error}", path.display()))?;
+            add_file(&mut zip, &prefix.join(relative), &snapshot)?;
             fs::remove_file(snapshot)?;
-        }
-        if let Some(path) = pb {
-            add_file(&mut zip, &prefix.join(pb_rel), &path)?;
-        }
-        let annotation = format!("annotations/{cid}.pbtxt");
-        if let Some(path) = checked_file(&root, &annotation)? {
-            add_file(&mut zip, &prefix.join(annotation), &path)?;
-        }
-        let brain = Path::new("brain").join(cid);
-        if checked_path(&root, &brain)?.is_some() {
-            add_brain(
-                &mut zip,
-                &root,
-                prefix,
-                &brain,
-                &destination,
-                &mut skipped_links,
-            )?;
+        } else {
+            add_file(&mut zip, &prefix.join(relative), &path)?;
         }
     }
-    if let Some(tx) = tx {
-        let db_path = scratch_path.join(INDEX_DB);
-        copy_summary_rows(&tx, &db_path, &ids)?;
-        add_file(&mut zip, &prefix.join(INDEX_DB), &db_path)?;
+    if !main_found {
+        return Err("Missing original conversation database (.db or .pb) in this store".into());
+    }
+    for (relative, _) in session_entries(&root, "annotations", &[".pbtxt"], &ids)? {
+        let path = checked_file(&root, &relative)?.ok_or("Annotation disappeared")?;
+        add_file(&mut zip, &prefix.join(relative), &path)?;
+    }
+    for (relative, _) in session_entries(&root, "brain", &[""], &ids)? {
+        add_brain(
+            &mut zip,
+            &root,
+            prefix,
+            Path::new(&relative),
+            &destination,
+            &mut skipped_links,
+        )?;
+    }
+    if let Some(path) = summary_snapshot {
+        add_file(&mut zip, &prefix.join(INDEX_DB), &path)?;
     }
     let proto = index_name(provider);
     if let Some(path) = checked_file(&root, proto)? {
@@ -107,11 +117,31 @@ pub(super) fn write_archive(
     Ok(())
 }
 
-fn original_file(root: &Path, relative: &str) -> Result<Option<PathBuf>> {
-    match checked_file(root, relative)? {
-        Some(path) if path.metadata()?.len() > 0 => Ok(Some(path)),
-        _ => Ok(None),
+// Match UUIDs case-insensitively while retaining the actual artifact names in the ZIP
+fn session_entries(
+    root: &Path,
+    directory: &str,
+    suffixes: &[&str],
+    ids: &BTreeSet<String>,
+) -> Result<Vec<(String, String)>> {
+    let Some(path) = checked_path(root, Path::new(directory))? else {
+        return Ok(Vec::new());
+    };
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if let Some(id) = suffixes
+            .iter()
+            .find_map(|suffix| name.strip_suffix(*suffix))
+        {
+            if valid_id(id) && contains_id(ids, id) {
+                entries.push((format!("{directory}/{name}"), id.to_owned()));
+            }
+        }
     }
+    entries.sort_unstable();
+    Ok(entries)
 }
 
 fn add_file(zip: &mut ZipWriter<&mut File>, name: &Path, source: &Path) -> Result<()> {
@@ -120,13 +150,10 @@ fn add_file(zip: &mut ZipWriter<&mut File>, name: &Path, source: &Path) -> Resul
     let options = SimpleFileOptions::default().large_file(before.len() >= u32::MAX as u64);
     zip.start_file_from_path(name, options)?;
     let copied = io::copy(&mut (&mut file).take(before.len()), zip)?;
-    let after = file.metadata()?;
-    if copied != before.len()
-        || after.len() != before.len()
-        || before.modified()? != after.modified()?
-    {
+    if copied != before.len() {
         return Err(format!("File changed during export: {}", source.display()).into());
     }
+    require_unchanged(&file, &before, source)?;
     Ok(())
 }
 
@@ -162,10 +189,21 @@ fn add_brain(
             } else if kind.is_dir() {
                 pending.push(relative);
             } else if kind.is_file() {
-                let path = checked_path(root, &relative)?.ok_or("Attachment disappeared")?;
+                let path = checked_file(root, relative.to_str().ok_or("Invalid attachment path")?)?
+                    .ok_or("Attachment disappeared")?;
                 add_file(zip, &prefix.join(&relative), &path)?;
+            } else {
+                return Err(format!("Unsupported attachment type: {}", relative.display()).into());
             }
         }
+    }
+    Ok(())
+}
+
+fn require_unchanged(file: &File, before: &fs::Metadata, source: &Path) -> Result<()> {
+    let after = file.metadata()?;
+    if after.len() != before.len() || before.modified()? != after.modified()? {
+        return Err(format!("File changed during export: {}", source.display()).into());
     }
     Ok(())
 }
@@ -239,45 +277,49 @@ fn add_session_caches(
         let Some(path) = checked_file(root, name)? else {
             continue;
         };
-        let data: Value = serde_json::from_reader(File::open(path)?)?;
-        let mut entries = if name == METADATA {
-            &data["conversations"]
+        let mut data: Value = serde_json::from_reader(BufReader::new(File::open(&path)?))
+            .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let entries = if name == METADATA {
+            data.get_mut("conversations").and_then(Value::as_object_mut)
         } else {
-            &data
+            data.as_object_mut()
         }
-        .as_object()
-        .ok_or("Unknown conversation cache format")?
-        .clone();
+        .ok_or_else(|| format!("Unknown conversation cache format: {}", path.display()))?;
         entries.retain(|key, value| {
             if name == METADATA {
-                ids.contains(key)
+                contains_id(ids, key)
             } else {
-                value.as_str().is_some_and(|id| ids.contains(id))
+                value.as_str().is_some_and(|id| contains_id(ids, id))
             }
         });
         if !entries.is_empty() {
             zip.start_file_from_path(prefix.join(name), SimpleFileOptions::default())?;
-            let subset = if name == METADATA {
-                json!({ "conversations": entries })
+            if name == METADATA {
+                serde_json::to_writer(zip.by_ref(), &BTreeMap::from([("conversations", entries)]))?;
             } else {
-                Value::Object(entries)
-            };
-            serde_json::to_writer(zip.by_ref(), &subset)?;
+                serde_json::to_writer(zip.by_ref(), entries)?;
+            }
         }
     }
     if let Some(path) = checked_file(root, HISTORY)? {
+        let file = File::open(&path)?;
+        let before = file.metadata()?;
+        let mut reader = BufReader::new((&file).take(before.len()));
         let mut started = false;
-        for line in BufReader::new(File::open(path)?).split(b'\n') {
-            let line = line?;
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? != 0 {
             if history_row_id(&line, Some(ids))?.is_some_and(|id| contains_id(ids, &id)) {
                 if !started {
-                    zip.start_file_from_path(prefix.join(HISTORY), SimpleFileOptions::default())?;
+                    let options =
+                        SimpleFileOptions::default().large_file(before.len() >= u32::MAX as u64);
+                    zip.start_file_from_path(prefix.join(HISTORY), options)?;
                     started = true;
                 }
                 zip.write_all(&line)?;
-                zip.write_all(b"\n")?;
             }
+            line.clear();
         }
+        require_unchanged(&file, &before, &path)?;
     }
     Ok(())
 }
@@ -520,6 +562,106 @@ mod tests {
     }
 
     #[test]
+    fn preserves_selected_artifacts_and_index_entries_with_mixed_case_ids() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let selected = "abcdef12-abcd-4abc-8abc-abcdef123456";
+        let child = "abcdef12-abcd-4abc-8abc-abcdef123457";
+        let upper = selected.to_ascii_uppercase();
+        let child_upper = child.to_ascii_uppercase();
+        let child_pb = format!("conversations/{child_upper}.pb");
+        let annotation = format!("annotations/{upper}.pbtxt");
+        let attachment = format!("brain/{child_upper}/file.txt");
+        for (path, bytes) in [
+            (format!("conversations/{upper}.pb"), "main database"),
+            (child_pb.clone(), "child database"),
+            (annotation.clone(), "annotation"),
+            (attachment.clone(), "attachment"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let db = Connection::open(root.join(INDEX_DB)).unwrap();
+        db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, nesting_depth INTEGER, parent_conversation_id TEXT)", []).unwrap();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 1, ?2)",
+            [child, &upper],
+        )
+        .unwrap();
+        drop(db);
+        fs::create_dir(root.join("cache")).unwrap();
+        let metadata = json!({"conversations":{upper.clone(): {"title":"selected"}}});
+        fs::write(root.join(METADATA), metadata.to_string()).unwrap();
+        let recents = json!({"selected":child_upper});
+        fs::write(root.join(RECENTS), recents.to_string()).unwrap();
+        let proto_entry = |id: &str| {
+            let mut entry = vec![10, 40, 10, 36];
+            entry.extend_from_slice(id.as_bytes());
+            entry.extend([18, 0]);
+            entry
+        };
+        let proto = index_name(CLI);
+        fs::write(
+            root.join(proto),
+            [proto_entry(FORK), proto_entry(&upper)].concat(),
+        )
+        .unwrap();
+        let row = json!({"conversationId":upper}).to_string();
+        let history = format!("{row}\r\n{row}");
+        fs::write(
+            root.join(HISTORY),
+            format!("{{\"conversationId\":\"{FORK}\"}}\n{history}"),
+        )
+        .unwrap();
+
+        let mut output = tempfile::tempfile().unwrap();
+        let source = root.join(format!("conversations/{selected}.db"));
+        write_archive(home.path(), CLI, &source, home.path(), &mut output).unwrap();
+        output.rewind().unwrap();
+        let mut zip = zip::ZipArchive::new(output).unwrap();
+        let mut read = |relative: &str| {
+            let mut bytes = Vec::new();
+            zip.by_name(&format!("antigravity-cli/{relative}"))
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            bytes
+        };
+        assert_eq!(read(&format!("conversations/{upper}.pb")), b"main database");
+        assert_eq!(read(&child_pb), b"child database");
+        assert_eq!(read(&annotation), b"annotation");
+        assert_eq!(read(&attachment), b"attachment");
+        assert_eq!(read(proto), proto_entry(&upper));
+        assert_eq!(read(METADATA), metadata.to_string().as_bytes());
+        assert_eq!(read(RECENTS), recents.to_string().as_bytes());
+        assert_eq!(read(HISTORY), history.as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_an_attachment_type_that_the_zip_cannot_preserve() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let conversations = root.join("conversations");
+        let brain = root.join("brain").join(MAIN);
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(&brain).unwrap();
+        fs::write(conversations.join(format!("{MAIN}.pb")), b"conversation").unwrap();
+        let socket = home.path().join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::rename(socket, brain.join("unsupported")).unwrap();
+
+        let source = conversations.join(format!("{MAIN}.db"));
+        let mut output = tempfile::tempfile().unwrap();
+        let error = write_archive(home.path(), CLI, &source, home.path(), &mut output)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Unsupported attachment type"), "{error}");
+        assert!(error.contains("unsupported"), "{error}");
+    }
+
+    #[test]
     fn rejects_an_index_without_a_database_or_an_unrelated_store_path() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity");
@@ -528,5 +670,22 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         assert!(write_archive(home.path(), DESKTOP, &path, home.path(), &mut file).is_err());
         assert!(write_archive(home.path(), CLI, &path, home.path(), &mut file).is_err());
+    }
+
+    #[test]
+    fn reports_the_path_of_a_conversation_database_that_cannot_be_snapshotted() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let path = root.join(format!("conversations/{MAIN}.db"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"invalid SQLite database").unwrap();
+        let mut output = tempfile::tempfile().unwrap();
+        let error = write_archive(home.path(), DESKTOP, &path, home.path(), &mut output)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("Cannot snapshot {}", path.display())),
+            "{error}"
+        );
     }
 }
