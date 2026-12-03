@@ -1,6 +1,8 @@
 //! Protect migrated session attachments and clean Usage Monitor session data
 
-use super::antigravity_clean::{index_name, indexed_ids, store_read_lock, with_store_lock};
+use super::antigravity_clean::{
+    conversation_db_id, index_name, indexed_ids, store_read_lock, with_store_lock,
+};
 use super::antigravity_scan::live_ids;
 use super::antigravity_store::{checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP};
 use super::cleanup_extras::{parse_node_json, replace_file, Cleaned};
@@ -18,6 +20,7 @@ const PLUGIN: &str = ".gemini/config/plugins/usage-monitor";
 const CACHE: &str = "trajectory_usage_cache.json";
 const BACKUP: &str = "trajectory_usage_cache.json.bak";
 const LEDGER: &str = "trajectory_store.sqlite";
+const EPOCH_KEY: &str = "ledger_epoch";
 const DELETED: &str = "已删除会话 / Deleted session";
 const STEP_PROMPTS: [&str; 3] = ["turnPrompt", "turnPromptClean", "userPrompt"];
 const PANEL_DATA_DIRS: [&str; 2] = [
@@ -115,11 +118,16 @@ fn clean_caches(
     };
     let mut locks = Vec::new();
     for root in roots {
+        let is_app = root == home.join(".gemini/antigravity");
+        let is_cli = root.ends_with("antigravity-cli");
+        if is_app || is_cli {
+            sources
+                .dirs
+                .extend([root.join("brain"), root.join("conversations")]);
+        }
         if checked_path(home, root.strip_prefix(home)?)?.is_none() {
             continue;
         }
-        let is_app = root == home.join(".gemini/antigravity");
-        let is_cli = root.ends_with("antigravity-cli");
         if (is_app || is_cli) && cleaned.is_none_or(|group| group.root != root) {
             locks.push(store_read_lock(&root)?);
         }
@@ -142,8 +150,7 @@ fn clean_caches(
         }
         if is_app || is_cli {
             for name in ["brain", "conversations"] {
-                if let Some(dir) = checked_path(&root, Path::new(name))? {
-                    sources.dirs.insert(dir);
+                if checked_path(&root, Path::new(name))?.is_some() {
                     sources.app |= is_app;
                     sources.cli |= is_cli;
                 }
@@ -218,7 +225,8 @@ fn clean_json_cache(
 ) -> Result<CacheCleanup> {
     let bytes = fs::read(path)?;
     let mut records: Map<String, Value> = parse_node_json(&bytes)?;
-    if clean_records(&mut records, sources, ledger_ids, compatible) {
+    let (changed, damaged) = clean_records(&mut records, sources, ledger_ids, compatible);
+    if changed {
         if writer_running()? {
             return Ok(CacheCleanup::Pending);
         }
@@ -226,6 +234,9 @@ fn clean_json_cache(
             return Err("Usage Monitor cache changed during cleanup".into());
         }
         replace_file(path, &serde_json::to_vec(&records)?)?;
+    }
+    if !damaged.is_empty() {
+        return Err(format!("Invalid session records for {}", damaged.join(", ")).into());
     }
     Ok(CacheCleanup::Complete)
 }
@@ -263,7 +274,7 @@ fn clean_sqlite(
     }
 
     let mut matched = BTreeSet::new();
-    let mut changed = false;
+    let mut changed = 0;
     {
         let mut list =
             tx.prepare("SELECT cascade_id, is_archived, meta_json FROM conversations")?;
@@ -294,17 +305,20 @@ fn clean_sqlite(
             }
         }
         let mut update_meta = tx.prepare(
-            "UPDATE conversations SET meta_json = ?2, is_archived = 1 WHERE cascade_id = ?1",
+            "UPDATE conversations SET meta_json = ?2, is_archived = 1
+             WHERE cascade_id = ?1 COLLATE BINARY",
         )?;
         let mut invalid_steps = tx.prepare(
-            "SELECT EXISTS(SELECT 1 FROM steps WHERE cascade_id = ?1
-             AND detail_json IS NOT NULL AND NOT json_valid(detail_json))",
+            "SELECT EXISTS(SELECT 1 FROM steps WHERE cascade_id = ?1 COLLATE BINARY
+             AND detail_json IS NOT NULL AND CASE WHEN json_valid(detail_json) THEN
+                 json_type(detail_json) NOT IN ('object', 'null') ELSE 1 END)",
         )?;
         let mut update_steps = tx.prepare(
             "UPDATE steps SET detail_json = json_remove(detail_json, ?2, ?3, ?4)
-             WHERE cascade_id = ?1 AND CASE WHEN json_valid(detail_json) THEN
-                 json_type(detail_json, ?2) IS NOT NULL OR json_type(detail_json, ?3) IS NOT NULL
-                 OR json_type(detail_json, ?4) IS NOT NULL END",
+             WHERE cascade_id = ?1 COLLATE BINARY AND CASE WHEN json_valid(detail_json) THEN
+                 json_type(detail_json) = 'object' AND (
+                     json_type(detail_json, ?2) IS NOT NULL OR json_type(detail_json, ?3) IS NOT NULL
+                     OR json_type(detail_json, ?4) IS NOT NULL) END",
         )?;
         let paths = STEP_PROMPTS.map(|field| format!("$.{field}"));
         for (id, archived, mut meta) in targets {
@@ -312,18 +326,28 @@ fn clean_sqlite(
                 errors.insert(format!("{}: invalid step details for {id}", path.display()));
             }
             if redact_header(&mut meta) || !archived {
-                update_meta.execute(params![id, serde_json::to_string(&meta)?])?;
-                changed = true;
+                if update_meta.execute(params![id, serde_json::to_string(&meta)?])? != 1 {
+                    return Err("Unexpected changes to Usage Monitor session metadata".into());
+                }
+                changed += 1;
             }
-            changed |= update_steps.execute(params![id, paths[0], paths[1], paths[2]])? > 0;
+            changed += update_steps.execute(params![id, paths[0], paths[1], paths[2]])?;
         }
     }
-    if changed {
+    if changed > 0 {
         // Force cached readers to reload even when only step details changed
-        tx.execute(
-            "UPDATE ledger_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'ledger_epoch'",
-            [],
+        let bumped = tx.execute(
+            "UPDATE ledger_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = ?1
+             AND CAST(value AS TEXT) = CAST(CAST(value AS INTEGER) AS TEXT)
+             AND CAST(value AS INTEGER) >= 0 AND CAST(value AS INTEGER) < ?2",
+            params![EPOCH_KEY, i64::MAX],
         )?;
+        if bumped != 1 {
+            return Err("Invalid Usage Monitor ledger epoch".into());
+        }
+        if tx.total_changes() != (changed + bumped) as u64 {
+            return Err("Unexpected changes while redacting the Usage Monitor ledger".into());
+        }
         if writer_running()? {
             return Ok(None);
         }
@@ -462,12 +486,7 @@ struct Sources {
 
 impl Sources {
     fn missing(&self, id: &str, record: &Value, ledger_match: bool, archived: bool) -> bool {
-        if self.live.contains(id)
-            || !record.is_object()
-            || record
-                .get("steps")
-                .is_some_and(|v| !v.as_array().is_some_and(|s| s.iter().all(Value::is_object)))
-        {
+        if self.live.contains(id) || !record.is_object() {
             return false;
         }
         let known_source = match record.get("appSource") {
@@ -519,7 +538,7 @@ fn clean_records(
     sources: &Sources,
     ledger_ids: &BTreeSet<String>,
     compatible: bool,
-) -> bool {
+) -> (bool, Vec<String>) {
     let mut linked = HashSet::new();
     let mut seen = HashSet::new();
     for (id, row) in records.iter().filter(|(id, _)| valid_id(id)) {
@@ -551,10 +570,25 @@ fn clean_records(
     }
     let mut remove = Vec::new();
     let mut mask = Vec::new();
+    let mut damaged = Vec::new();
     for (key, row) in records.iter().filter(|(key, _)| valid_id(key)) {
         let id = key.to_ascii_lowercase();
-        if !sources.missing(&id, row, ledger_ids.contains(&id), row["archived"] == true) {
+        let ledger_match = ledger_ids.contains(&id);
+        if !row.is_object() {
+            if !sources.live.contains(&id) && (sources.deleted.contains(&id) || ledger_match) {
+                damaged.push(key.clone());
+            }
             continue;
+        }
+        if !sources.missing(&id, row, ledger_match, row["archived"] == true) {
+            continue;
+        }
+        if row.get("steps").is_some_and(|steps| {
+            !steps
+                .as_array()
+                .is_some_and(|steps| steps.iter().all(Value::is_object))
+        }) {
+            damaged.push(key.clone());
         }
         if compatible
             && sources.external_complete
@@ -576,7 +610,7 @@ fn clean_records(
     for key in mask {
         changed |= redact(records.get_mut(&key).unwrap());
     }
-    changed
+    (changed, damaged)
 }
 
 /// Migration archives and post-prune protection markers, as (lowercase ID, path)
@@ -628,28 +662,75 @@ pub(super) fn migration_archives(
             else {
                 continue;
             };
-            if entry.file_type()?.is_file() {
-                archives.insert((id.to_owned(), entry.path()));
+            if !entry.file_type()?.is_file() {
+                return Err(format!(
+                    "Expected a Usage Monitor migration file at {}",
+                    entry.path().display()
+                )
+                .into());
             }
+            archives.insert((id.to_owned(), entry.path()));
         }
     }
     Ok(archives)
 }
 
-/// Only a completed move removes the source `.db`; the new UUID can still use the source brain
-pub(super) fn protect_moved_attachments(
+/// Require a nonempty planned source `.db` and return its position for rechecking after staging
+pub(super) fn protect_moved_attachments<'a>(
     root: &Path,
-    archives: &BTreeSet<(String, PathBuf)>,
-) -> Result<()> {
-    for (id, _) in archives {
-        if checked_file(root, &format!("conversations/{id}.db"))?.is_none() {
-            return Err(format!(
-                "Usage Monitor archived session {id} during migration. Its source attachments may still be in use"
-            )
-            .into());
-        }
+    archives: &'a BTreeSet<(String, PathBuf)>,
+    files: &[PathBuf],
+) -> Result<Vec<(usize, &'a str)>> {
+    if archives.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(())
+    let databases: BTreeMap<_, _> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, path)| {
+            let relative = path.strip_prefix(root).ok()?;
+            Some((conversation_db_id(relative)?, (i, relative)))
+        })
+        .collect();
+    let brain = root.join("brain");
+    let mut spellings = BTreeMap::new();
+    // Match the folded archive key to the planned attachment directory's exact spelling
+    for id in files
+        .iter()
+        .filter(|path| path.parent() == Some(brain.as_path()))
+        .filter_map(|path| path.file_name()?.to_str())
+    {
+        spellings
+            .entry(id.to_ascii_lowercase())
+            .and_modify(|spelling| *spelling = None)
+            .or_insert(Some(id));
+    }
+    let archived_ids: BTreeSet<_> = archives.iter().map(|(id, _)| id.as_str()).collect();
+    let mut sources = Vec::new();
+    for id in archived_ids {
+        let &(i, relative) = spellings
+            .get(id)
+            .and_then(|spelling| databases.get(spelling.as_ref()?))
+            .ok_or_else(|| archived_attachment_error(id))?;
+        let path = checked_path(root, relative)?.ok_or_else(|| archived_attachment_error(id))?;
+        require_attachment_source(id, &path)?;
+        sources.push((i, id));
+    }
+    Ok(sources)
+}
+
+pub(super) fn require_attachment_source(id: &str, path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => Ok(()),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Err(archived_attachment_error(id).into()),
+    }
+}
+
+fn archived_attachment_error(id: &str) -> String {
+    format!(
+        "Usage Monitor archived session {id} during migration. Its source attachments may still be in use"
+    )
 }
 
 /// Refuse to commit if Usage Monitor archived a session while cleanup was running
@@ -735,6 +816,139 @@ mod tests {
         (row, archive)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn refuses_linked_migration_markers_and_protects_moved_attachments() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join(".gemini");
+        let root = base.join("antigravity-cli");
+        let archives = base.join(".um-session-migration-backups/archived-sources/cli");
+        fs::create_dir_all(&archives).unwrap();
+        let id = GONE.to_ascii_uppercase();
+        let marker = archives.join(format!("{id}.protected.json"));
+        let ids = [GONE.to_owned()].into();
+        let before = migration_archives(&root, &ids).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("missing"), &marker).unwrap();
+        assert!(migration_archives(&root, &ids).is_err());
+        fs::remove_file(&marker).unwrap();
+        fs::write(&marker, "{}").unwrap();
+        assert!(protect_new_archives(&root, &ids, &before).is_err());
+        let found = migration_archives(&root, &ids).unwrap();
+        assert_eq!(found, [(GONE.to_owned(), marker)].into());
+    }
+
+    #[test]
+    fn migration_requires_a_source_database_at_the_cleanup_path() {
+        use super::super::antigravity_clean::session_files;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let id = GONE.to_ascii_uppercase();
+        let archives = [(GONE.to_owned(), root.join("marker"))].into();
+        let selected = BTreeSet::from([id.clone()]);
+        let brain = root.join("brain").join(&id);
+        let conversations = root.join("conversations");
+        let source = conversations.join(format!("{id}.db"));
+        fs::create_dir_all(&brain).unwrap();
+        fs::create_dir(&conversations).unwrap();
+
+        let without_source = session_files(root, &selected).unwrap();
+        assert!(protect_moved_attachments(root, &archives, &without_source).is_err());
+        for alternate in [format!("{id}.DB"), format!("{GONE}.db")] {
+            let alternate = conversations.join(alternate);
+            fs::write(&alternate, "source").unwrap();
+            let plan = session_files(root, &selected).unwrap();
+            assert_eq!(
+                protect_moved_attachments(root, &archives, &plan).is_ok(),
+                plan.contains(&source)
+            );
+            fs::remove_file(alternate).unwrap();
+        }
+
+        fs::write(&source, b"").unwrap();
+        let with_source = session_files(root, &selected).unwrap();
+        assert!(protect_moved_attachments(root, &archives, &with_source).is_err());
+        fs::write(&source, "source").unwrap();
+        assert!(protect_moved_attachments(root, &archives, &without_source).is_err());
+        let source_index = with_source.iter().position(|path| path == &source).unwrap();
+        let sources = protect_moved_attachments(root, &archives, &with_source).unwrap();
+        assert_eq!(sources, [(source_index, GONE)]);
+        fs::remove_file(source).unwrap();
+        assert!(protect_moved_attachments(root, &archives, &with_source).is_err());
+    }
+
+    #[test]
+    fn cleanup_preserves_migrated_attachments_with_an_empty_source_database() {
+        use super::super::antigravity_clean::{delete_with_indexes, RECENTS};
+        use super::super::deletion_preview::DeletePreview;
+        use super::super::sessions::{CleanOptions, SessionRef};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let base = home.join(".gemini");
+        let root = base.join("antigravity-cli");
+        let source = root.join(format!("conversations/{GONE}.db"));
+        let attachment = root.join(format!("brain/{GONE}/attachment.png"));
+        let marker = base.join(format!(
+            ".um-session-migration-backups/archived-sources/cli/{GONE}.protected.json"
+        ));
+        let recents = root.join(RECENTS);
+        let original_recents = json!({"/example": GONE}).to_string();
+        for (path, contents) in [
+            (&source, b"".as_slice()),
+            (&attachment, b"attachment"),
+            (&marker, b"{}"),
+            (&recents, original_recents.as_bytes()),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let sessions = [SessionRef {
+            provider_id: CLI.into(),
+            source_path: source.clone(),
+            session_id: GONE.into(),
+            index_only: false,
+        }];
+        let clean = |check_clients: &dyn Fn() -> Result<()>| {
+            let (report, _) = delete_with_indexes(
+                home,
+                &sessions,
+                &DeletePreview::default(),
+                CleanOptions::default(),
+                check_clients,
+                &|_, _, _| panic!("Unexpected cascade confirmation"),
+            );
+            report.errors.into_iter().next().unwrap()
+        };
+        let assert_protected = |error: Option<String>| {
+            assert!(error.unwrap().contains("Usage Monitor archived session"));
+            assert_eq!(fs::metadata(&source).unwrap().len(), 0);
+            assert_eq!(fs::read(&attachment).unwrap(), b"attachment");
+            assert_eq!(fs::read_to_string(&recents).unwrap(), original_recents);
+            assert!(marker.is_file());
+        };
+
+        assert_protected(clean(&|| Ok(())));
+
+        fs::write(&source, b"source database").unwrap();
+        let open_source = fs::OpenOptions::new().write(true).open(&source).unwrap();
+        let error = clean(&|| {
+            if !attachment.exists() {
+                assert_eq!(fs::read(&recents)?, b"{}");
+                open_source.set_len(0)?;
+            }
+            Ok(())
+        });
+        drop(open_source);
+        assert_protected(error);
+
+        fs::remove_file(marker).unwrap();
+        assert_eq!(clean(&|| Ok(())), None);
+        assert!(!source.exists());
+        assert!(!attachment.exists());
+        assert_eq!(fs::read(&recents).unwrap(), b"{}");
+    }
+
     #[test]
     fn unreadable_ledger_does_not_block_json_cleanup() {
         let temp = tempfile::tempdir().unwrap();
@@ -756,6 +970,128 @@ mod tests {
         for name in [CACHE, BACKUP] {
             let cache: Value = serde_json::from_slice(&fs::read(data.join(name)).unwrap()).unwrap();
             assert_eq!(cache[GONE], row);
+        }
+    }
+
+    #[test]
+    fn retries_damaged_json_records_after_redacting_readable_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let cli = home.join(".gemini/antigravity-cli");
+        let data = cli.join(PANEL_DATA_DIRS[0]);
+        fs::create_dir_all(&data).unwrap();
+        let file = data.join(CACHE);
+        let (mut row, _) = fixture();
+        row["localStoreDirs"] = json!([cli.join("conversations")]);
+        row["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(["private detail"]));
+        let other = "00000000-0000-4000-8000-000000000003";
+        let mut external = row.clone();
+        external["localStoreDirs"] = json!([home.join("custom/conversations")]);
+        let mut entries = json!({GONE: row, LIVE: "opaque record", other: external});
+        fs::write(&file, entries.to_string()).unwrap();
+        let receipt = Cleaned {
+            root: cli,
+            ids: [GONE, LIVE, other].map(str::to_owned).into(),
+        };
+        let retry = || clean(home, &receipt, &receipt.ids, || Ok(false));
+
+        let error = retry().err().unwrap().to_string();
+        assert!(error.contains(GONE) && error.contains(LIVE));
+        let after: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(after[GONE]["title"], DELETED);
+        assert_eq!(after[GONE]["steps"][0]["inputTokens"], 70_000);
+        assert!(after[GONE]["steps"][0].get("turnPrompt").is_none());
+        assert_eq!(after[GONE]["steps"][1], row["steps"][1]);
+        assert_eq!(after[LIVE], entries[LIVE]);
+        assert_eq!(after[other], external);
+
+        row["steps"].as_array_mut().unwrap().pop();
+        entries[GONE] = row.clone();
+        entries[LIVE] = row;
+        fs::write(&file, entries.to_string()).unwrap();
+        assert!(matches!(retry().unwrap(), CacheCleanup::Complete));
+        let bytes = fs::read(&file).unwrap();
+        let after: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(after[GONE]["title"], DELETED);
+        assert_eq!(after[LIVE], after[GONE]);
+        assert_eq!(after[other], external);
+        assert!(matches!(retry().unwrap(), CacheCleanup::Complete));
+        assert_eq!(fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn rolls_back_without_a_valid_ledger_epoch_and_retries_after_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap().join(LEDGER);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO ledger_meta VALUES ('schema_version', '1');
+             CREATE TABLE conversations (cascade_id TEXT PRIMARY KEY, is_archived INTEGER, meta_json TEXT);
+             CREATE TABLE steps (cascade_id TEXT, accounting_json TEXT, detail_json TEXT);",
+        )
+        .unwrap();
+        let meta = json!({"title":"private title", "appSource":"cli"}).to_string();
+        let detail = json!({"userPrompt":"private prompt", "ttftSec":2}).to_string();
+        db.execute(
+            "INSERT INTO conversations VALUES (?1, 1, ?2)",
+            params![GONE, meta],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO steps VALUES (?1, '[19]', ?2)",
+            params![GONE, detail],
+        )
+        .unwrap();
+        let sources = Sources {
+            cli: true,
+            ..Default::default()
+        };
+        let retry = || clean_sqlite(&path, &sources, || Ok(false), &mut BTreeSet::new());
+        let read = || {
+            db.query_row(
+                "SELECT meta_json, accounting_json, detail_json FROM conversations JOIN steps USING (cascade_id)",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+            ).unwrap()
+        };
+        assert!(retry().err().unwrap().to_string().contains("ledger epoch"));
+        assert_eq!(read(), (meta.clone(), "[19]".into(), detail.clone()));
+        for value in ["damaged", "9223372036854775807"] {
+            db.execute(
+                "INSERT OR REPLACE INTO ledger_meta VALUES (?1, ?2)",
+                [EPOCH_KEY, value],
+            )
+            .unwrap();
+            assert!(retry().err().unwrap().to_string().contains("ledger epoch"));
+            assert_eq!(read(), (meta.clone(), "[19]".into(), detail.clone()));
+        }
+
+        db.execute(
+            "UPDATE ledger_meta SET value = '1' WHERE key = ?1",
+            [EPOCH_KEY],
+        )
+        .unwrap();
+        for _ in 0..2 {
+            retry().unwrap();
+            let (meta, accounting, detail) = read();
+            assert_eq!(
+                serde_json::from_str::<Value>(&meta).unwrap()["title"],
+                DELETED
+            );
+            assert_eq!(accounting, "[19]");
+            assert_eq!(detail, r#"{"ttftSec":2}"#);
+            let epoch: String = db
+                .query_row(
+                    "SELECT value FROM ledger_meta WHERE key = ?1",
+                    [EPOCH_KEY],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(epoch, "2");
         }
     }
 
@@ -790,7 +1126,8 @@ mod tests {
             .unwrap();
         }
         let detail = json!({"turnPrompt":"private", "ttftSec":2}).to_string();
-        for (pos, details) in [(0, detail.as_str()), (1, bad_detail)] {
+        let unknown_detail = r#"[{"turnPrompt":"private"}]"#;
+        for (pos, details) in [(0, detail.as_str()), (1, bad_detail), (2, unknown_detail)] {
             db.execute(
                 "INSERT INTO steps VALUES (?1, ?2, '[19]', ?3)",
                 params![GONE, pos, details],
@@ -820,6 +1157,7 @@ mod tests {
         };
         assert_eq!(read_step(0), ("[19]".into(), r#"{"ttftSec":2}"#.into()));
         assert_eq!(read_step(1), ("[19]".into(), bad_detail.into()));
+        assert_eq!(read_step(2), ("[19]".into(), unknown_detail.into()));
         let stored_meta: String = db
             .query_row(
                 "SELECT meta_json FROM conversations WHERE cascade_id = ?1",
@@ -831,6 +1169,12 @@ mod tests {
 
         db.execute("UPDATE steps SET detail_json = ?1 WHERE pos = 1", [&detail])
             .unwrap();
+        let error = sweep(home, || Ok(false)).err().unwrap().to_string();
+        assert!(error.contains(&format!("invalid step details for {GONE}")));
+        assert_eq!(read_step(1), read_step(0));
+        assert_eq!(read_step(2), ("[19]".into(), unknown_detail.into()));
+        db.execute("UPDATE steps SET detail_json = ?1 WHERE pos = 2", [&detail])
+            .unwrap();
         db.execute(
             "UPDATE conversations SET meta_json = ?2 WHERE cascade_id = ?1",
             params![LIVE, row.to_string()],
@@ -841,6 +1185,7 @@ mod tests {
             CacheCleanup::Complete
         ));
         assert_eq!(read_step(1), read_step(0));
+        assert_eq!(read_step(2), read_step(0));
     }
 
     #[test]
@@ -1001,12 +1346,7 @@ mod tests {
             external_complete: true,
             ..Sources::default()
         };
-        assert!(clean_records(
-            &mut entries,
-            &sources,
-            &BTreeSet::new(),
-            false
-        ));
+        assert!(clean_records(&mut entries, &sources, &BTreeSet::new(), false).0);
         let mut expected = row.clone();
         expected["title"] = DELETED.into();
         expected["subagentSpec"] = json!({"typeName":" Side_Question ", "model":"retained"});
@@ -1021,12 +1361,7 @@ mod tests {
         assert_eq!(entries[LIVE], row);
         assert_eq!(entries[&history_key(GONE)], archive);
         assert_eq!(entries["future:entry"], json!([1]));
-        assert!(!clean_records(
-            &mut entries,
-            &sources,
-            &BTreeSet::new(),
-            false
-        ));
+        assert!(!clean_records(&mut entries, &sources, &BTreeSet::new(), false).0);
     }
 
     #[test]
@@ -1068,21 +1403,16 @@ mod tests {
         };
         let ledger_ids = BTreeSet::from([GONE.to_owned()]);
         for ids in [&BTreeSet::new(), &ledger_ids] {
-            assert!(!clean_records(&mut entries, &sources, ids, false));
+            assert!(!clean_records(&mut entries, &sources, ids, false).0);
             assert_eq!(entries[GONE], row);
         }
         sources.selected.insert(GONE.to_owned());
-        assert!(clean_records(
-            &mut entries,
-            &sources,
-            &BTreeSet::new(),
-            false
-        ));
+        assert!(clean_records(&mut entries, &sources, &BTreeSet::new(), false).0);
         assert_eq!(entries[GONE]["title"], DELETED);
         assert!(entries[GONE]["steps"][0].get("turnPrompt").is_none());
         row["appSource"] = "ssh".into();
         entries.insert(GONE.into(), row);
-        assert!(!clean_records(&mut entries, &sources, &ledger_ids, false));
+        assert!(!clean_records(&mut entries, &sources, &ledger_ids, false).0);
     }
 
     #[test]
@@ -1126,12 +1456,7 @@ mod tests {
             bad[0]["steps"][0][field] = value;
             let mut entries =
                 Map::from_iter([(GONE.into(), row.clone()), (key.clone(), bad.clone())]);
-            assert!(clean_records(
-                &mut entries,
-                &sources,
-                &BTreeSet::new(),
-                true
-            ));
+            assert!(clean_records(&mut entries, &sources, &BTreeSet::new(), true).0);
             assert_eq!(entries[GONE]["title"], DELETED);
             assert_eq!(entries[&key], bad);
         }
@@ -1140,19 +1465,9 @@ mod tests {
             (GONE.to_uppercase(), row.clone()),
             (key.clone(), archive.clone()),
         ]);
-        assert!(clean_records(
-            &mut entries,
-            &sources,
-            &BTreeSet::new(),
-            true
-        ));
+        assert!(clean_records(&mut entries, &sources, &BTreeSet::new(), true).0);
         assert_eq!(entries, Map::from_iter([(key.clone(), archive.clone())]));
-        assert!(!clean_records(
-            &mut entries,
-            &sources,
-            &BTreeSet::new(),
-            true
-        ));
+        assert!(!clean_records(&mut entries, &sources, &BTreeSet::new(), true).0);
         for grouped in [true, false] {
             entries.insert(GONE.into(), row.clone());
             if grouped {

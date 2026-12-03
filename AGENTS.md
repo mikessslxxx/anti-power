@@ -44,12 +44,12 @@ Magpie cleanup uses the separate `antigravity-cli/` store (see README), sharing 
 
 Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.36.0, Antigravity CLI 1.5.20, and the VS Code extension 1.13.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.37.0, Antigravity CLI 1.5.22, and the VS Code extension 1.13.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 
 - Refuse session cleanup while the Antigravity App, CLI, VS Code extension, or IDE is running. CC Switch and Usage Monitor can stay open (cache cleanup stays pending until the next scan after Usage Monitor exits).
-- Refuse cleanup when a standard Usage Monitor data directory has a migration archive or protection marker and the source `.db` is gone, and roll back if a new one appears before commit, to preserve source attachments.
+- Refuse cleanup when a standard Usage Monitor data directory has a migration archive or protection marker and the source `.db` is missing or empty, and roll back if a new one appears before commit, to preserve source attachments.
 - Never follow symlinks inside a store.
 - Stage files in `.anti-power-clean-*` and record the commit in the index transaction. After an interruption, restore uncommitted files and finish committed deletions. A scan reports a failed recovery as a warning and still lists sessions.
 - Clean each store in one pass per round (one transaction, one FTS rebuild, one `VACUUM`); for App and CLI sessions, retry individually on batch failure unless the error is store-wide.

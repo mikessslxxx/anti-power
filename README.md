@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.36.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.20-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.37.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.22-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity for VS Code 1.13.0 (verified on macOS)"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
 </p>
@@ -28,7 +28,7 @@
 - Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
 - Previews and clears empty model probe sessions in Magpie's separate store
 
-Verified on macOS with Antigravity App 2.36.0, Antigravity CLI 1.5.20, and Google Antigravity for VS Code (`google.google-antigravity`) 1.13.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Verified on macOS with Antigravity App 2.37.0, Antigravity CLI 1.5.22, and Google Antigravity for VS Code (`google.google-antigravity`) 1.13.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Export and migration
 
@@ -58,7 +58,7 @@ Cleanup removes the following data by source and session ID:
 - Lists IDs and asks again if more subagents or indexes appear after confirmation.
 - Deleting a complete session (including subagents deleted with it) also clears matching index-only records in other sources, except records that still hold session data. When several sources have complete copies, select each one.
 - Scans known local stores before deletion for leftover indexes with no session files, attachments, prompt history, or migration archive, showing the count in the confirmation and clearing them once deletion succeeds (skipped if the check cannot finish).
-- Refuses to delete source leftovers when the source `.db` is gone and a standard Usage Monitor data directory still holds a migration archive or protection marker, keeping attachments for migrated sessions (for custom `--data-dir` paths, confirm attachments are unused before deleting).
+- Refuses to delete source leftovers when the source `.db` is missing or empty and a standard Usage Monitor data directory still holds a migration archive or protection marker, keeping attachments for migrated sessions (for custom `--data-dir` paths, confirm attachments are unused before deleting).
 - The Antigravity App data folder is `~/Library/Application Support/Antigravity` on macOS, `%APPDATA%\Antigravity` on Windows, and `~/.config/Antigravity` on Linux.
 - Runtime logs (`log/`) and files written to `/tmp` or project folders are left untouched.
 - Compacts `conversation_summaries.db` after cleanup to clear deleted-row fragments (deferred if another tool is reading it). Deleted files are not wiped at the disk level.

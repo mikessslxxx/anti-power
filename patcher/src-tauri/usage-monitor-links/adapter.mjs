@@ -6,13 +6,17 @@ import { fileURLToPath } from 'node:url';
 import { promisify, TextDecoder } from 'node:util';
 
 function navigationUrl(raw) {
-  if (raw === 'antipower://plugins' || raw === 'antipower://plugins/') return 'antipower://plugins';
-  if (typeof raw !== 'string' || !/^antipower:\/\/session\/(?:(?:agy|antigravity|vscode)\/)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:\?profile=[^&#]+)?$/i.test(raw)) return null;
+  if (typeof raw !== 'string' || /[\x00-\x1f\x7f]/.test(raw)) return null;
+  if (/^antipower:\/\/plugins\/?$/i.test(raw)) return 'antipower://plugins';
+  if (!/^antipower:\/\/session\/(?:(?:agy|antigravity|vscode)\/)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:\?profile=[^&#]+)?$/i.test(raw)) return null;
   const url = new URL(raw);
-  const profile = url.searchParams.get('profile');
-  if (profile && (!url.pathname.startsWith('/agy/') || /[\\/\x00-\x1f]/.test(profile) || profile === '.' || profile === '..')) return null;
+  const path = url.pathname.toLowerCase();
+  let profile;
+  try { profile = decodeURIComponent(url.search.slice('?profile='.length).replaceAll('+', ' ')); }
+  catch { return null; }
+  if (profile && (!path.startsWith('/agy/') || /[\\/\x00-\x1f\x7f]/.test(profile) || profile === '.' || profile === '..')) return null;
   // Rebuild the URL rather than passing user-provided text to the OS
-  const target = new URL('antipower://session' + url.pathname.toLowerCase());
+  const target = new URL('antipower://session' + path);
   if (profile) target.searchParams.set('profile', profile);
   return target.href;
 }
@@ -64,6 +68,13 @@ async function patchStagedUpdate(root) {
   const panel = join(root, 'sidecars', 'panel');
   const manifest = JSON.parse((await readPatchFile(join(root, 'plugin.json'))).source);
   if (manifest.name !== 'usage-monitor' || await realpath(panel) !== panel) throw Error('Invalid Usage Monitor archive');
+  const dest = join(panel, 'anti-power');
+  try {
+    await lstat(dest);
+    return false;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   const names = ['hooks.json', 'panel.js', 'adapter.mjs'];
   const [hookSource, panelScript, adapter] = await Promise.all(names.map(async name => {
     return (await readPatchFile(join(assets, name))).source;
@@ -93,7 +104,6 @@ async function patchStagedUpdate(root) {
     const pos = match.index + (hook.after ? match[0].length : 0);
     edit.after = edit.after.slice(0, pos) + '\n' + code + '\n' + edit.after.slice(pos);
   }
-  const dest = join(panel, 'anti-power');
   try {
     await mkdir(dest);
   } catch (error) {
@@ -101,12 +111,14 @@ async function patchStagedUpdate(root) {
     throw error;
   }
   const applied = [];
+  let staged;
   try {
+    // Keep rollback files outside the candidate tree and remove them only after commit
+    staged = await mkdtemp(join(dirname(root), '.anti-power-edit-'));
     const contents = [hookSource, panelScript, adapter];
     for (const [index, name] of names.entries()) {
       await writeFile(join(dest, name), contents[index], { flag: 'wx' });
     }
-    const staged = await mkdtemp(join(dest, '.edit-'));
     for (const [index, edit] of [...updates.values()].entries()) {
       edit.original = join(staged, `${index}.original`);
       edit.replacement = join(staged, `${index}.replacement`);
@@ -116,30 +128,35 @@ async function patchStagedUpdate(root) {
       }
     }
     for (const edit of updates.values()) {
-      if ((await readPatchFile(edit.file)).source !== edit.before) throw Error('Usage Monitor changed: ' + edit.file);
+      const current = await readPatchFile(edit.file);
+      if (current.source !== edit.before || current.mode !== edit.mode) throw Error('Usage Monitor changed: ' + edit.file);
       await rename(edit.replacement, edit.file);
       applied.push(edit);
     }
-    await rm(staged, { recursive: true });
-    return true;
   } catch (error) {
     const failures = [];
     for (const edit of applied.reverse()) {
       try {
-        if ((await readPatchFile(edit.file)).source !== edit.after) throw Error('Usage Monitor changed: ' + edit.file);
+        const current = await readPatchFile(edit.file);
+        if (current.source !== edit.after || current.mode !== edit.mode) throw Error('Usage Monitor changed: ' + edit.file);
         await rename(edit.original, edit.file);
       } catch (restore) {
         failures.push(restore);
       }
     }
-    if (!failures.length) {
+    if (failures.length) {
+      throw new AggregateError([error, ...failures], 'Could not fully restore Usage Monitor staging: ' + staged);
+    }
+    for (const path of [dest, staged].filter(Boolean)) {
       try {
-        await rm(dest, { recursive: true });
+        await rm(path, { recursive: true, maxRetries: 2 });
       } catch (cleanup) {
         failures.push(cleanup);
       }
     }
-    if (failures.length) throw new AggregateError([error, ...failures], 'Could not fully restore Usage Monitor staging');
+    if (failures.length) throw new AggregateError([error, ...failures], 'Could not remove Usage Monitor staging files');
     throw error;
   }
+  await rm(staged, { recursive: true, maxRetries: 2 });
+  return true;
 }

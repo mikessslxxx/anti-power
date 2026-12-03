@@ -182,8 +182,7 @@ async function openReleasePage() {
   }
 }
 
-async function refreshStatus() {
-  if (loading.value || disposed) return;
+async function readStatus() {
   loading.value = true;
   statusError.value = '';
   try {
@@ -199,8 +198,12 @@ async function refreshStatus() {
   }
 }
 
+async function refreshStatus() {
+  if (!busy.value && !disposed) await readStatus();
+}
+
 async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
-  if (busy.value) return;
+  if (busy.value || disposed) return;
   changing.value = true;
   report('');
   try {
@@ -218,7 +221,7 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
   } catch (error) {
     if (!disposed) {
       report(String(error), true);
-      await refreshStatus();
+      await readStatus();
     }
   } finally {
     changing.value = false;
@@ -229,7 +232,7 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
 watch(
   () => props.active,
   (active, wasActive) => {
-    if ((active || wasActive === undefined) && !changing.value) void refreshStatus();
+    if (active || wasActive === undefined) void refreshStatus();
   },
   { immediate: true }
 );
@@ -244,7 +247,7 @@ function launchVsCode(insiders: boolean) {
 }
 
 async function runLauncher(action: () => Promise<boolean>, launching: string, quitFirst: string) {
-  if (busy.value) return;
+  if (busy.value || disposed) return;
   changing.value = true;
   try {
     const started = await action();
@@ -252,7 +255,7 @@ async function runLauncher(action: () => Promise<boolean>, launching: string, qu
   } catch (error) {
     if (!disposed) {
       report(String(error), true);
-      await refreshStatus();
+      await readStatus();
     }
   } finally {
     changing.value = false;

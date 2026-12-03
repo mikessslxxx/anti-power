@@ -34,10 +34,16 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
   }
   const owner = new Map<T, T>();
   const children = new Map<T, T[]>();
+  const roots = new Map<T, T>();
   const rootOf = (row: T): T => {
-    let current = row;
-    for (let next = owner.get(current); next; next = owner.get(current)) current = next;
-    return current;
+    let root = row;
+    for (let next = roots.get(root); next; next = roots.get(root)) root = next;
+    // Compress root paths without altering display parents in owner
+    for (let next = roots.get(row); next && next !== root; next = roots.get(row)) {
+      roots.set(row, root);
+      row = next;
+    }
+    return root;
   };
   for (const row of rows) {
     const agent = row.subagent;
@@ -45,8 +51,11 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
     for (const id of [agent.parentId, agent.rootId]) {
       const found = id ? byId.get(idKey(row, id)) : undefined;
       // Skip links that would close a cycle
-      if (found && rootOf(found) !== row) {
+      if (!found) continue;
+      const root = rootOf(found);
+      if (root !== row) {
         owner.set(row, found);
+        roots.set(row, root);
         const siblings = children.get(found);
         if (siblings) siblings.push(row);
         else children.set(found, [row]);
@@ -73,17 +82,9 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
       }
     }
     const byRoot = new Map<T, Family<T>>();
-    const roots = new Map<T, T>();
     for (const row of rows) {
       if (!visible.has(row)) continue;
-      let ancestor = row;
-      const path: T[] = [];
-      for (let parent = owner.get(ancestor); parent && !roots.has(ancestor); parent = owner.get(ancestor)) {
-        path.push(ancestor);
-        ancestor = parent;
-      }
-      const root = roots.get(ancestor) ?? ancestor;
-      for (const member of path) roots.set(member, root);
+      const root = rootOf(row);
       // The first visible row is the family's most recent activity
       if (!byRoot.has(root)) byRoot.set(root, { root, lastActiveAt: row.lastActiveAt, members: [] });
     }

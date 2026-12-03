@@ -4,6 +4,24 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.6.2 (2026-12-03)
+
+### Session cleanup and recovery
+- Recover committed messages still in SQLite's WAL after an interrupted deletion; keep any newer database or WAL alongside the recovery backup
+- Recognize forks recorded only in a session database during parent deletion or Magpie probe cleanup; if a child's fork status cannot be verified, skip that branch and continue
+- Keep index-only sessions attached to a skipped branch after preview; reject conflicting UUID spellings before moving files, including on individual retries
+- Keep prompts when a history line names multiple sessions; protect migrated attachments when a Usage Monitor archive or marker exists and the source database is missing, empty, or truncated during cleanup
+
+### Session browsing and ZIP export
+- Preserve summary row IDs and search triggers in ZIP backups so restored edits update full-text search; fail export on external trigger dependencies or case-colliding filenames
+- Open CLI session links in the requested CC Switch profile; reset message expansion and copy feedback when switching transcripts, and open external links in the system browser
+
+### Usage Monitor and VS Code
+- Redact titles and prompts from readable Usage Monitor records despite damaged cache entries; retry ledger cleanup once an invalid revision is repaired
+- Restore the previous Usage Monitor navigation patch on update failure; clear stale quota and session status when switching VS Code chats or accounts, and support updating or uninstalling the previous status bar patch
+
+---
+
 ## v5.6.1 (2026-12-02)
 
 ### Session cleanup

@@ -214,9 +214,9 @@ pub(super) fn contains_id(ids: &BTreeSet<String>, target: &str) -> bool {
     ids.iter().any(|id| id.eq_ignore_ascii_case(target))
 }
 
-pub(super) fn history_owner(line: &[u8]) -> Option<String> {
-    // Keep only a complete top-level conversationId decoded before corruption
-    struct Owner<'a>(&'a mut Option<String>);
+// Keep all top-level owner fields decoded before corruption, including ambiguous duplicates
+fn history_owners(line: &[u8]) -> Vec<Option<String>> {
+    struct Owner<'a>(&'a mut Vec<Option<String>>);
     impl<'de> Visitor<'de> for Owner<'_> {
         type Value = ();
 
@@ -227,14 +227,13 @@ pub(super) fn history_owner(line: &[u8]) -> Option<String> {
         fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<(), A::Error> {
             while let Some(key) = fields.next_key::<String>()? {
                 if key == "conversationId" {
-                    if self.0.take().is_some() {
-                        break;
+                    self.0.push(None);
+                    let value = fields.next_value::<Value>()?;
+                    if let Value::String(id) = value {
+                        if valid_id(&id) {
+                            *self.0.last_mut().unwrap() = Some(id);
+                        }
                     }
-                    let id = fields.next_value::<String>()?;
-                    if !valid_id(&id) {
-                        break;
-                    }
-                    *self.0 = Some(id);
                 } else {
                     fields.next_value::<IgnoredAny>()?;
                 }
@@ -242,9 +241,39 @@ pub(super) fn history_owner(line: &[u8]) -> Option<String> {
             Ok(())
         }
     }
-    let mut owner = None;
-    let _ = serde_json::Deserializer::from_slice(line).deserialize_map(Owner(&mut owner));
-    owner
+    let mut owners = Vec::new();
+    let mut cursor = io::Cursor::new(line);
+    let mut records = 0usize;
+    loop {
+        let pos = cursor.position() as usize;
+        let Some(offset) = line[pos..]
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+        else {
+            break;
+        };
+        cursor.set_position((pos + offset) as u64);
+        records += 1;
+        if serde_json::Deserializer::from_reader(&mut cursor)
+            .deserialize_map(Owner(&mut owners))
+            .is_err()
+        {
+            break;
+        }
+    }
+    if records > 1 && owners.len() <= 1 {
+        owners.push(None);
+    }
+    owners
+}
+
+pub(super) fn history_owner(line: &[u8]) -> Option<String> {
+    let mut owners = history_owners(line);
+    if owners.len() == 1 {
+        owners.pop().flatten()
+    } else {
+        None
+    }
 }
 
 // Match prompt history against lowercase candidate UUIDs
@@ -258,16 +287,15 @@ pub(super) fn history_matches(root: &Path, ids: &HashSet<String>) -> ScanResult<
     };
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let line = line?;
-        let mut owner = history_owner(&line);
-        if owner.is_none() && !line.iter().all(u8::is_ascii_whitespace) {
+        let owners = history_owners(&line);
+        if !matches!(owners.as_slice(), [Some(_)]) && !line.iter().all(u8::is_ascii_whitespace) {
             // Preserve candidates named in rows with ambiguous ownership
             matches.extend(ids.iter().filter(|id| mentions_id(&line, id)).cloned());
-            if let Ok(row) = serde_json::from_slice::<Value>(&line) {
-                owner = row["conversationId"].as_str().map(str::to_owned);
-            }
         }
-        if let Some(id) = owner.and_then(|owner| ids.get(&owner.to_ascii_lowercase())) {
-            matches.insert(id.clone());
+        for owner in owners.into_iter().flatten() {
+            if let Some(id) = ids.get(&owner.to_ascii_lowercase()) {
+                matches.insert(id.clone());
+            }
         }
         if matches.len() == ids.len() {
             break;
@@ -300,37 +328,50 @@ pub(super) fn live_ids(
     if let Some(path) = checked_file(root, HISTORY)? {
         for line in BufReader::new(File::open(path)?).split(b'\n') {
             let line = line?;
-            if let Some(id) = history_row_id(&line, selected)? {
-                ids.insert(id);
-            }
+            ids.extend(read_history_owners(&line, selected)?.into_iter().flatten());
         }
     }
     ids.extend(store_artifact_ids(root)?);
     Ok(ids.into_iter().map(|id| id.to_ascii_lowercase()).collect())
 }
 
+fn read_history_owners(
+    line: &[u8],
+    selected: Option<&BTreeSet<String>>,
+) -> ScanResult<Vec<Option<String>>> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Vec::new());
+    }
+    let owners = history_owners(line);
+    if let (Some(ids), [Some(owner)]) = (selected, owners.as_slice()) {
+        if !contains_id(ids, owner) {
+            return Ok(owners);
+        }
+    }
+    if let Err(error) = serde_json::from_slice::<Value>(line) {
+        if selected.is_none_or(|ids| history_may_reference(line, &owners, ids)) {
+            return Err(format!("Invalid {HISTORY} row: {error}").into());
+        }
+    }
+    Ok(owners)
+}
+
+fn history_may_reference(line: &[u8], owners: &[Option<String>], ids: &BTreeSet<String>) -> bool {
+    owners.iter().flatten().any(|owner| contains_id(ids, owner)) || mentions_any(line, ids)
+}
+
 pub(super) fn history_row_id(
     line: &[u8],
     selected: Option<&BTreeSet<String>>,
 ) -> ScanResult<Option<String>> {
-    if line.iter().all(u8::is_ascii_whitespace) {
+    let mut owners = read_history_owners(line, selected)?;
+    if owners.len() > 1 {
+        if selected.is_none_or(|ids| history_may_reference(line, &owners, ids)) {
+            return Err(format!("Ambiguous conversationId in {HISTORY} row").into());
+        }
         return Ok(None);
     }
-    match serde_json::from_slice::<Value>(line) {
-        Ok(row) => Ok(row["conversationId"].as_str().map(str::to_owned)),
-        Err(error) => {
-            if let Some(ids) = selected {
-                if let Some(owner) = history_owner(line) {
-                    if !contains_id(ids, &owner) {
-                        return Ok(Some(owner));
-                    }
-                } else if !mentions_any(line, ids) {
-                    return Ok(None);
-                }
-            }
-            Err(format!("Invalid {HISTORY} row: {error}").into())
-        }
-    }
+    Ok(owners.pop().flatten())
 }
 
 pub(super) fn require_idle_store(root: &Path) -> ScanResult<()> {
@@ -496,11 +537,15 @@ pub(super) fn open_db(path: &Path) -> Result<Connection, rusqlite::Error> {
             _ => return Err(rusqlite::Error::InvalidPath(path.to_path_buf())),
         }
     }
-    let canonical_path = path
+    // Canonicalize the parent for macOS temp paths, keeping NOFOLLOW on the actual filename
+    let invalid_path = || rusqlite::Error::InvalidPath(path.to_path_buf());
+    let parent = path
+        .parent()
+        .ok_or_else(invalid_path)?
         .canonicalize()
-        .map_err(|_| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
+        .map_err(|_| invalid_path())?;
     let db = Connection::open_with_flags(
-        canonical_path,
+        parent.join(path.file_name().ok_or_else(invalid_path)?),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.busy_timeout(Duration::from_millis(100))?;
@@ -567,7 +612,8 @@ fn read_index_table(
         }
         let candidate = candidates.indexed(&id);
         if table == "conversation_summaries" {
-            candidate.agent = AgentMetadata::from_summary(row, &id);
+            let (agent, _) = AgentMetadata::from_summary(row, &id);
+            candidate.agent = agent;
             candidate.title = index_text(row, "title")
                 .as_deref()
                 .and_then(user_text)
@@ -579,7 +625,7 @@ fn read_index_table(
             candidate.project_dir = index_text(row, "workspace_uris")
                 .as_deref()
                 .and_then(workspace_dir);
-            candidate.indexed_at = index_time(row, "last_modified_time");
+            candidate.indexed_at = index_time(row, "last_modified_time").filter(|time| *time != 0);
         }
     }
     Ok(())
@@ -613,7 +659,8 @@ fn read_metadata(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
             ["last_modified_time", "UpdatedAt"]
                 .into_iter()
                 .flat_map(|name| [&entry[name], &summary[name]])
-                .find_map(|time| time.as_str().and_then(parse_time))
+                .filter_map(json_time)
+                .find(|time| *time != 0)
         });
     }
     Ok(())
@@ -668,13 +715,13 @@ fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<St
             let Some(name) = name.to_str() else { continue };
             let path = entry.path();
             let (id, modified) = match dir {
-                "brain" if valid_id(name) => (name, artifact_tree_time(&path)),
-                "annotations" => (
-                    name.strip_suffix(".pbtxt").unwrap_or_default(),
-                    nonempty_file_time(&path),
-                ),
+                "brain" if valid_id(name) => (name, artifact_tree_time(&path, warnings)),
+                "annotations" => match name.strip_suffix(".pbtxt") {
+                    Some(id) if valid_id(id) => (id, nonempty_file_time(&path, warnings)),
+                    _ => continue,
+                },
                 "presence" => (name.strip_suffix(".lock").unwrap_or_default(), None),
-                "conversations" => conversation_artifact(name, &path),
+                "conversations" => conversation_artifact(name, &path, warnings),
                 _ => continue,
             };
             if valid_id(id) {
@@ -691,7 +738,11 @@ fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<St
     }
 }
 
-fn conversation_artifact<'a>(name: &'a str, path: &Path) -> (&'a str, Option<SystemTime>) {
+fn conversation_artifact<'a>(
+    name: &'a str,
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> (&'a str, Option<SystemTime>) {
     let Some((id, extension)) = name.split_once('.') else {
         return ("", None);
     };
@@ -700,10 +751,10 @@ fn conversation_artifact<'a>(name: &'a str, path: &Path) -> (&'a str, Option<Sys
     }
     // Index-only cleanup requires zero-byte placeholders even when a database has no steps
     let modified = match extension {
-        "pb" | "db" | "db-wal" => nonempty_file_time(path),
-        "db-shm" | "db-journal" => nonempty_file_time(&path.with_extension("db"))
+        "pb" | "db" | "db-wal" => nonempty_file_time(path, warnings),
+        "db-shm" | "db-journal" => nonempty_file_time(&path.with_extension("db"), warnings)
             .is_none()
-            .then(|| nonempty_file_time(path))
+            .then(|| nonempty_file_time(path, warnings))
             .flatten(),
         _ => return ("", None),
     };
@@ -728,30 +779,45 @@ pub(super) fn has_conversation_data(db: &Connection) -> rusqlite::Result<bool> {
     Ok(false)
 }
 
-fn nonempty_file_time(path: &Path) -> Option<SystemTime> {
-    let metadata = fs::symlink_metadata(path).ok()?;
+fn scan_entry<T>(path: &Path, result: io::Result<T>, warnings: &mut Vec<String>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                warnings.push(format!("{}: {error}", path.display()));
+            }
+            None
+        }
+    }
+}
+
+fn nonempty_file_time(path: &Path, warnings: &mut Vec<String>) -> Option<SystemTime> {
+    let metadata = scan_entry(path, fs::symlink_metadata(path), warnings)?;
     (metadata.is_file() && metadata.len() > 0).then(|| modified_time(&metadata))
 }
 
-fn artifact_tree_time(path: &Path) -> Option<SystemTime> {
+fn artifact_tree_time(path: &Path, warnings: &mut Vec<String>) -> Option<SystemTime> {
     let mut dirs = vec![path.to_path_buf()];
     let mut latest = None;
     while let Some(path) = dirs.pop() {
-        if !fs::symlink_metadata(&path)
-            .ok()
+        if !scan_entry(&path, fs::symlink_metadata(&path), warnings)
             .is_some_and(|metadata| metadata.is_dir())
         {
             continue;
         }
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
+        let Some(entries) = scan_entry(&path, fs::read_dir(&path), warnings) else {
+            continue;
+        };
+        for entry in entries {
+            let Some(entry) = scan_entry(&path, entry, warnings) else {
+                continue;
+            };
+            let child = entry.path();
+            if let Some(kind) = scan_entry(&child, entry.file_type(), warnings) {
                 if kind.is_dir() {
-                    dirs.push(entry.path());
+                    dirs.push(child);
                 } else if kind.is_file() {
-                    latest = latest.max(nonempty_file_time(&entry.path()));
+                    latest = latest.max(nonempty_file_time(&child, warnings));
                 }
             }
         }
@@ -847,13 +913,9 @@ fn visible_message(row: &Value) -> Option<SessionMessage> {
         role: role.to_owned(),
         content: content.to_owned(),
         ts: [row, nested].into_iter().find_map(|value| {
-            ["created_at", "timestamp"].into_iter().find_map(|key| {
-                let field = &value[key];
-                field
-                    .as_str()
-                    .and_then(parse_time)
-                    .or_else(|| field.as_f64().and_then(numeric_time))
-            })
+            ["created_at", "timestamp"]
+                .into_iter()
+                .find_map(|key| json_time(&value[key]))
         }),
     })
 }
@@ -910,13 +972,23 @@ fn shorten(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn json_time(value: &Value) -> Option<u64> {
+    value
+        .as_str()
+        .and_then(parse_time)
+        .or_else(|| value.as_f64().and_then(numeric_time))
+}
+
 fn numeric_time(value: f64) -> Option<u64> {
     let millis = if value < 100_000_000_000.0 {
         value * 1000.0
     } else {
         value
     };
-    (millis.is_finite() && millis >= 0.0 && millis < u64::MAX as f64).then_some(millis as u64)
+    // Cap at JavaScript Date's maximum millisecond value
+    (0.0..=8_640_000_000_000_000.0)
+        .contains(&millis)
+        .then_some(millis as u64)
 }
 
 pub(super) fn parse_time(text: &str) -> Option<u64> {
@@ -1087,6 +1159,30 @@ mod tests {
         distinct.indexed(&upper).title = Some("Upper".to_owned());
         assert_eq!(distinct.rows.len(), 2);
         assert!(distinct.rows[PARENT].title.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scanning_reports_unreadable_attachment_directories_and_keeps_readable_siblings() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let brain = root.join("brain").join(PARENT);
+        let blocked = brain.join("blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(brain.join("visible"), "data").unwrap();
+        let permissions = fs::metadata(&blocked).unwrap().permissions();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        let can_read = fs::read_dir(&blocked).is_ok();
+        let (rows, warnings) = scan_root(&root, DESKTOP);
+        fs::set_permissions(&blocked, permissions).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].index_only);
+        if !can_read {
+            assert!(warnings
+                .iter()
+                .any(|warning| warning.contains(blocked.to_str().unwrap())));
+        }
     }
 
     #[test]
@@ -1687,6 +1783,92 @@ mod tests {
             ]
         );
         assert_eq!(messages[0].ts, Some(1_234));
+    }
+
+    #[test]
+    fn cache_timestamps_fall_back_to_the_next_nonzero_value() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let catalog = create_index(&root);
+        insert_summary(&catalog, PARENT, "missing time", 0, None);
+        insert_summary(&catalog, AGENT, "invalid time", 0, None);
+        catalog.execute("UPDATE conversation_summaries SET last_modified_time = '0' WHERE conversation_id = ?1", [PARENT]).unwrap();
+        catalog.execute("UPDATE conversation_summaries SET last_modified_time = '1e18' WHERE conversation_id = ?1", [AGENT]).unwrap();
+        fs::create_dir_all(root.join("cache")).unwrap();
+        fs::write(
+            root.join(METADATA),
+            serde_json::json!({"conversations": {
+                PARENT: {"last_modified_time": "0", "summary": {"UpdatedAt": 2.5}},
+                AGENT: {"last_modified_time": 1794124805123_u64}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let rows = scan(home.path(), CLI).unwrap();
+        assert_eq!(rows[0].last_active_at, Some(2500));
+        assert_eq!(rows[1].last_active_at, Some(1794124805123));
+    }
+
+    #[test]
+    fn ambiguous_history_protects_each_decoded_owner_and_cannot_be_exported() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&root).unwrap();
+        let escaped = PARENT.replacen('8', r"\u0038", 1);
+        let row = format!(
+            r#"{{"conversationId":"{escaped}","conversationId":"{FORK}","display":"private"}}"#
+        );
+        fs::write(root.join(HISTORY), &row).unwrap();
+        let candidates = [PARENT.to_owned(), FORK.to_owned(), AGENT.to_owned()].into();
+        assert_eq!(
+            history_matches(&root, &candidates).unwrap(),
+            [PARENT.to_owned(), FORK.to_owned()].into()
+        );
+        assert_eq!(
+            live_ids(home.path(), &root, CLI, None).unwrap(),
+            [PARENT.to_owned(), FORK.to_owned()].into()
+        );
+        assert!(history_owner(row.as_bytes()).is_none());
+        for id in [PARENT, FORK] {
+            assert!(history_row_id(row.as_bytes(), Some(&[id.to_owned()].into())).is_err());
+        }
+        assert!(history_row_id(row.as_bytes(), None).is_err());
+        assert!(
+            history_row_id(row.as_bytes(), Some(&[AGENT.to_owned()].into()))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn concatenated_history_records_are_ambiguous_and_protect_all_owners() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&root).unwrap();
+        let escaped = PARENT.replacen('8', r"\u0038", 1);
+        let candidates = [PARENT.to_owned(), FORK.to_owned(), AGENT.to_owned()].into();
+        for row in [
+            format!(
+                r#"{{"conversationId":"{FORK}","display":"a"}}{{"conversationId":"{escaped}","display":"b"}}"#
+            ),
+            format!(r#"{{"conversationId":"{FORK}"}}{{"display":"Review {PARENT}"}}"#),
+        ] {
+            fs::write(root.join(HISTORY), &row).unwrap();
+            assert!(history_owner(row.as_bytes()).is_none());
+            assert_eq!(
+                history_matches(&root, &candidates).unwrap(),
+                [PARENT.to_owned(), FORK.to_owned()].into()
+            );
+            for id in [PARENT, FORK] {
+                assert!(history_row_id(row.as_bytes(), Some(&[id.to_owned()].into())).is_err());
+            }
+            assert!(history_row_id(row.as_bytes(), None).is_err());
+            assert!(
+                history_row_id(row.as_bytes(), Some(&[AGENT.to_owned()].into()))
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

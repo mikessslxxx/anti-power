@@ -331,6 +331,30 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_exports_publish_each_transcript_under_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let writes: Vec<_> = (0..4)
+                .map(|i| {
+                    let (dir, start) = (dir.path(), &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        let text = format!("transcript {i}");
+                        let path = save_markdown(dir, "same title", &text).unwrap();
+                        (path, text)
+                    })
+                })
+                .collect();
+            for write in writes {
+                let (path, text) = write.join().unwrap();
+                assert_eq!(fs::read_to_string(path).unwrap(), text);
+            }
+        });
+        assert_eq!(dir.path().read_dir().unwrap().count(), 4);
+    }
+
+    #[test]
     fn saves_complete_utf8_transcripts_under_unique_portable_names() {
         let dir = tempfile::tempdir().unwrap();
         let title = "../相同:标题?\\chat";

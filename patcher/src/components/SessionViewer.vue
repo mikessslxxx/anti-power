@@ -11,7 +11,7 @@
             :placeholder="$t('sessionViewer.searchPlaceholder')"
             :aria-label="$t('sessionViewer.searchLabel')"
             :disabled="deletionPending"
-            @input="cancelPendingSession"
+            @input="editFilters"
           />
         </div>
         <div ref="menuRoot" class="sv-menu" @keydown.esc="closeMenu(true)">
@@ -22,7 +22,7 @@
           </button>
           <div v-show="menuOpen" id="sv-options-menu" class="sv-menu-panel">
             <label class="sv-menu-item" :title="$t('sessionViewer.hideIndexOnlyHint')">
-              <input v-model="hideIndexOnly" type="checkbox" :disabled="deletionPending" @change="cancelPendingSession" />
+              <input v-model="hideIndexOnly" type="checkbox" :disabled="deletionPending" @change="editFilters" />
               <span>{{ $t('sessionViewer.hideIndexOnly') }}</span>
             </label>
             <div class="sv-menu-heading">{{ $t('sessionViewer.cleanOptions') }}</div>
@@ -61,7 +61,7 @@
         :class="{ active: filterOrigin === option.value, disabled: deletionPending }"
         :title="option.title"
       >
-        <input v-model="filterOrigin" class="sv-sr-only" type="radio" :value="option.value" :disabled="deletionPending" @change="cancelPendingSession" />
+        <input v-model="filterOrigin" class="sv-sr-only" type="radio" :value="option.value" :disabled="deletionPending" @change="editFilters" />
         <span>{{ option.label }}</span>
         <span v-if="option.version" class="sv-tab-version">{{ option.version }}</span>
         <span class="sv-tab-count">{{ option.count }}</span>
@@ -583,6 +583,7 @@ const selectedSession = ref<SessionMeta | null>(null);
 const checkedSessions = ref(new Set<string>());
 const filterOrigin = ref('');
 const searchQuery = ref('');
+const linkedSession = ref<SessionTarget | null>(null);
 const hideIndexOnly = ref(localStorage.getItem(HIDE_INDEX_ONLY_KEY) === 'true');
 const isScanning = ref(false);
 const isStoppingHub = ref(false);
@@ -644,7 +645,10 @@ function showFeedback(banner: HTMLElement | null) {
 }
 
 watch(() => props.active, async active => {
-  if (!active) return;
+  if (!active) {
+    closeMenu();
+    return;
+  }
   await nextTick();
   revealPendingBanner();
 });
@@ -719,8 +723,22 @@ const completeCopy = computed(() => {
 const checkedCount = computed(() => checkedSessions.value.size);
 const actionsBusy = computed(() => isScanning.value || deletionPending.value || isStoppingHub.value);
 
+function matchesTarget(row: SessionMeta, target: SessionTarget) {
+  if (row.sessionId.toLowerCase() !== target.id) return false;
+  if (target.provider === 'vscode') return row.origin === 'vscode';
+  if (target.provider && row.providerId !== target.provider) return false;
+  if (!target.profile) return true;
+  const path = row.sourcePath;
+  const separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  const directory = path.slice(0, separator);
+  const normalized = path[separator] === '\\' ? directory.replace(/\\/g, '/') : directory;
+  return normalized.endsWith(`/.cc-switch/agy/${target.profile}/antigravity-cli/conversations`);
+}
+
 // Every filter except the source, so the source tiles can show counts
 const searchedSessions = computed(() => {
+  const target = linkedSession.value;
+  if (target) return sessions.value.filter(row => matchesTarget(row, target));
   const query = searchQuery.value.trim().toLowerCase();
   const matchesId = query && sessions.value.some(session => session.sessionId.toLowerCase() === query);
   return sessions.value.filter(session => {
@@ -807,7 +825,7 @@ const isAllChecked = computed(() =>
   filteredSessions.value.every(session => checkedSessions.value.has(sessionKey(session))),
 );
 
-watch([filterOrigin, searchQuery, hideIndexOnly], () => {
+watch([filterOrigin, searchQuery, hideIndexOnly, linkedSession], () => {
   checkedSessions.value.clear();
   if (selectedKey.value && !listedByKey.value.has(selectedKey.value)) {
     void selectSession(null);
@@ -815,16 +833,26 @@ watch([filterOrigin, searchQuery, hideIndexOnly], () => {
 }, { flush: 'sync' });
 
 let pendingSession: SessionTarget | null = null;
+let attemptedSession: SessionTarget | null = null;
 let disposed = false;
 
 function cancelPendingSession() {
   pendingSession = null;
+  attemptedSession = null;
+}
+
+function editFilters() {
+  cancelPendingSession();
+  linkedSession.value = null;
+}
+
+function scanPendingSession() {
+  if (!actionsBusy.value && pendingSession && pendingSession !== attemptedSession) void scanSessions();
 }
 
 function openSession(target: SessionTarget) {
-  pendingSession = target;
-  // Defer until the active prompt or operation finishes
-  if (!deletionPending.value && !isStoppingHub.value) void scanSessions();
+  pendingSession = { ...target };
+  scanPendingSession();
 }
 
 defineExpose({ openSession, cancelPendingSession });
@@ -878,6 +906,8 @@ async function refreshSessions() {
 async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError = false } = {}) {
   if (disposed || isScanning.value) return;
   const target = pendingSession;
+  attemptedSession = target;
+  const previousDetailRequest = detailRequest;
   isScanning.value = true;
   void refreshVersions();
   scanError.value = '';
@@ -907,24 +937,18 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
     if (target && target === pendingSession) {
       cancelPendingSession();
       searchQuery.value = target.id;
-      // Existing App and CLI links identify a physical store
-      const matches = sessions.value.filter(row => {
-        if (row.sessionId.toLowerCase() !== target.id) return false;
-        if (target.provider === 'vscode') return row.origin === 'vscode';
-        return !target.provider || row.providerId === target.provider;
-      });
+      linkedSession.value = target;
+      const matches = searchedSessions.value;
       const fullCopies = matches.filter(row => !row.indexOnly);
       const candidates = fullCopies.length ? fullCopies : matches;
-      const match = target.profile
-        ? matches.find(row => row.sourcePath.split('\\').join('/').endsWith(
-            '/.cc-switch/agy/' + target.profile + '/antigravity-cli/conversations/' + row.sessionId + '.db'))
-        : candidates.length === 1 ? candidates[0] : undefined;
+      const match = candidates.length === 1 ? candidates[0] : null;
       // A store link can match multiple indexes whose originating client differs from the store
-      filterOrigin.value = target.provider && match ? match.origin : '';
-      if (target.provider && !matches.length) filterOrigin.value = target.provider;
-      void selectSession(match ?? null);
+      filterOrigin.value = (target.provider && match?.origin) || (matches.length ? '' : target.provider ?? '');
+      void selectSession(match);
     } else if (selectedKey.value) {
-      void selectSession(listedByKey.value.get(selectedKey.value) ?? null);
+      const current = listedByKey.value.get(selectedKey.value);
+      if (!current || (detailRequest === previousDetailRequest && !pendingSession)) void selectSession(current ?? null);
+      else selectedSession.value = current;
     }
   } catch (error) {
     if (disposed) return;
@@ -941,7 +965,7 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
   } finally {
     isScanning.value = false;
     // A link received during the scan may refer to a session outside its snapshot
-    if (pendingSession && pendingSession !== target) void scanSessions();
+    scanPendingSession();
   }
 }
 
@@ -958,12 +982,14 @@ async function stopOrphanHub(hub: OrphanHub) {
     });
     if (!confirmed || disposed) return;
     const outcome = await invoke<StopHubOutcome>('stop_orphan_hub', { hub });
+    if (disposed) return;
     hubFeedback.value = {
       text: t('sessionViewer.orphanHubOutcome.' + outcome, { pid: hub.pid }),
       error: outcome !== 'stopped' && outcome !== 'changed',
     };
     await scanSessions();
   } catch (error) {
+    if (disposed) return;
     hubFeedback.value = {
       text: t('sessionViewer.orphanHubFailed', { pid: hub.pid, error: errorMessage(error) }),
       error: true,
@@ -971,7 +997,7 @@ async function stopOrphanHub(hub: OrphanHub) {
     await scanSessions();
   } finally {
     isStoppingHub.value = false;
-    if (pendingSession) void scanSessions();
+    scanPendingSession();
   }
 }
 
@@ -1000,6 +1026,7 @@ async function selectSession(session: SessionMeta | null) {
 function openSessionRow(session: SessionMeta) {
   cancelPendingSession();
   if (!listedByKey.value.has(sessionKey(session))) {
+    linkedSession.value = null;
     filterOrigin.value = session.origin;
     searchQuery.value = session.sessionId;
   }
@@ -1150,7 +1177,7 @@ async function confirmDeletion(message: string): Promise<boolean> {
     });
     return confirmed && !disposed;
   } catch (error) {
-    confirmationError.value = errorMessage(error);
+    if (!disposed) confirmationError.value = errorMessage(error);
     return false;
   }
 }
@@ -1167,6 +1194,7 @@ async function cleanMagpieProbes() {
   magpieFeedback.value = null;
   try {
     const preview = await invoke<{ store: string; ids: string[] } | null>('preview_magpie_probes');
+    if (disposed) return;
     if (!preview?.ids.length) {
       magpieFeedback.value = { text: t('sessionViewer.noMagpieProbes'), error: false };
       return;
@@ -1178,15 +1206,16 @@ async function cleanMagpieProbes() {
     isDeleting.value = true;
     deleteResult.value = null;
     const result = await invoke<RecoveryStatus>('delete_magpie_probes', { ids, store });
+    if (disposed) return;
     recordPendingCleanup(result);
     deleteResult.value = { deleted: ids.length, orphanIndexesDeleted: 0, failures: [], warnings: result.warnings };
     await scanSessions();
   } catch (error) {
-    magpieFeedback.value = { text: t('sessionViewer.cleanMagpieFailed', { error: errorMessage(error) }), error: true };
+    if (!disposed) magpieFeedback.value = { text: t('sessionViewer.cleanMagpieFailed', { error: errorMessage(error) }), error: true };
   } finally {
     isDeleting.value = false;
     deletionPending.value = false;
-    if (pendingSession) void scanSessions();
+    scanPendingSession();
   }
 }
 
@@ -1208,6 +1237,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
       cascadeWarnings: string[];
       skippedMatching: string[];
     }>('preview_session_deletion', { sessions: sessionsToDelete });
+    if (disposed) return;
     const extras = [
       preview.subagentCount > 0 && t('sessionViewer.confirmSubagents', { count: preview.subagentCount }),
       preview.matchingIndexCount > 0 && t('sessionViewer.confirmMatchingIndexes', { count: preview.matchingIndexCount }),
@@ -1246,9 +1276,11 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
         },
         options,
       });
+      if (disposed) return;
       ({ errors, warnings, orphanIndexesDeleted } = result);
       recordPendingCleanup(result);
     } catch (error) {
+      if (disposed) return;
       errors = targets.map(() => errorMessage(error));
     }
     targets.forEach((session, index) => {
@@ -1268,11 +1300,11 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
     deleteResult.value = { deleted: deleted.size, orphanIndexesDeleted, failures, warnings };
     await scanSessions({ clearInventoryOnError: deleted.size > 0 || orphanIndexesDeleted > 0 });
   } catch (error) {
-    confirmationError.value = errorMessage(error);
+    if (!disposed) confirmationError.value = errorMessage(error);
   } finally {
     isDeleting.value = false;
     deletionPending.value = false;
-    if (pendingSession) void scanSessions();
+    scanPendingSession();
   }
 }
 </script>

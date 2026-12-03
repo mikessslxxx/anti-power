@@ -116,17 +116,19 @@ const getWindow = async () => {
 
 const minimize = async () => {
   const win = await getWindow();
-  if (win) await win.minimize();
+  if (!disposed) await win.minimize();
 };
 
 const toggleMaximize = async () => {
   const win = await getWindow();
-  if (win) await win.toggleMaximize();
+  if (disposed) return;
+  await win.toggleMaximize();
+  await refreshMaximized(win);
 };
 
 const closeWindow = async () => {
   const win = await getWindow();
-  if (win) await win.close();
+  if (!disposed) await win.close();
 };
 
 const applyTheme = () => {

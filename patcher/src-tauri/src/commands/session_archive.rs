@@ -44,7 +44,7 @@ pub(super) fn write_archive(
             .as_ref()
             .map(Connection::unchecked_transaction)
             .transpose()?;
-        let ids = related_ids(tx.as_deref(), &[&id])?;
+        let ids = related_ids(&root, tx.as_deref(), &[&id])?;
         let summary_snapshot = if let Some(tx) = tx {
             let path = scratch_path.join(INDEX_DB);
             copy_summary_rows(&tx, &path, &ids)?;
@@ -59,9 +59,15 @@ pub(super) fn write_archive(
     let mut skipped_links = Vec::new();
 
     let mut main_found = false;
-    for (relative, cid) in session_entries(&root, "conversations", &[".db", ".pb"], &ids)? {
+    for (relative, cid) in session_entries(
+        &root,
+        "conversations",
+        &[".db", ".pb"],
+        &ids,
+        &mut skipped_links,
+    )? {
         let path = checked_file(&root, &relative)?.ok_or("Conversation file disappeared")?;
-        if path.metadata()?.len() == 0 {
+        if fs::symlink_metadata(&path)?.len() == 0 {
             continue;
         }
         main_found |= id.eq_ignore_ascii_case(&cid);
@@ -81,11 +87,13 @@ pub(super) fn write_archive(
     if !main_found {
         return Err("Missing original conversation database (.db or .pb) in this store".into());
     }
-    for (relative, _) in session_entries(&root, "annotations", &[".pbtxt"], &ids)? {
+    for (relative, _) in
+        session_entries(&root, "annotations", &[".pbtxt"], &ids, &mut skipped_links)?
+    {
         let path = checked_file(&root, &relative)?.ok_or("Annotation disappeared")?;
         add_file(&mut zip, &prefix.join(relative), &path)?;
     }
-    for (relative, _) in session_entries(&root, "brain", &[""], &ids)? {
+    for (relative, _) in session_entries(&root, "brain", &[""], &ids, &mut skipped_links)? {
         add_brain(
             &mut zip,
             &root,
@@ -123,20 +131,35 @@ fn session_entries(
     directory: &str,
     suffixes: &[&str],
     ids: &BTreeSet<String>,
+    skipped_links: &mut Vec<PathBuf>,
 ) -> Result<Vec<(String, String)>> {
     let Some(path) = checked_path(root, Path::new(directory))? else {
         return Ok(Vec::new());
     };
     let mut entries = Vec::new();
+    let mut names = BTreeSet::new();
     for entry in fs::read_dir(path)? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if let Some(id) = suffixes
             .iter()
             .find_map(|suffix| name.strip_suffix(*suffix))
         {
             if valid_id(id) && contains_id(ids, id) {
-                entries.push((format!("{directory}/{name}"), id.to_owned()));
+                let relative = format!("{directory}/{name}");
+                if entry.file_type()?.is_symlink() {
+                    skipped_links.push(relative.into());
+                } else {
+                    if !names.insert(name.to_ascii_lowercase()) {
+                        return Err(format!(
+                            "Ambiguous session artifact spelling at {}",
+                            root.join(relative).display()
+                        )
+                        .into());
+                    }
+                    entries.push((relative, id.to_owned()));
+                }
             }
         }
     }
@@ -185,7 +208,8 @@ fn add_brain(
             let relative = dir.join(name);
             let kind = entry.file_type()?;
             if kind.is_symlink() {
-                skipped.push(relative);
+                let folder = dir.to_string_lossy().replace('\\', "/");
+                skipped.push(format!("{folder}/{name}").into());
             } else if kind.is_dir() {
                 pending.push(relative);
             } else if kind.is_file() {
@@ -212,6 +236,7 @@ fn copy_summary_rows(source: &Connection, path: &Path, ids: &BTreeSet<String>) -
     let mut dest = Connection::open(path)?;
     let tx = dest.transaction()?;
     let selected = serde_json::to_string(ids)?;
+    let mut writable_tables = Vec::new();
     for table in [
         "conversation_summaries",
         "conversation_parents",
@@ -227,22 +252,49 @@ fn copy_summary_rows(source: &Connection, path: &Path, ids: &BTreeSet<String>) -
             .optional()?;
         let Some(schema) = schema else { continue };
         tx.execute(&schema, [])?;
-        let fields = match table {
-            "search_schema_version" => "version",
-            "conversations_fts" => "rowid, *",
-            _ => "*",
-        };
+        // External-content FTS addresses summary rows by their original SQLite rowids
+        let has_rowid: bool = source.query_row(
+            "SELECT NOT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )?;
+        let mut info =
+            source.prepare("SELECT name, hidden FROM pragma_table_xinfo(?1) ORDER BY cid")?;
+        let fields = info
+            .query_map([table], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rowid_aliases = ["rowid", "_rowid_", "oid"].into_iter().filter(|alias| {
+            has_rowid
+                && fields
+                    .iter()
+                    .all(|(field, _)| !field.eq_ignore_ascii_case(alias))
+        });
+        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let writable = fields
+            .iter()
+            .filter(|(_, hidden)| *hidden == 0)
+            .map(|(name, _)| quote(name));
+        if matches!(table, "conversation_summaries" | "conversation_parents") {
+            writable_tables.push((
+                table,
+                writable.clone().collect::<Vec<_>>(),
+                rowid_aliases.clone().map(quote).collect::<Vec<_>>(),
+            ));
+        }
+        let columns = rowid_aliases
+            .take(1)
+            .map(quote)
+            .chain(writable)
+            .collect::<Vec<_>>()
+            .join(",");
         let filter = if table == "search_schema_version" {
             ""
         } else {
             "WHERE conversation_id COLLATE NOCASE IN (SELECT value FROM json_each(?1))"
         };
-        let mut read = source.prepare(&format!("SELECT {fields} FROM {table} {filter}"))?;
-        let columns = read
-            .column_names()
-            .map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(",");
+        let mut read = source.prepare(&format!("SELECT {columns} FROM {table} {filter}"))?;
         let count = read.column_count();
         let placeholders = vec!["?"; count].join(",");
         let mut insert = tx.prepare(&format!(
@@ -256,12 +308,41 @@ fn copy_summary_rows(source: &Connection, path: &Path, ids: &BTreeSet<String>) -
             insert.execute(params_from_iter(values))?;
         }
     }
-    let mut indexes = source.prepare(
-        "SELECT sql FROM sqlite_schema WHERE type = 'index'
-        AND tbl_name IN ('conversation_summaries', 'conversation_parents') AND sql IS NOT NULL",
+    let mut objects = source.prepare(
+        "SELECT sql FROM sqlite_schema WHERE type IN ('index', 'trigger')
+        AND tbl_name IN ('conversation_summaries', 'conversation_parents') AND sql IS NOT NULL
+        ORDER BY CASE type WHEN 'index' THEN 0 ELSE 1 END",
     )?;
-    for sql in indexes.query_map([], |row| row.get::<_, String>(0))? {
+    for sql in objects.query_map([], |row| row.get::<_, String>(0))? {
         tx.execute(&sql?, [])?;
+    }
+    // SQLite resolves trigger dependencies when it compiles writes against the restored schema
+    for (table, columns, rowid_aliases) in writable_tables {
+        let prepare = |operation: &str, sql: &str| {
+            tx.prepare(sql).map(|_| ()).map_err(|error| {
+                format!("Cannot snapshot {INDEX_DB}: {operation} on {table}: {error}")
+            })
+        };
+        prepare(
+            "INSERT",
+            &format!("EXPLAIN INSERT INTO {table} DEFAULT VALUES"),
+        )?;
+        // UPDATE OF matches the spelling of a column or rowid alias in the SET clause
+        for columns in [columns, rowid_aliases]
+            .into_iter()
+            .filter(|cols| !cols.is_empty())
+        {
+            let assignments = columns
+                .iter()
+                .map(|column| format!("{column} = {column}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            prepare(
+                "UPDATE",
+                &format!("EXPLAIN UPDATE {table} SET {assignments}"),
+            )?;
+        }
+        prepare("DELETE", &format!("EXPLAIN DELETE FROM {table}"))?;
     }
     tx.commit()?;
     Ok(())
@@ -379,7 +460,7 @@ mod tests {
         for (id, depth, parent) in [(MAIN, 0, ""), (CHILD, 1, MAIN), (FORK, 0, MAIN)] {
             catalog
                 .execute(
-                    "INSERT INTO conversation_summaries VALUES (?1, ?1, ?2, ?3, X'00FF')",
+                    "INSERT INTO conversation_summaries VALUES (?1, ?1, ?2, ?3, X'1202FF00')",
                     params![id, depth, parent],
                 )
                 .unwrap();
@@ -400,6 +481,14 @@ mod tests {
             .execute(
                 "UPDATE conversations_fts SET rowid = 101 WHERE conversation_id = ?1",
                 [MAIN],
+            )
+            .unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TRIGGER sync_parent AFTER UPDATE OF parent_conversation_id ON conversation_summaries BEGIN
+                    UPDATE conversation_parents SET parent_id = new.parent_conversation_id
+                    WHERE conversation_id = new.conversation_id;
+                END;",
             )
             .unwrap();
         let source = root.join(format!("conversations/{MAIN}.db"));
@@ -513,6 +602,243 @@ mod tests {
             fs::read(copy.join(format!("conversations/{CHILD}.pb"))).unwrap(),
             b"legacy child"
         );
+        restored_catalog
+            .execute(
+                "UPDATE conversation_summaries SET parent_conversation_id = '' WHERE conversation_id = ?1",
+                [CHILD],
+            )
+            .unwrap();
+        assert_eq!(
+            restored_catalog
+                .query_row(
+                    "SELECT parent_id FROM conversation_parents WHERE conversation_id = ?1",
+                    [CHILD],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn summary_snapshot_preserves_external_fts_rowids_and_writable_columns() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join(INDEX_DB);
+        let source = Connection::open_in_memory().unwrap();
+        source.execute_batch("
+            CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT,
+                derived TEXT GENERATED ALWAYS AS (upper(title)));
+            CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, title,
+                content='conversation_summaries');
+            CREATE TRIGGER summaries_ai AFTER INSERT ON conversation_summaries BEGIN
+                INSERT INTO conversations_fts(rowid, conversation_id, title)
+                VALUES (new.rowid, new.conversation_id, new.title);
+            END;
+            CREATE TRIGGER summaries_ad AFTER DELETE ON conversation_summaries BEGIN
+                INSERT INTO conversations_fts(conversations_fts, rowid, conversation_id, title)
+                VALUES ('delete', old.rowid, old.conversation_id, old.title);
+            END;
+            CREATE TRIGGER summaries_au AFTER UPDATE ON conversation_summaries BEGIN
+                INSERT INTO conversations_fts(conversations_fts, rowid, conversation_id, title)
+                VALUES ('delete', old.rowid, old.conversation_id, old.title);
+                INSERT INTO conversations_fts(rowid, conversation_id, title)
+                VALUES (new.rowid, new.conversation_id, new.title);
+            END;
+            CREATE TABLE conversation_parents (conversation_id TEXT, rowid TEXT GENERATED ALWAYS AS (upper(conversation_id)));
+            CREATE TABLE search_schema_version (version INTEGER PRIMARY KEY, label TEXT NOT NULL) WITHOUT ROWID;
+            INSERT INTO search_schema_version VALUES (3, 'current');
+        ").unwrap();
+        for (rowid, id) in [(1, FORK), (42, MAIN)] {
+            source.execute("INSERT INTO conversation_summaries (rowid, conversation_id, title) VALUES (?1, ?2, 'searchable')",
+                params![rowid, id]).unwrap();
+        }
+        source
+            .execute(
+                "INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')",
+                [],
+            )
+            .unwrap();
+        source
+            .execute(
+                "INSERT INTO conversation_parents (_rowid_, conversation_id) VALUES (73, ?1)",
+                [MAIN],
+            )
+            .unwrap();
+        copy_summary_rows(&source, &path, &[MAIN.to_owned()].into()).unwrap();
+        let restored = Connection::open(path).unwrap();
+        let found: (i64, String) = restored.query_row(
+            "SELECT rowid, conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'searchable'",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(
+            restored
+                .query_row("SELECT _rowid_ FROM conversation_parents", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            73
+        );
+        assert_eq!(found, (42, MAIN.to_owned()));
+        assert_eq!(
+            restored
+                .query_row("SELECT label FROM search_schema_version", [], |row| row
+                    .get::<_, String>(
+                    0
+                ))
+                .unwrap(),
+            "current"
+        );
+        restored
+            .execute(
+                "UPDATE conversation_summaries SET title = 'renamed' WHERE conversation_id = ?1",
+                [MAIN],
+            )
+            .unwrap();
+        let old_hits: i64 = restored
+            .query_row(
+                "SELECT COUNT(*) FROM conversations_fts WHERE conversations_fts MATCH 'searchable'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_hits, 0);
+        let renamed: (i64, String) = restored
+            .query_row(
+                "SELECT rowid, conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'renamed'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(renamed, (42, MAIN.to_owned()));
+        restored
+            .execute(
+                "INSERT INTO conversation_summaries (conversation_id, title) VALUES (?1, 'fresh')",
+                [CHILD],
+            )
+            .unwrap();
+        let inserted: String = restored
+            .query_row(
+                "SELECT conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'fresh'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(inserted, CHILD);
+        restored
+            .execute(
+                "DELETE FROM conversation_summaries WHERE conversation_id = ?1",
+                [MAIN],
+            )
+            .unwrap();
+        let renamed_hits: i64 = restored
+            .query_row(
+                "SELECT COUNT(*) FROM conversations_fts WHERE conversations_fts MATCH 'renamed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(renamed_hits, 0);
+        let remaining: String = restored
+            .query_row(
+                "SELECT conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'fresh'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, CHILD);
+    }
+
+    #[test]
+    fn rejects_trigger_dependencies_outside_the_snapshot_before_writing_the_zip() {
+        let home = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let source = root.join(format!("conversations/{MAIN}.db"));
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(source.with_extension("pb"), b"conversation").unwrap();
+        let catalog = Connection::open(root.join(INDEX_DB)).unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT);
+                 CREATE TABLE conversation_parents (conversation_id TEXT, \"parent\"\"id\" TEXT);
+                 CREATE TABLE private_history (entry TEXT);
+                 INSERT INTO private_history VALUES ('unrelated data');",
+            )
+            .unwrap();
+
+        for (event, operation, table) in [
+            ("INSERT", "INSERT", "conversation_summaries"),
+            (
+                "UPDATE OF \"parent\"\"id\"",
+                "UPDATE",
+                "conversation_parents",
+            ),
+            ("UPDATE OF oid", "UPDATE", "conversation_summaries"),
+            ("DELETE", "DELETE", "conversation_parents"),
+        ] {
+            catalog
+                .execute_batch(&format!(
+                    "DROP TRIGGER IF EXISTS log_change;
+                     CREATE TRIGGER log_change AFTER {event} ON {table} BEGIN
+                         INSERT INTO private_history VALUES ('changed');
+                     END;"
+                ))
+                .unwrap();
+            let mut output = tempfile::NamedTempFile::new_in(destination.path()).unwrap();
+            let result = write_archive(
+                home.path(),
+                CLI,
+                &source,
+                destination.path(),
+                output.as_file_mut(),
+            );
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{operation} on {table}")),
+                "{error}"
+            );
+            assert!(error.contains("main.private_history"), "{error}");
+            assert_eq!(output.as_file().metadata().unwrap().len(), 0);
+            output.close().unwrap();
+            assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_linked_session_artifacts_in_the_manifest_without_reading_them() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        for dir in ["conversations", "annotations", "brain"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join(format!("conversations/{MAIN}.pb")), b"main").unwrap();
+        let relative = [
+            format!("brain/{MAIN}"),
+            format!("annotations/{MAIN}.pbtxt"),
+            format!("conversations/{MAIN}.db"),
+        ];
+        for path in &relative {
+            std::os::unix::fs::symlink(home.path().join("absent"), root.join(path)).unwrap();
+        }
+        let mut output = tempfile::tempfile().unwrap();
+        write_archive(
+            home.path(),
+            CLI,
+            &root.join(&relative[2]),
+            home.path(),
+            &mut output,
+        )
+        .unwrap();
+        output.rewind().unwrap();
+        let mut zip = zip::ZipArchive::new(output).unwrap();
+        let manifest: Value =
+            serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        let links = manifest["skippedSymlinks"].as_array().unwrap();
+        assert_eq!(links.len(), relative.len());
+        for path in relative {
+            assert!(links.contains(&Value::String(path.clone())));
+            assert!(zip.by_name(&format!("antigravity-cli/{path}")).is_err());
+        }
     }
 
     #[test]
@@ -559,6 +885,58 @@ mod tests {
         )
         .unwrap();
         assert!(export().unwrap_err().to_string().contains(HISTORY));
+    }
+
+    #[test]
+    fn a_case_variant_fork_cannot_hide_a_different_database_in_the_parent_archive() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli");
+        let conversations = root.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let source = conversations.join(format!("{MAIN}.db"));
+        fs::write(source.with_extension("pb"), b"parent").unwrap();
+        let child = "abcdefab-0000-4000-8000-000000000099";
+        let lower = conversations.join(format!("{child}.db"));
+        let upper = conversations.join(format!("{}.db", child.to_ascii_uppercase()));
+        let db = Connection::open(root.join(INDEX_DB)).unwrap();
+        db.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT, nesting_depth INTEGER, parent_conversation_id TEXT)").unwrap();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 1, ?2)",
+            [child, MAIN],
+        )
+        .unwrap();
+        Connection::open(&upper)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB);
+             INSERT INTO trajectory_metadata_blob VALUES ('main', X'7801')",
+            )
+            .unwrap();
+        let export = |file: &mut File| write_archive(home.path(), CLI, &source, home.path(), file);
+        let mut output = tempfile::tempfile().unwrap();
+        if !lower.exists() {
+            Connection::open(&lower)
+                .unwrap()
+                .execute_batch("PRAGMA user_version=1")
+                .unwrap();
+            let error = export(&mut output).unwrap_err();
+            assert!(error.to_string().contains("Ambiguous"), "{error}");
+            assert_eq!(output.metadata().unwrap().len(), 0);
+            fs::remove_file(upper).unwrap();
+        } else {
+            // A single fork on a case-insensitive volume still stays out of its parent's ZIP
+            export(&mut output).unwrap();
+            let archive = zip::ZipArchive::new(output).unwrap();
+            assert!(!archive
+                .file_names()
+                .any(|name| name.ends_with(".db") && name.contains("conversations/")));
+            return;
+        }
+        export(&mut output).unwrap();
+        let archive = zip::ZipArchive::new(output).unwrap();
+        assert!(archive
+            .file_names()
+            .any(|name| name == format!("antigravity-cli/conversations/{child}.db")));
     }
 
     #[test]

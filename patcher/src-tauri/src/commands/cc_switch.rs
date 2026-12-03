@@ -152,20 +152,24 @@ fn sync_id<'a>(file_path: &'a str, prefix: &str) -> Option<&'a str> {
 
 // Only remove sync progress; usage and cost history stays
 fn clean_cc_switch(path: &Path, is_stale: &impl Fn(&str) -> bool, vacuum: bool) -> Result<()> {
-    let dir = path.parent().ok_or("Invalid CC Switch database path")?;
+    let dir = path
+        .parent()
+        .ok_or("Invalid CC Switch database path")?
+        .canonicalize()?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Invalid CC Switch database name")?;
     for suffix in ["-wal", "-shm", "-journal"] {
-        checked_file(dir, &format!("{name}{suffix}"))?;
+        checked_file(&dir, &format!("{name}{suffix}"))?;
     }
-    // The path has no symlinks below home, and SQLite refuses any above it
+    // Keep NOFOLLOW effective on the database filename
     let mut conn = Connection::open_with_flags(
-        path.canonicalize()?,
+        dir.join(name),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "trusted_schema", false)?;
     conn.pragma_update(None, "secure_delete", true)?;
     // Read and delete under one write lock, so a concurrent sync cannot slip in between
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -182,26 +186,28 @@ fn clean_cc_switch(path: &Path, is_stale: &impl Fn(&str) -> bool, vacuum: bool) 
     if kind != "table" || !has_column(&tx, "session_log_sync", "file_path")? {
         return Err("Unrecognized CC Switch sync schema".into());
     }
-    let mut removed = 0;
-    {
-        let stale: Vec<String> = {
-            let mut statement =
-                tx.prepare("SELECT file_path FROM session_log_sync WHERE file_path LIKE 'agy:%'")?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-            let mut stale = Vec::new();
-            for row in rows {
-                let file_path = row?;
-                if is_stale(&file_path) {
-                    stale.push(file_path);
-                }
+    let removed = {
+        let mut list =
+            tx.prepare("SELECT file_path FROM session_log_sync WHERE file_path LIKE 'agy:%'")?;
+        let mut stale = Vec::new();
+        for row in list.query_map([], |row| row.get::<_, String>(0))? {
+            let file_path = row?;
+            if is_stale(&file_path) {
+                stale.push(file_path);
             }
-            stale
-        };
-        let mut statement = tx.prepare("DELETE FROM session_log_sync WHERE file_path = ?1")?;
+        }
+        let before = tx.total_changes();
+        let mut statement =
+            tx.prepare("DELETE FROM session_log_sync WHERE file_path = ?1 COLLATE BINARY")?;
+        let mut removed = 0;
         for file_path in &stale {
             removed += statement.execute([file_path])?;
         }
-    }
+        if removed != stale.len() || tx.total_changes() - before != removed as u64 {
+            return Err("Unexpected changes while deleting CC Switch sync records".into());
+        }
+        removed
+    };
     tx.commit()?;
     if removed > 0 && vacuum {
         // Removed rows are already overwritten, so compacting is best effort
@@ -339,6 +345,74 @@ mod tests {
             "agy:{}/brain/{id}/.system_generated/logs/transcript_full.jsonl",
             root.to_string_lossy()
         )
+    }
+
+    #[test]
+    fn deletes_only_the_exact_cursor_under_a_case_insensitive_collation() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".gemini/antigravity");
+        let unrelated = transcript(&root.with_file_name("ANTIGRAVITY"), TARGET);
+        let target = transcript(&root, TARGET);
+        let db = home.join(CC_SWITCH_DB);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE session_log_sync (file_path TEXT COLLATE NOCASE)")
+            .unwrap();
+        for path in [&target, &target, &unrelated] {
+            conn.execute("INSERT INTO session_log_sync VALUES (?1)", [path])
+                .unwrap();
+        }
+        drop(conn);
+
+        let receipt = Cleaned {
+            root,
+            ids: ids(&[TARGET]),
+        };
+        for _ in 0..2 {
+            let result = clean(home, &receipt, false);
+            assert!(result.targets_done && result.warnings.is_empty());
+            assert_eq!(
+                rows(&db, "SELECT file_path FROM session_log_sync"),
+                std::slice::from_ref(&unrelated)
+            );
+        }
+    }
+
+    #[test]
+    fn rolls_back_cursor_deletions_with_unexpected_effects_and_retries() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".gemini/antigravity");
+        let db = home.join(CC_SWITCH_DB);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let target = transcript(&root, TARGET);
+        let conn = sync_db(&db, std::slice::from_ref(&target));
+        conn.execute_batch("CREATE TABLE usage (id TEXT); INSERT INTO usage VALUES ('keep');")
+            .unwrap();
+        let receipt = Cleaned {
+            root,
+            ids: ids(&[TARGET]),
+        };
+        for trigger in [
+            "BEFORE DELETE ON session_log_sync BEGIN SELECT RAISE(IGNORE); END",
+            "AFTER DELETE ON session_log_sync BEGIN DELETE FROM usage; END",
+        ] {
+            conn.execute_batch(&format!("CREATE TRIGGER unexpected {trigger}"))
+                .unwrap();
+            let result = clean(home, &receipt, false);
+            assert!(!result.targets_done);
+            assert!(result.warnings[0].contains("Unexpected changes"));
+            assert_eq!(
+                rows(&db, "SELECT file_path FROM session_log_sync"),
+                std::slice::from_ref(&target)
+            );
+            assert_eq!(rows(&db, "SELECT id FROM usage"), ["keep"]);
+            conn.execute_batch("DROP TRIGGER unexpected").unwrap();
+        }
+        assert!(clean(home, &receipt, false).targets_done);
+        assert!(rows(&db, "SELECT file_path FROM session_log_sync").is_empty());
+        assert_eq!(rows(&db, "SELECT id FROM usage"), ["keep"]);
     }
 
     #[test]

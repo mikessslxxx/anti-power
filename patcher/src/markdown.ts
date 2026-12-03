@@ -9,6 +9,7 @@ const escapeHtml = (text: string) =>
 
 const fileIcon = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.75h5L12.25 5v9.25H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 1.75V5h3.25" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
 
+let renderingLinkText = false;
 const marked = new Marked({
   gfm: true,
   breaks: true,
@@ -20,12 +21,20 @@ const marked = new Marked({
     // Never load remote images, only mention them
     image({ href, text }) {
       const label = escapeHtml(text || href);
-      return /^https?:\/\//i.test(href)
+      return !renderingLinkText && /^https?:\/\//i.test(href)
         ? `<a href="${escapeHtml(href)}" class="md-image">${label}</a>`
         : `<span class="md-image">${label}</span>`;
     },
     link(this: { parser: { parseInline(tokens: Tokens.Generic[]): string } }, token: Tokens.Link) {
-      const text = this.parser.parseInline(token.tokens);
+      // Linked images contribute a label without nesting another anchor
+      const wasRenderingLinkText = renderingLinkText;
+      renderingLinkText = true;
+      let text: string;
+      try {
+        text = this.parser.parseInline(token.tokens);
+      } finally {
+        renderingLinkText = wasRenderingLinkText;
+      }
       const file = fileLink(token.href);
       if (file) {
         const line = file.line ? `<span class="md-file-line">:${file.line}</span>` : '';
@@ -57,6 +66,8 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
 export function renderMarkdown(source: string): string {
   const html = marked.parse(source, { async: false });
   return DOMPurify.sanitize(html, {
+    ALLOW_DATA_ATTR: false,
+    ADD_URI_SAFE_ATTR: ['data-path'],
     ALLOWED_ATTR: ['href', 'title', 'class', 'data-path', 'viewBox', 'd', 'fill', 'stroke', 'stroke-width', 'stroke-linejoin', 'aria-hidden', 'start', 'align', 'type', 'checked', 'disabled'],
     FORBID_TAGS: ['style', 'img', 'iframe', 'form', 'button', 'select', 'textarea'],
   });

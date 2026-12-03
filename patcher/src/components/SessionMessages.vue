@@ -1,44 +1,46 @@
 <template>
   <div class="cv">
     <div ref="scroller" class="cv-scroll" @scroll="updateLatest" @click="onLinkClick">
-      <article
-        v-for="(item, idx) in items"
-        :key="idx"
-        :class="['cv-msg', 'cv-' + item.role, { 'cv-run': !item.first }]"
-        :aria-label="$t('sessionViewer.roles.' + item.role, item.role)"
-      >
-        <template v-if="item.role === 'user'">
-          <div v-if="item.time" class="cv-user-time">{{ item.time }}</div>
-          <div class="cv-user-row">
-            <div class="cv-bubble selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }">{{ item.content }}</div>
-            <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
-              <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-              <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
-            </button>
-          </div>
-        </template>
+      <div ref="transcript" class="cv-transcript">
+        <article
+          v-for="(item, idx) in items"
+          :key="idx"
+          :class="['cv-msg', 'cv-' + item.role, { 'cv-run': !item.first }]"
+          :aria-label="$t('sessionViewer.roles.' + item.role, item.role)"
+        >
+          <template v-if="item.role === 'user'">
+            <div v-if="item.time" class="cv-user-time">{{ item.time }}</div>
+            <div class="cv-user-row">
+              <div class="cv-bubble selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }">{{ item.content }}</div>
+              <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
+                <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
+                <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
+              </button>
+            </div>
+          </template>
 
-        <template v-else>
-          <header v-if="item.first" class="cv-head">
-            <span class="cv-avatar" aria-hidden="true">
-              <svg viewBox="0 0 16 16"><path d="M8 1.5c.4 3.3 1.9 5.1 5.5 6.5-3.6 1.4-5.1 3.2-5.5 6.5-.4-3.3-1.9-5.1-5.5-6.5C6.1 6.6 7.6 4.8 8 1.5z" /></svg>
-            </span>
-            <span class="cv-name">{{ $t('sessionViewer.providers.' + providerId) }}</span>
-            <span v-if="item.time" class="cv-time">{{ item.time }}</span>
-          </header>
-          <div class="cv-body">
-            <div class="cv-md selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }" v-html="item.html"></div>
-            <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
-              <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-              <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
-            </button>
-          </div>
-        </template>
+          <template v-else>
+            <header v-if="item.first" class="cv-head">
+              <span class="cv-avatar" aria-hidden="true">
+                <svg viewBox="0 0 16 16"><path d="M8 1.5c.4 3.3 1.9 5.1 5.5 6.5-3.6 1.4-5.1 3.2-5.5 6.5-.4-3.3-1.9-5.1-5.5-6.5C6.1 6.6 7.6 4.8 8 1.5z" /></svg>
+              </span>
+              <span class="cv-name">{{ $t('sessionViewer.providers.' + providerId) }}</span>
+              <span v-if="item.time" class="cv-time">{{ item.time }}</span>
+            </header>
+            <div class="cv-body">
+              <div class="cv-md selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }" v-html="item.html"></div>
+              <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
+                <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
+                <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
+              </button>
+            </div>
+          </template>
 
-        <button v-if="item.long" class="cv-toggle" :aria-expanded="expanded.has(idx)" @click="toggle(idx)">
-          {{ expanded.has(idx) ? $t('sessionViewer.showLess') : $t('sessionViewer.showMore') }}
-        </button>
-      </article>
+          <button v-if="item.long" class="cv-toggle" :aria-expanded="expanded.has(idx)" @click="toggle(idx)">
+            {{ expanded.has(idx) ? $t('sessionViewer.showLess') : $t('sessionViewer.showMore') }}
+          </button>
+        </article>
+      </div>
     </div>
 
     <Transition name="cv-fade">
@@ -51,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { isLocalFilePath } from '../fileLink';
 import { renderMarkdown } from '../markdown';
@@ -63,6 +65,7 @@ const props = defineProps<{
 
 const { t, locale } = useI18n();
 const scroller = ref<HTMLElement | null>(null);
+const transcript = ref<HTMLElement | null>(null);
 const expanded = ref(new Set<number>());
 const copiedIdx = ref<number | null>(null);
 const showLatest = ref(false);
@@ -85,7 +88,7 @@ const items = computed(() => {
       content: msg.content,
       html: role === 'assistant' ? renderMarkdown(msg.content) : '',
       // Consecutive replies share one header
-      first: idx === 0 || props.messages[idx - 1].role !== msg.role,
+      first: idx === 0 || (props.messages[idx - 1].role === 'user') !== (role === 'user'),
       time: valid ? (date.toDateString() === now.toDateString() ? timeOnly : withDate).format(date) : '',
       long: role === 'user' ? lines > 14 || msg.content.length > 900 : lines > 36 || msg.content.length > 2600,
     };
@@ -97,7 +100,6 @@ const copyTitle = (idx: number) => t(copiedIdx.value === idx ? 'sessionViewer.co
 
 function toggle(idx: number) {
   if (!expanded.value.delete(idx)) expanded.value.add(idx);
-  void nextTick(updateLatest);
 }
 
 async function copy(text: string, idx: number) {
@@ -123,14 +125,19 @@ function scrollToLatest() {
 }
 
 async function onLinkClick(event: MouseEvent) {
-  const link = (event.target as Element).closest?.('a');
+  const link = (event.target as Element | null)?.closest?.('a');
   if (!link) return;
   event.preventDefault();
+  const path = link.dataset.path;
   const href = link.getAttribute('href') ?? '';
   try {
-    const opener = await import('@tauri-apps/plugin-opener');
-    if (link.dataset.path && isLocalFilePath(link.dataset.path)) await opener.revealItemInDir(link.dataset.path);
-    else if (/^(https?:|mailto:)/i.test(href)) await opener.openUrl(href);
+    if (path && isLocalFilePath(path)) {
+      const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
+      await revealItemInDir(path);
+    } else if (/^(https?:|mailto:)/i.test(href)) {
+      const { openUrl } = await import('@tauri-apps/plugin-opener');
+      await openUrl(href);
+    }
   } catch {
     // The file may no longer exist
   }
@@ -140,11 +147,21 @@ onMounted(() => {
   if (!scroller.value) return;
   resizeObserver = new ResizeObserver(updateLatest);
   resizeObserver.observe(scroller.value);
+  // Content can grow while the scroll viewport keeps its size
+  if (transcript.value) resizeObserver.observe(transcript.value);
   updateLatest();
 });
-onUnmounted(() => {
+function resetCopyFeedback() {
   copyRequest++;
   clearTimeout(copyTimer);
+  copiedIdx.value = null;
+}
+watch(() => props.messages, () => {
+  expanded.value.clear();
+  resetCopyFeedback();
+});
+onUnmounted(() => {
+  resetCopyFeedback();
   resizeObserver?.disconnect();
 });
 </script>
@@ -163,9 +180,11 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   padding: 18px 22px 28px;
-  display: flex;
-  flex-direction: column;
   animation: fadeIn 0.24s ease-out;
+}
+
+.cv-transcript {
+  display: flow-root;
 }
 
 .cv-msg {

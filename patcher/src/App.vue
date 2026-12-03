@@ -20,14 +20,18 @@ const viewer = ref<InstanceType<typeof SessionViewer> | null>(null);
 let unlisten: UnlistenFn | undefined;
 let disposed = false;
 
+function switchView(next: View) {
+  view.value = next;
+  if (next === "monitor") viewer.value?.cancelPendingSession();
+}
+
 function navigate(urls: string[]) {
   for (let i = urls.length - 1; i >= 0; i--) {
     const target = parseNavigation(urls[i]);
     if (!target) continue;
     showAbout.value = false;
-    view.value = target.kind === "plugins" ? "monitor" : "sessions";
+    switchView(target.kind === "plugins" ? "monitor" : "sessions");
     if (target.kind === "session") viewer.value?.openSession(target);
-    else viewer.value?.cancelPendingSession();
     return true;
   }
   return false;
@@ -65,7 +69,8 @@ onUnmounted(() => {
 
     <div class="app-body">
       <SideNav
-        v-model="view"
+        :model-value="view"
+        @update:model-value="switchView"
         :session-count="sessionCount"
         :monitor-version="monitorVersion"
         @open-about="showAbout = true"

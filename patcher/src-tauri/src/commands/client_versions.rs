@@ -7,6 +7,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 
 pub(super) const VSCODE_EXTENSION_ID: &str = "google.google-antigravity";
 
@@ -161,25 +162,46 @@ async fn cli_version() -> Option<String> {
         .iter()
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())?;
+    query_cli_version(&exe).await
+}
+
+async fn query_cli_version(exe: &Path) -> Option<String> {
+    const MAX_OUTPUT: u64 = 8192;
     let mut command = tokio::process::Command::new(exe);
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let output = tokio::time::timeout(
-        Duration::from_secs(3),
-        command
-            .arg("--version")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
-    text.split_whitespace().find_map(version)
+    let mut child = command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let probe = async {
+        let mut output = Vec::new();
+        child
+            .stdout
+            .take()?
+            .take(MAX_OUTPUT + 1)
+            .read_to_end(&mut output)
+            .await
+            .ok()?;
+        if output.len() as u64 > MAX_OUTPUT {
+            let _ = child.kill().await;
+            return None;
+        }
+        if !child.wait().await.ok()?.success() {
+            return None;
+        }
+        std::str::from_utf8(&output)
+            .ok()?
+            .split_whitespace()
+            .find_map(version)
+    };
+    tokio::time::timeout(Duration::from_secs(3), probe)
+        .await
+        .ok()?
 }
 
 #[tauri::command]
@@ -202,6 +224,25 @@ pub async fn client_versions() -> ClientVersions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_probe_bounds_stdout_and_uses_only_successful_version_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("agy");
+        let probe = |script: &str| {
+            fs::write(&exe, format!("#!/bin/sh\n{script}")).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+            tauri::async_runtime::block_on(query_cli_version(&exe))
+        };
+        assert_eq!(
+            probe("printf '%9000s' x >&2; echo 'agy v1.2.3'"),
+            Some("1.2.3".to_owned())
+        );
+        assert_eq!(probe("echo 'agy v1.2.3'; printf '%9000s' x"), None);
+        assert_eq!(probe("echo 'agy v1.2.3'; exit 1"), None);
+    }
 
     #[test]
     fn reads_the_registered_google_extension_version() {

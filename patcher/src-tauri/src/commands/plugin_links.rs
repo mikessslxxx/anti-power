@@ -4,7 +4,7 @@ use super::{
     cleanup_extras::replace_file,
 };
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     io::Write,
@@ -86,8 +86,10 @@ impl Hook {
 
 pub(super) fn apply(panel: &Path) -> Result<bool> {
     let assets = panel.join(LINK_DIR);
-    if assets.try_exists()? {
-        return Ok(false);
+    match fs::symlink_metadata(&assets) {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     let mut updates: Vec<(PathBuf, String)> = Vec::new();
     for hook in serde_json::from_str::<Vec<Hook>>(ASSETS[0].1)? {
@@ -154,6 +156,19 @@ struct Edit {
     after: String,
 }
 
+#[derive(Deserialize, Serialize)]
+struct RefreshTransaction {
+    previous: PatchAssets,
+    target: PatchAssets,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PendingRefresh {
+    Transaction(RefreshTransaction),
+    Legacy(PatchAssets),
+}
+
 fn write_edit(panel: &Path, edit: &Edit, original: &str, updated: &str) -> Result<()> {
     let path = checked_file(panel, &edit.path)?.ok_or("The Usage Monitor file disappeared")?;
     if fs::read_to_string(&path)? != original {
@@ -164,28 +179,49 @@ fn write_edit(panel: &Path, edit: &Edit, original: &str, updated: &str) -> Resul
 }
 
 pub(super) fn refresh(panel: &Path) -> Result<()> {
+    let mut installed = installed_assets(panel)?.ok_or("Anti-Power links are not installed")?;
     if let Some(path) = checked_file(panel, Path::new(PENDING))? {
-        let pending = serde_json::from_slice(&fs::read(path)?)?;
-        refresh_assets(panel, &pending, false)?;
+        let pending = match serde_json::from_slice(&fs::read(path)?)? {
+            PendingRefresh::Transaction(transaction) => transaction,
+            PendingRefresh::Legacy(target) => RefreshTransaction {
+                previous: installed.clone(),
+                target,
+            },
+        };
+        refresh_assets(panel, &installed, &pending, false)?;
         fs::remove_file(panel.join(PENDING))?;
+        installed = pending.target;
     }
-    let current = ASSETS.map(|(_, source)| source.to_owned());
-    if refresh_assets(panel, &current, true)? {
+    let transaction = RefreshTransaction {
+        previous: installed.clone(),
+        target: ASSETS.map(|(_, source)| source.to_owned()),
+    };
+    if refresh_assets(panel, &installed, &transaction, true)? {
         fs::remove_file(panel.join(PENDING))?;
     }
     Ok(())
 }
 
-fn refresh_assets(panel: &Path, target: &PatchAssets, record_pending: bool) -> Result<bool> {
-    let installed = installed_assets(panel)?.ok_or("Anti-Power links are not installed")?;
-    let previous: Vec<Hook> = serde_json::from_str(&installed[0])?;
+fn refresh_assets(
+    panel: &Path,
+    installed: &PatchAssets,
+    transaction: &RefreshTransaction,
+    record_pending: bool,
+) -> Result<bool> {
+    let RefreshTransaction { previous, target } = transaction;
+    for (index, (name, _)) in ASSETS.into_iter().enumerate() {
+        if installed[index] != previous[index] && installed[index] != target[index] {
+            return Err(format!("Existing Anti-Power patch asset was modified: {name}").into());
+        }
+    }
+    let prior_hooks: Vec<Hook> = serde_json::from_str(&previous[0])?;
     let current: Vec<Hook> = serde_json::from_str(&target[0])?;
-    if previous.len() != current.len() {
+    if prior_hooks.len() != current.len() {
         return Err("Unexpected Anti-Power link hooks".into());
     }
 
     let mut edits: Vec<Edit> = Vec::new();
-    for (old, new) in previous.iter().zip(&current) {
+    for (old, new) in prior_hooks.iter().zip(&current) {
         if old.path != new.path || old.before != new.before || old.after != new.after {
             return Err("Unexpected Anti-Power link hook location".into());
         }
@@ -209,7 +245,7 @@ fn refresh_assets(panel: &Path, target: &PatchAssets, record_pending: bool) -> R
         if new.block_start(before, anchor, &next).is_some() {
             continue;
         }
-        let prior = old.block(&installed[1]);
+        let prior = old.block(&previous[1]);
         let position = old.block_start(before, anchor, &prior).ok_or_else(|| {
             io::Error::other(format!(
                 "Existing Anti-Power link patch was modified: {}",
@@ -220,7 +256,7 @@ fn refresh_assets(panel: &Path, target: &PatchAssets, record_pending: bool) -> R
     }
     edits.retain(|edit| edit.before != edit.after);
 
-    // Keep the old hook manifest until every injected file and companion script is current
+    // Publish the hook manifest after the injected files and companion scripts
     for (index, (name, _)) in ASSETS.into_iter().enumerate().rev() {
         if installed[index] != target[index] {
             edits.push(Edit {
@@ -234,9 +270,9 @@ fn refresh_assets(panel: &Path, target: &PatchAssets, record_pending: bool) -> R
         return Ok(false);
     }
     if record_pending {
-        // Keep the target assets available if the next refresh runs under a newer release
+        // Retain both generations if rollback fails or another release resumes this refresh
         let mut journal = tempfile::NamedTempFile::new_in(panel.join(LINK_DIR))?;
-        serde_json::to_writer(&mut journal, target)?;
+        serde_json::to_writer(&mut journal, transaction)?;
         journal.flush()?;
         journal.as_file().sync_all()?;
         journal.persist_noclobber(panel.join(PENDING))?;
@@ -326,12 +362,34 @@ mod tests {
             let permissions = fs::metadata(&shared).unwrap().permissions();
             fs::set_permissions(&shared, fs::Permissions::from_mode(0o555)).unwrap();
             if tempfile::NamedTempFile::new_in(&shared).is_err() {
-                assert!(refresh_assets(panel, &broken, true).is_err());
+                let transaction = RefreshTransaction {
+                    previous: current.clone(),
+                    target: broken,
+                };
+                assert!(refresh_assets(panel, &current, &transaction, true).is_err());
                 assert_eq!(fs::read_to_string(&app).unwrap(), current_app);
                 assert!(!panel.join(PENDING).exists());
                 assert!(!needs_refresh(panel));
             }
             fs::set_permissions(shared, permissions).unwrap();
         }
+
+        // The backup asset can remain newer after an incomplete rollback
+        let mut previous = current.clone();
+        previous[1] = "// Previous injected script".into();
+        fs::write(&app, current_app.replace(&current[1], &previous[1])).unwrap();
+        let transaction = RefreshTransaction {
+            previous,
+            target: current.clone(),
+        };
+        fs::write(
+            panel.join(PENDING),
+            serde_json::to_vec(&transaction).unwrap(),
+        )
+        .unwrap();
+        assert!(needs_refresh(panel));
+        refresh(panel).unwrap();
+        assert_eq!(fs::read_to_string(app).unwrap(), current_app);
+        assert!(!needs_refresh(panel));
     }
 }

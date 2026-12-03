@@ -65,16 +65,41 @@ test('links never cross stores and cycles stay finite', () => {
   assert.deepEqual(shape(buildFamilies(rows)), [['a', []], ['p', []], ['n', ['m:1']]]);
 });
 
+test('a cyclic parent link falls back to the available root without losing direct children', () => {
+  const leaf = row('leaf', agent('middle'));
+  const middle = row('middle', agent('outer'));
+  const outer = row('outer', agent('leaf', 'root'));
+  const root = row('root');
+  const tree = buildSessionTree([leaf, middle, outer, root]);
+  assert.deepEqual(shape(tree.families(new Set([leaf]))), [['root', ['outer:1', 'middle:2', 'leaf:3']]]);
+  assert.deepEqual(tree.ownerOf(outer), { id: 'root', session: root, isParent: false });
+  assert.deepEqual(tree.childrenOf(outer), [middle]);
+});
+
+test('a complete copy is preferred to an index with the same ID in the same store', () => {
+  const worker = row('worker', agent('PARENT'));
+  const index = { ...row('PARENT'), indexOnly: true };
+  const parent = row('parent');
+  const tree = buildSessionTree([worker, index, parent]);
+  assert.equal(tree.ownerOf(worker).session, parent);
+  assert.deepEqual(tree.childrenOf(index), []);
+  assert.deepEqual(shape(tree.families(new Set([worker]))), [['parent', ['worker:1']]]);
+});
+
 test('a deep family can be displayed without overflowing the call stack', () => {
   const depth = 12_000;
   const rows = Array.from({ length: depth + 1 }, (_, i) => {
     const id = depth - i;
     return row(String(id), id ? agent(String(id - 1)) : null);
   });
-  const [{ root, members }] = buildSessionTree(rows).families(new Set([rows[0]]));
-  assert.equal(root, rows[depth]);
-  assert.equal(members.length, depth);
-  assert.deepEqual(members.at(-1), { row: rows[0], depth });
+  const leaf = rows[0];
+  const expectedRoot = rows[depth];
+  for (const order of [rows, rows.toReversed()]) {
+    const [{ root, members }] = buildSessionTree(order).families(new Set([leaf]));
+    assert.equal(root, expectedRoot);
+    assert.equal(members.length, depth);
+    assert.deepEqual(members.at(-1), { row: leaf, depth });
+  }
 });
 
 test('agent tones are stable and bounded', () => {

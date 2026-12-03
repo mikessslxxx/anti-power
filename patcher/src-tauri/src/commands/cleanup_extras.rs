@@ -59,7 +59,10 @@ fn clean_app_storage(home: &Path, cleaned: &Cleaned) -> Result<()> {
         return Ok(());
     };
     // Different source stores share this JSON file
-    with_store_lock(path.parent().ok_or("Missing App data directory")?, |_| {
+    with_store_lock(path.parent().ok_or("Missing App data directory")?, |dir| {
+        let Some(path) = checked_file(dir, APP_STORAGE)? else {
+            return Ok(());
+        };
         let bytes = fs::read(&path)?;
         let (filtered, damaged) = filtered_app_storage(&bytes, &cleaned.ids)?;
         if filtered.is_none() && damaged.is_empty() {
@@ -86,6 +89,9 @@ fn clean_app_storage(home: &Path, cleaned: &Cleaned) -> Result<()> {
             filtered_app_storage(&bytes, &gone)?
         };
         if let Some(filtered) = filtered {
+            if checked_file(dir, APP_STORAGE)?.is_none() || fs::read(&path)? != bytes {
+                return Err("Antigravity App window state changed during cleanup".into());
+            }
             replace_file(&path, &filtered)?;
         }
         if !damaged.is_empty() {
@@ -111,7 +117,13 @@ fn filtered_app_storage(
     });
     // These values are JSON documents stored as strings
     for key in PANES.into_iter().chain([LAYOUT_INDEX]) {
-        let Some(Value::String(text)) = state.get_mut(key) else {
+        let Some(entry) = state.get_mut(key) else {
+            continue;
+        };
+        let Value::String(text) = entry else {
+            if mentions_any(entry.to_string().as_bytes(), ids) {
+                damaged.push(key);
+            }
             continue;
         };
         let Ok(mut value) = serde_json::from_str::<Value>(text) else {
@@ -120,30 +132,33 @@ fn filtered_app_storage(
             }
             continue;
         };
-        let count = |value: &Value| match value {
-            Value::Object(pane) => pane
-                .get("conversationPanes")
-                .and_then(Value::as_object)
-                .map_or(0, Map::len),
-            Value::Array(list) => list.len(),
-            _ => 0,
-        };
-        let before = count(&value);
-        match &mut value {
-            Value::Object(pane) => {
-                if let Some(panes) = pane
-                    .get_mut("conversationPanes")
-                    .and_then(Value::as_object_mut)
-                {
+        let (removed, unknown_reference) = match &mut value {
+            Value::Object(pane) => match pane.get_mut("conversationPanes") {
+                Some(Value::Object(panes)) => {
+                    let before = panes.len();
                     panes.retain(|id, _| !contains_id(ids, id));
+                    let removed = panes.len() != before;
+                    let unknown_reference = pane.iter().any(|(k, v)| {
+                        k != "conversationPanes" && mentions_any(v.to_string().as_bytes(), ids)
+                    });
+                    (removed, unknown_reference)
                 }
-            }
+                _ => (false, mentions_any(value.to_string().as_bytes(), ids)),
+            },
             Value::Array(list) => {
+                let before = list.len();
+                let unknown_reference = list.iter().any(|item| {
+                    !item.is_string() && mentions_any(item.to_string().as_bytes(), ids)
+                });
                 list.retain(|item| !item.as_str().is_some_and(|id| contains_id(ids, id)));
+                (list.len() != before, unknown_reference)
             }
-            _ => {}
+            _ => (false, mentions_any(value.to_string().as_bytes(), ids)),
+        };
+        if unknown_reference {
+            damaged.push(key);
         }
-        if count(&value) != before {
+        if removed {
             *text = serde_json::to_string(&value)?;
             changed = true;
         }
@@ -160,9 +175,12 @@ fn filtered_app_storage(
 
 pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or("Invalid file path")?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(format!("Expected a file at {}", path.display()).into());
+    }
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.as_file()
-        .set_permissions(fs::metadata(path)?.permissions())?;
+    tmp.as_file().set_permissions(metadata.permissions())?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
@@ -359,6 +377,47 @@ mod tests {
         assert!(clean_local(home, &cleaned, &BTreeSet::new()).is_empty());
         let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(state[LAYOUT_INDEX], serde_json::json!([FORK]).to_string());
+    }
+
+    #[test]
+    fn retries_unrecognized_window_state_that_references_a_deleted_session() {
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app = home.join(APP_DATA);
+        fs::create_dir_all(&app).unwrap();
+        let path = app.join(APP_STORAGE);
+        let pane = json!({"conversationPanes": [TARGET]}).to_string();
+        let mut state = json!({
+            PANES[0]: pane,
+            PANES[1]: {"conversationPanes": {TARGET: {}}},
+            LAYOUT_INDEX: json!([TARGET, {"id": TARGET}, FORK]).to_string(),
+        });
+        fs::write(&path, state.to_string()).unwrap();
+        let receipt = Cleaned {
+            root: home.join(".gemini/antigravity"),
+            ids: ids(&[TARGET]),
+        };
+        let retry = || clean_local(home, &receipt, &BTreeSet::new());
+
+        let warnings = retry();
+        assert_eq!(warnings.len(), 1);
+        for key in PANES.into_iter().chain([LAYOUT_INDEX]) {
+            assert!(warnings[0].contains(key));
+        }
+        state[LAYOUT_INDEX] = json!([{"id": TARGET}, FORK]).to_string().into();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            state
+        );
+
+        fs::write(&path, app_storage()).unwrap();
+        assert!(retry().is_empty());
+        let after = fs::read(&path).unwrap();
+        assert!(!mentions_any(&after, &receipt.ids));
+        assert!(retry().is_empty());
+        assert_eq!(fs::read(path).unwrap(), after);
     }
 
     #[test]

@@ -406,7 +406,7 @@ fn fold_deleted_copies(
         }
         if let Some(entry) = sessions.get_mut(&key) {
             let mut remaining = known_copies(entry);
-            let removed = remaining.remove(selected);
+            remaining.remove(selected);
             remaining.extend(observed.into_iter().flatten().cloned());
             if !remaining.is_empty() {
                 folded.remove(id);
@@ -416,14 +416,18 @@ fn fold_deleted_copies(
                     entry.insert("knownCopies".into(), copies);
                     changed = true;
                 }
-                if removed || observed.is_some() {
+                if observed.is_some() {
                     changed |= entry.shift_remove("missingSince").is_some();
                 }
                 if let Some(missing) = entry
                     .get_mut("missingCopies")
                     .and_then(Value::as_object_mut)
                 {
-                    changed |= missing.shift_remove(selected).is_some();
+                    let before = missing.len();
+                    missing.retain(|key, _| {
+                        key != selected && !observed.is_some_and(|copies| copies.contains(key))
+                    });
+                    changed |= missing.len() != before;
                 }
                 continue;
             }
@@ -469,19 +473,14 @@ fn merge(deleted: &mut Vec<Value>, bucket: &Value) -> Result<()> {
         let left = total.get(key).unwrap_or(&Value::Null);
         let right = bucket.get(key).unwrap_or(&Value::Null);
         let integer = |value: &Value| value.as_u64().or_else(|| value.is_null().then_some(0));
-        total[key] = if key != "cost" {
-            integer(left)
-                .zip(integer(right))
-                .and_then(|(a, b)| a.checked_add(b))
+        let sum = if let Some((a, b)) = integer(left).zip(integer(right)).filter(|_| key != "cost")
+        {
+            a.checked_add(b).map(Value::from)
         } else {
-            None
-        }
-        .map(Value::from)
-        .or_else(|| {
             let sum = left.as_f64().unwrap_or_default() + right.as_f64().unwrap_or_default();
             serde_json::Number::from_f64(sum).map(Value::from)
-        })
-        .ok_or_else(|| format!("Usage total for {key} is out of range"))?;
+        };
+        total[key] = sum.ok_or_else(|| format!("Usage total for {key} is out of range"))?;
     }
     Ok(())
 }
@@ -578,6 +577,91 @@ mod tests {
         fold(home, &receipt, &databases).unwrap();
         assert_eq!(read_ledger(&bad).unwrap(), saved);
         assert_eq!(read_ledger(&good).unwrap(), saved);
+    }
+
+    #[test]
+    fn integer_overflow_preserves_both_ledger_snapshots_for_retry() {
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app = home.join(".gemini/antigravity");
+        let data = ledger_dir(&app);
+        let main = data.join(LEDGER);
+        let pending = data.join(PENDING);
+        let mut ledger = json!({"version":1, "sessions":{GONE:{"store":"app", "buckets":[
+            {"day":"2026-11-18", "model":"m", "client":"app", "inputTokens":2, "cost":0.25}
+        ]}}, "deleted":[]});
+        let original = ledger.to_string();
+        fs::write(&main, &original).unwrap();
+        ledger["deleted"] = json!([
+            {"day":"2026-11-18", "model":"m", "client":"app", "inputTokens":u64::MAX, "cost":0.5}
+        ]);
+        fs::write(&pending, ledger.to_string()).unwrap();
+        let receipt = deletion(&app, GONE);
+        let databases = BTreeSet::from([database(GONE)]);
+        let retry = || fold(home, &receipt, &databases);
+
+        assert!(retry()
+            .unwrap_err()
+            .to_string()
+            .contains("inputTokens is out of range"));
+        assert_eq!(fs::read_to_string(&main).unwrap(), original);
+        assert_eq!(fs::read_to_string(&pending).unwrap(), ledger.to_string());
+
+        ledger["deleted"][0]["inputTokens"] = json!(9_007_199_254_740_993_u64);
+        fs::write(&pending, ledger.to_string()).unwrap();
+        for _ in 0..2 {
+            retry().unwrap();
+            assert!(!pending.exists());
+            let saved = read_ledger(&main).unwrap();
+            assert!(saved["sessions"].get(GONE).is_none());
+            assert_eq!(
+                saved["deleted"][0]["inputTokens"],
+                9_007_199_254_740_995_u64
+            );
+            assert_eq!(saved["deleted"][0]["cost"], 0.75);
+        }
+    }
+
+    #[test]
+    fn retains_missing_status_until_a_remaining_copy_is_observed() {
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let app = home.join(".gemini/antigravity");
+        let path = ledger_dir(&app).join(LEDGER);
+        let ledger = json!({"version":1, "deleted":[], "sessions":{GONE:{
+            "knownCopies":["app", "cli", "cc-switch:work"], "missingSince":1000,
+            "missingCopies":{"app":1000, "cli":1000, "cc-switch:work":null}, "buckets":[]
+        }}});
+        fs::write(&path, ledger.to_string()).unwrap();
+        let receipt = deletion(&app, GONE);
+        let databases = BTreeSet::from([database(GONE)]);
+        let retry = || fold(home, &receipt, &databases).unwrap();
+
+        retry();
+        let saved = read_ledger(&path).unwrap();
+        assert_eq!(saved["sessions"][GONE]["missingSince"], 1000);
+        assert_eq!(
+            saved["sessions"][GONE]["missingCopies"],
+            json!({"cli":1000, "cc-switch:work":null})
+        );
+
+        let cli = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(cli.join("conversations")).unwrap();
+        fs::write(cli.join(database(GONE)), "fixture").unwrap();
+        retry();
+        let saved = read_ledger(&path).unwrap();
+        assert!(saved["sessions"][GONE].get("missingSince").is_none());
+        assert_eq!(
+            saved["sessions"][GONE]["missingCopies"],
+            json!({"cc-switch:work":null})
+        );
+        assert_eq!(saved["deleted"], json!([]));
+        retry();
+        assert_eq!(read_ledger(&path).unwrap(), saved);
     }
 
     #[test]

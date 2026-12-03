@@ -2,8 +2,9 @@
 
 use super::antigravity_clean::{next_field, varint};
 use super::antigravity_store::valid_id;
-use rusqlite::{Connection, Row};
+use rusqlite::{types::ValueRef, Connection, Row};
 use serde::Serialize;
+use std::io;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,23 +33,16 @@ fn number(mut raw: &[u8]) -> Option<u64> {
 }
 
 impl AgentMetadata {
-    pub fn from_summary(row: &Row<'_>, id: &str) -> Self {
+    pub fn from_summary(row: &Row<'_>, id: &str) -> (Self, io::Result<()>) {
         let mut meta = Self::default();
-        if let Some(mut bytes) = row
-            .get_ref("raw_summary")
-            .ok()
-            .and_then(|value| value.as_blob().ok())
-        {
-            while let Some((tag, body, raw)) = next_field(&mut bytes) {
-                match tag {
-                    138 => meta.read_metadata(body, id), // Summary field 17 holds trajectory metadata
-                    194 => meta.fork |= std::str::from_utf8(body).is_ok_and(valid_id),
-                    160 => meta.nested |= number(raw) == Some(16),
-                    176 => meta.nested |= number(raw) == Some(22),
-                    _ => {}
-                }
-            }
-        }
+        let parsed = match row.get_ref("raw_summary") {
+            Ok(ValueRef::Blob(bytes)) => meta.read_summary(bytes, id),
+            Ok(ValueRef::Null) | Err(rusqlite::Error::InvalidColumnName(_)) => Ok(()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected a raw_summary blob",
+            )),
+        };
         if let Ok(name) = row.get::<_, String>("agent_name") {
             if !name.trim().is_empty() {
                 meta.info.name = Some(name);
@@ -64,11 +58,31 @@ impl AgentMetadata {
             || row
                 .get::<_, String>("source")
                 .is_ok_and(|s| s == "CORTEX_TRAJECTORY_SOURCE_SUBAGENT");
-        meta
+        (meta, parsed)
     }
 
-    fn read_metadata(&mut self, mut bytes: &[u8], id: &str) {
-        while let Some((tag, body, raw)) = next_field(&mut bytes) {
+    fn read_summary(&mut self, mut bytes: &[u8], id: &str) -> io::Result<()> {
+        let mut parsed = Ok(());
+        while !bytes.is_empty() {
+            let (tag, body, raw) = next_field(&mut bytes)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid raw_summary"))?;
+            match tag {
+                // Keep reading outer fields when embedded trajectory metadata is incomplete
+                138 => parsed = parsed.and(self.read_metadata(body, id)),
+                194 => self.fork |= std::str::from_utf8(body).is_ok_and(valid_id),
+                160 => self.nested |= number(raw) == Some(16),
+                176 => self.nested |= number(raw) == Some(22),
+                _ => {}
+            }
+        }
+        parsed
+    }
+
+    fn read_metadata(&mut self, mut bytes: &[u8], id: &str) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let (tag, body, raw) = next_field(&mut bytes).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid trajectory metadata")
+            })?;
             match tag {
                 34 | 66 => {
                     // Named agent config (field 4) or explicit subagent spec (field 8)
@@ -99,19 +113,35 @@ impl AgentMetadata {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn read_trajectory_metadata(
+        &mut self,
+        db: &Connection,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Legacy databases and empty metadata tables carry no fork marker
+        let has_metadata: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+             WHERE name = 'trajectory_metadata_blob' COLLATE NOCASE)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_metadata {
+            return Ok(());
+        }
+        let mut statement =
+            db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            self.read_metadata(row.get_ref(0)?.as_blob()?, id)?;
+        }
+        Ok(())
     }
 
     pub fn read_database(&mut self, db: &Connection, id: &str) -> Option<i64> {
-        let _ = db.query_row(
-            "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'",
-            [],
-            |row| {
-                if let Ok(bytes) = row.get_ref(0)?.as_blob() {
-                    self.read_metadata(bytes, id);
-                }
-                Ok(())
-            },
-        );
+        let _ = self.read_trajectory_metadata(db, id);
         let (first, last, nested) = db
             .query_row(
                 "SELECT MIN(source) FILTER (WHERE trajectory_type = 4),
@@ -131,6 +161,17 @@ impl AgentMetadata {
             .ok()?;
         self.nested |= nested == Some(true);
         first.filter(|_| first == last)
+    }
+
+    pub(super) fn cascade_parent(&self) -> Option<&str> {
+        self.info
+            .parent_id
+            .as_deref()
+            .filter(|_| self.info.with_parent && !self.fork)
+    }
+
+    pub(super) fn is_fork(&self) -> bool {
+        self.fork
     }
 
     pub fn subagent(self) -> Option<Subagent> {

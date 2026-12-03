@@ -127,8 +127,30 @@ pub(super) fn lock_file(root: &Path, relative: &Path) -> Result<fs::File> {
 }
 
 fn change_lock(plugins: &Path) -> Result<fs::File> {
+    if !fs::symlink_metadata(plugins)?.is_dir() {
+        return Err(format!("Invalid plugin directory: {}", plugins.display()).into());
+    }
     let config = plugins.parent().ok_or("Missing config folder")?;
     lock_file(config, Path::new(".anti-power-usage-monitor.lock"))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Plugin destination already exists",
+        )),
+    }
 }
 
 fn unpack(bytes: &[u8], stage: &Path) -> Result<()> {
@@ -242,7 +264,7 @@ fn install(home: &Path, bytes: &[u8]) -> Result<PluginStatus> {
         let stage = plugin_stage(&plugins, INSTALL_PREFIX)?;
         unpack(bytes, stage.path())?;
         links_skipped = !plugin_links::apply(&stage.path().join(NAME).join("sidecars/panel"))?;
-        fs::rename(stage.path().join(NAME), plugins.join(NAME))?;
+        publish_directory(&stage.path().join(NAME), &plugins.join(NAME))?;
     }
     let mut result = status(home);
     result.links_skipped = links_skipped;
@@ -276,24 +298,26 @@ fn save_retired(retired: &Path, config: &Path) -> Result<Option<PathBuf>> {
         .prefix("usage-monitor-backup-")
         .tempdir_in(config)?;
     let saved = backup.path().join(NAME);
-    fs::rename(dir, &saved)?;
+    publish_directory(&dir, &saved)?;
     Ok(Some(backup.keep().join(NAME)))
 }
 
 fn uninstall(home: &Path) -> Result<PluginStatus> {
-    let plugins = plugins_dir(home)?;
+    let Some(plugins) = checked_path(home, Path::new(PLUGINS))? else {
+        return Ok(status(home));
+    };
     let _lock = change_lock(&plugins)?;
     sweep_stale(&plugins);
     if installed(home)?.is_some() {
         let dir = plugins.join(NAME);
         let config = plugins.parent().ok_or("Missing config folder")?;
         let retired = plugin_stage(&plugins, UNINSTALL_PREFIX)?;
-        fs::rename(&dir, retired.path().join(NAME))?;
+        publish_directory(&dir, &retired.path().join(NAME))?;
         let retired = retired.keep();
         let saved = match save_retired(&retired, config) {
             Ok(saved) => saved,
             Err(error) => {
-                if let Err(restore) = fs::rename(retired.join(NAME), &dir) {
+                if let Err(restore) = publish_directory(&retired.join(NAME), &dir) {
                     return Err(format!(
                         "{error}. Could not restore Usage Monitor: {restore}. Files remain in {}",
                         retired.display()
@@ -683,6 +707,37 @@ mod tests {
         let plugins = plugins_dir(home.path()).unwrap();
         assert_eq!(fs::read_dir(plugins).unwrap().count(), 1);
         assert!(status_if_installed(home.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn publishing_or_restoring_never_replaces_an_existing_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        let destination = temp.path().join(NAME);
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join("plugin.json"), "staged").unwrap();
+        fs::create_dir(&destination).unwrap();
+        assert_eq!(
+            publish_directory(&staged, &destination).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(staged.join("plugin.json").is_file());
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn uninstall_without_a_plugin_directory_leaves_home_untouched() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(uninstall(home.path()).unwrap().installed_version.is_none());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+
+        let plugins = home.path().join(PLUGINS);
+        let config = plugins.parent().unwrap();
+        fs::create_dir_all(config).unwrap();
+        fs::write(&plugins, "unrelated file").unwrap();
+        assert!(uninstall(home.path()).is_err());
+        assert_eq!(fs::read_to_string(&plugins).unwrap(), "unrelated file");
+        assert_eq!(fs::read_dir(config).unwrap().count(), 1);
     }
 
     #[test]

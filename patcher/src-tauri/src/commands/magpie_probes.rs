@@ -1,12 +1,15 @@
 //! Locate Magpie's agy store and validate empty model probes
 
-use super::antigravity_clean::{session_files, store_read_lock};
+use super::antigravity_clean::{
+    has_column, require_matching_artifact_spelling, session_files, store_read_lock,
+};
 use super::antigravity_scan::{
     has_conversation_data, history_matches, open_db, require_idle_store,
 };
 use super::antigravity_store::{checked_file, checked_path, valid_id, INDEX_DB};
 use super::index_only::require_empty_path;
 use super::sessions::MagpieProbePreview;
+use super::subagents::AgentMetadata;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
@@ -80,7 +83,11 @@ pub(super) fn preview(store: PathBuf) -> Result<MagpieProbePreview> {
         ids.extend(
             without_history(&store, candidates)?
                 .into_iter()
-                .filter(|id| require_empty_artifacts(&store, id).is_ok()),
+                .filter(|id| {
+                    require_matching_artifact_spelling(&store, &BTreeSet::from([id.clone()]))
+                        .is_ok()
+                        && require_empty_artifacts(&store, id).is_ok()
+                }),
         );
     }
     Ok(MagpieProbePreview { store, ids })
@@ -99,24 +106,47 @@ pub(super) fn require_probes(root: &Path, db: &Connection, ids: &BTreeSet<String
 
 fn probe_ids(db: &Connection) -> Result<BTreeSet<String>> {
     let mut query = db.prepare(
-        "SELECT probe.conversation_id, probe.workspace_uris
-         FROM conversation_summaries AS probe
+        "WITH unique_ids AS (
+             SELECT lower(conversation_id) AS id FROM conversation_summaries
+             GROUP BY lower(conversation_id) HAVING COUNT(*) = 1
+         )
+         SELECT probe.* FROM conversation_summaries AS probe
+         JOIN unique_ids ON unique_ids.id = lower(probe.conversation_id)
          WHERE probe.step_count = 0 AND probe.last_user_input_step_index = -1
            AND probe.title = '' AND probe.preview = ''
            AND probe.nesting_depth = 0 AND probe.parent_conversation_id = ''
            AND probe.workspace_uris LIKE '%magpie-agy-models-%'
-           AND NOT EXISTS (
-               SELECT 1 FROM conversation_summaries AS child
-               WHERE child.parent_conversation_id = probe.conversation_id COLLATE NOCASE
+           AND unique_ids.id NOT IN (
+               SELECT lower(parent_conversation_id) FROM conversation_summaries
+               WHERE parent_conversation_id IS NOT NULL AND parent_conversation_id != ''
            )",
     )?;
     let mut rows = query.query([])?;
     let mut ids = BTreeSet::new();
     while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        if valid_id(&id) && probe_workspace(&row.get::<_, String>(1)?) {
-            ids.insert(id);
+        let id: String = row.get("conversation_id")?;
+        if valid_id(&id) && probe_workspace(&row.get::<_, String>("workspace_uris")?) {
+            let (metadata, parsed) = AgentMetadata::from_summary(row, &id);
+            if parsed.is_ok() && !metadata.is_fork() {
+                ids.insert(id);
+            }
         }
+    }
+    if has_column(db, "conversation_parents", "parent_id")? {
+        let mut links = db.prepare(
+            "SELECT conversation_id, parent_id FROM conversation_parents
+             WHERE parent_id IS NOT NULL AND parent_id != ''",
+        )?;
+        let mut rows = links.query([])?;
+        let mut linked = HashSet::new();
+        while let Some(row) = rows.next()? {
+            for column in [0, 1] {
+                if let Some(id) = row.get::<_, Option<String>>(column)? {
+                    linked.insert(id.to_ascii_lowercase());
+                }
+            }
+        }
+        ids.retain(|id| !linked.contains(&id.to_ascii_lowercase()));
     }
     Ok(ids)
 }
@@ -165,9 +195,7 @@ fn require_empty_artifacts(root: &Path, id: &str) -> Result<()> {
     for path in session_files(root, &BTreeSet::from([id.to_owned()]))? {
         if nonempty_db.as_ref() == Some(&path) {
             let db = open_db(&path)?;
-            // A missing steps table cannot prove that an unknown database is empty
-            db.prepare("SELECT 1 FROM steps LIMIT 0")?;
-            if has_conversation_data(&db)? {
+            if !empty_database(&db, id)? {
                 return Err(format!("Session data is present at {}", path.display()).into());
             }
         } else if !(path.starts_with(root.join("presence"))
@@ -181,6 +209,39 @@ fn require_empty_artifacts(root: &Path, id: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn empty_database(db: &Connection, id: &str) -> Result<bool> {
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'steps')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? || has_conversation_data(db)?
+    {
+        return Ok(false);
+    }
+    let mut meta = AgentMetadata::default();
+    meta.read_trajectory_metadata(db, id)?;
+    if meta.is_fork() {
+        return Ok(false);
+    }
+    let mut tables = db.prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+         AND name NOT IN ('steps', 'gen_metadata', 'trajectory_meta', 'trajectory_metadata_blob')",
+    )?;
+    let mut rows = tables.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        let identifier = name.replace('"', "\"\"");
+        if db.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM \"{identifier}\")"),
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -231,6 +292,149 @@ mod tests {
             [fork, &id.to_ascii_uppercase()]).unwrap();
         assert!(preview(root.to_owned()).unwrap().ids.is_empty());
         assert!(require_probes(root, &db, &targets).is_err());
+    }
+
+    #[test]
+    fn preview_and_recheck_reject_duplicate_rows_parent_links_and_unrecognized_session_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let id = "aaaaaaaa-0000-4000-8000-000000000001";
+        let db = Connection::open(root.join(INDEX_DB)).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT, workspace_uris TEXT, step_count INTEGER DEFAULT 0,
+                last_user_input_step_index INTEGER DEFAULT -1, title TEXT DEFAULT '',
+                preview TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0,
+                parent_conversation_id TEXT DEFAULT ''
+             );
+             CREATE TABLE conversation_parents (conversation_id TEXT, parent_id TEXT);",
+        )
+        .unwrap();
+        let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
+        let workspace = serde_json::json!([workspace.as_str()]).to_string();
+        db.execute(
+            "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
+            [id, &workspace],
+        )
+        .unwrap();
+        let check = |eligible: bool| {
+            let ids = preview(root.to_owned()).unwrap().ids;
+            assert_eq!(ids, if eligible { vec![id] } else { Vec::new() });
+            let target = BTreeSet::from([id.to_owned()]);
+            assert_eq!(require_probes(root, &db, &target).is_ok(), eligible);
+        };
+        check(true);
+        for copy in [id.to_owned(), id.to_ascii_uppercase()] {
+            db.execute(
+                "INSERT INTO conversation_summaries (conversation_id, step_count) VALUES (?1, 1)",
+                [copy],
+            )
+            .unwrap();
+            check(false);
+            db.execute(
+                "DELETE FROM conversation_summaries WHERE step_count = 1",
+                [],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO conversation_parents VALUES (?1, ?2)",
+            [
+                "bbbbbbbb-0000-4000-8000-000000000002",
+                &id.to_ascii_uppercase(),
+            ],
+        )
+        .unwrap();
+        check(false);
+        db.execute("DELETE FROM conversation_parents", []).unwrap();
+        db.execute(
+            "ALTER TABLE conversation_summaries ADD raw_summary BLOB",
+            [],
+        )
+        .unwrap();
+        let forked_from = "bbbbbbbb-0000-4000-8000-000000000002";
+        let marker = [&[194, 1, 36], forked_from.as_bytes()].concat();
+        db.execute(
+            "UPDATE conversation_summaries SET raw_summary = ?1",
+            [marker],
+        )
+        .unwrap();
+        check(false);
+        db.execute(
+            "UPDATE conversation_summaries SET raw_summary = X'8A010178'",
+            [],
+        )
+        .unwrap();
+        check(false);
+        db.execute("UPDATE conversation_summaries SET raw_summary = NULL", [])
+            .unwrap();
+
+        fs::create_dir(root.join("conversations")).unwrap();
+        let session = Connection::open(root.join(format!("conversations/{id}.db"))).unwrap();
+        session
+            .execute_batch("CREATE TABLE steps (id INTEGER); CREATE TABLE newer_data (body TEXT);")
+            .unwrap();
+        check(true);
+        session
+            .execute("INSERT INTO newer_data VALUES ('keep')", [])
+            .unwrap();
+        check(false);
+    }
+
+    #[test]
+    fn preview_and_recheck_preserve_probes_marked_as_forks_in_session_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let id = "aaaaaaaa-0000-4000-8000-000000000001";
+        let db = Connection::open(root.join(INDEX_DB)).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT, workspace_uris TEXT, step_count INTEGER DEFAULT 0,
+                last_user_input_step_index INTEGER DEFAULT -1, title TEXT DEFAULT '',
+                preview TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0,
+                parent_conversation_id TEXT DEFAULT ''
+             )",
+        )
+        .unwrap();
+        let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
+        let workspace = serde_json::json!([workspace.as_str()]).to_string();
+        db.execute(
+            "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
+            [id, &workspace],
+        )
+        .unwrap();
+        fs::create_dir(root.join("conversations")).unwrap();
+        let session = Connection::open(root.join(format!("conversations/{id}.db"))).unwrap();
+        session
+            .execute_batch(
+                "CREATE TABLE steps (id INTEGER);
+                 CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB);",
+            )
+            .unwrap();
+        let target = BTreeSet::from([id.to_owned()]);
+        assert_eq!(preview(root.to_owned()).unwrap().ids, [id]);
+        require_probes(root, &db, &target).unwrap();
+
+        session
+            .execute(
+                "INSERT INTO trajectory_metadata_blob VALUES ('main', X'80')",
+                [],
+            )
+            .unwrap();
+        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
+        assert!(require_probes(root, &db, &target).is_err());
+        session
+            .execute("DELETE FROM trajectory_metadata_blob", [])
+            .unwrap();
+
+        session
+            .execute(
+                "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+                [vec![120u8, 1]],
+            )
+            .unwrap();
+        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
+        assert!(require_probes(root, &db, &target).is_err());
     }
 
     #[test]

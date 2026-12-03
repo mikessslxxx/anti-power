@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.36.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.20-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.37.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.22-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity VS Code 扩展 1.13.0 (macOS 已验证)"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
 </p>
@@ -28,7 +28,7 @@
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 
-已在 macOS 上用 Antigravity App 2.36.0, Antigravity CLI 1.5.20 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.13.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+已在 macOS 上用 Antigravity App 2.37.0, Antigravity CLI 1.5.22 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.13.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 导出与迁移
 
@@ -58,7 +58,7 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 - 确认后若发现新增子代理或索引, 列出 ID 并再次确认.
 - 删除完整会话 (含随删子代理) 时, 一并清理其他来源中同 ID 的仅索引记录 (仍含会话数据的保留); 多来源均有完整副本时需分别勾选.
 - 删除前扫描各本地来源, 将无会话文件, 附件, 提示词历史和已知迁移归档的历史残留索引计入确认框, 并在删除成功后一并清理 (无法完成核对时跳过).
-- 源会话的 `.db` 已移除且 Usage Monitor 标准数据目录仍有迁移归档或保护标记时, 拒绝删除源端残留, 以保留迁入会话可能引用的附件 (不检查自定义 `--data-dir`, 删除前请确认附件未被引用).
+- 源会话的 `.db` 缺失或为空且 Usage Monitor 标准数据目录仍有迁移归档或保护标记时, 拒绝删除源端残留, 以保留迁入会话可能引用的附件 (不检查自定义 `--data-dir`, 删除前请确认附件未被引用).
 - Antigravity App 数据目录在 macOS 上是 `~/Library/Application Support/Antigravity`, Windows 上是 `%APPDATA%\Antigravity`, Linux 上是 `~/.config/Antigravity`.
 - 不清理运行日志 (`log/`), 也不清理写到 `/tmp` 或项目目录里的文件.
 - 清理后会压缩 `conversation_summaries.db` 以清除已删记录碎片 (若正被其他工具读取则延至下次清理); 已删文件不做磁盘级擦除.

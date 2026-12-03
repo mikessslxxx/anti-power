@@ -206,9 +206,19 @@ fn resolve_path(
     relative: &Path,
     require_directory: bool,
 ) -> io::Result<Option<PathBuf>> {
-    let mut path = root.to_path_buf();
     let mut components = relative.components().peekable();
-    while let Some(Component::Normal(part)) = components.next() {
+    if components.peek().is_none()
+        || !components
+            .clone()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid store path",
+        ));
+    }
+    let mut path = root.to_path_buf();
+    while let Some(part) = components.next() {
         path.push(part);
         match fs::symlink_metadata(&path) {
             Ok(metadata)
@@ -224,19 +234,25 @@ fn resolve_path(
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         }
-        if components.peek().is_none() {
-            return Ok(Some(path));
-        }
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Invalid store path",
-    ))
+    Ok(Some(path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_the_entire_relative_path_before_accepting_a_missing_entry() {
+        let root = tempfile::tempdir().unwrap();
+        for relative in ["", "missing/../other", "../missing"] {
+            let error = checked_path(root.path(), Path::new(relative)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(checked_path(root.path(), Path::new("missing/other"))
+            .unwrap()
+            .is_none());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -22,11 +22,13 @@ const ANCHOR: &str = "return{csrfToken:u.csrfToken,get port(){return u.port}}";
 const START: &str = "/* Anti-Power VS Code quota begin */";
 const END: &str = "/* Anti-Power VS Code quota end */";
 const SCRIPT: &str = include_str!("../../vscode-quota/status.js");
-const LEGACY_PATCH_SHA256: [&str; 4] = [
+const LEGACY_PATCH_SHA256: [&str; 6] = [
+    "81ea851b07470974e600c14e84e2f78dc09725189c4c33bcb76ca1a47edc01a5",
     "c1ed02ec4e9d353b4a63446a5da6d1c57f010a843ae99f281fc704e2d97cbe7d",
     "6bc8d49218bcdb244d78c43ca8c19b6cd331a6a65cb8bc9b836bfcb908fd3414",
     "cfaa004b474fe756027cf0c70f2c4a7aa1352f9d6711530726063c909749a8ed",
     "bb3a8038b5679d24cb51d2e33d81ee05d4577f0916d085a5ca67d333b5bdc655",
+    "3ff18a8504fd1b96f905ea98143ffd1a597fb9bf019588e0b061ade3482c28df",
 ];
 
 #[derive(Debug, Serialize)]
@@ -212,6 +214,46 @@ mod tests {
         assert_eq!(rewrite(&patched, false).unwrap().unwrap(), before);
         assert!(rewrite(&format!("{ANCHOR} {ANCHOR}"), true).is_err());
         assert!(rewrite(&format!("{START}{END}"), false).is_err());
+    }
+
+    #[test]
+    fn updates_and_uninstalls_the_previous_patch() {
+        let (prefix, rest) = SCRIPT.split_once("        routeId = '';\n").unwrap();
+        let (_, suffix) = rest.split_once("        routeId = id;\n").unwrap();
+        let previous_route = "        routeId = '';
+        render();
+        if (!id || view !== routeView) {
+          detachRouteView();
+          if (id) {
+            const subscription = { dispose() {
+              if (routeSubscription !== subscription) return;
+              routeView = undefined;
+              routeSubscription = undefined;
+              routeId = '';
+              clearSessionMetrics();
+              try { render(); } catch {}
+            } };
+            view.subscriptions.push(subscription);
+            routeSubscription = subscription;
+            routeView = view;
+          }
+        }
+        routeId = id;
+";
+        let previous =
+            format!("{START}\ntry {{\n{prefix}{previous_route}{suffix}}} catch {{}}\n{END}\n");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(previous.as_bytes())),
+            "3ff18a8504fd1b96f905ea98143ffd1a597fb9bf019588e0b061ade3482c28df"
+        );
+
+        let stock = format!("function activate(a, p, u) {{{ANCHOR}}}\n");
+        let old_install = stock.replace(ANCHOR, &format!("{previous}{ANCHOR}"));
+        assert_eq!(
+            rewrite(&old_install, true).unwrap(),
+            rewrite(&stock, true).unwrap()
+        );
+        assert_eq!(rewrite(&old_install, false).unwrap().unwrap(), stock);
     }
 
     #[test]

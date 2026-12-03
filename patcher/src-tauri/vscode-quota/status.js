@@ -14,7 +14,7 @@
   let sessionMetrics = null;
   let routeId = '';
   let routeView;
-  const watchedViews = new WeakSet();
+  let routeSubscription;
   let sessionRevision;
   let refreshTimer;
   let sessionRequest;
@@ -187,27 +187,40 @@
     lastSessionRequestAt = 0;
   }
 
+  function detachRouteView() {
+    const subscriptions = routeView?.subscriptions;
+    const subscription = routeSubscription;
+    routeView = undefined;
+    routeSubscription = undefined;
+    const index = subscriptions?.indexOf(subscription) ?? -1;
+    if (index >= 0) subscriptions.splice(index, 1);
+  }
+
   const onRouteChange = chatApi.handleDidChangeUrl;
   const handleRouteChange = function (view, event) {
     const result = onRouteChange.call(this, view, event);
     if (disposed || view?.type !== 'main' || typeof event?.path !== 'string') return result;
     try {
-      if (!watchedViews.has(view)) {
-        view.subscriptions.push({ dispose() {
-          if (routeView !== view || disposed) return;
-          routeView = undefined;
-          routeId = '';
-          clearSessionMetrics();
-          try { render(); } catch {}
-        } });
-        watchedViews.add(view);
-      }
       const id = event.path.match(/^\/c\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i)?.[1] ?? '';
       if (id !== routeId || view !== routeView) {
         clearSessionMetrics();
+        routeId = '';
+        if (!id || view !== routeView) detachRouteView();
+        try { render(); } catch {}
+        if (id && view !== routeView) {
+          const subscription = { dispose() {
+            if (routeSubscription !== subscription) return;
+            routeView = undefined;
+            routeSubscription = undefined;
+            routeId = '';
+            clearSessionMetrics();
+            try { render(); } catch {}
+          } };
+          view.subscriptions.push(subscription);
+          routeSubscription = subscription;
+          routeView = view;
+        }
         routeId = id;
-        routeView = view;
-        render();
         queueSessionRefresh(true);
       }
     } catch {}
@@ -260,22 +273,25 @@
 
   const onAuthChange = status.onDidChangeAuthStatus;
   const handleAuthChange = async function (...args) {
-    const result = await onAuthChange.apply(this, args);
-    if (disposed) return result;
-    clearSessionMetrics();
-    quotaRequest?.abort();
-    quotaRequest = undefined;
-    quotas = [];
-    try { render(); } catch {}
-    queueSessionRefresh(true);
-    void refreshQuota();
-    return result;
+    try {
+      return await onAuthChange.apply(this, args);
+    } finally {
+      if (!disposed) {
+        clearSessionMetrics();
+        quotaRequest?.abort();
+        quotaRequest = undefined;
+        quotas = [];
+        try { render(); } catch {}
+        queueSessionRefresh(true);
+        void refreshQuota();
+      }
+    }
   };
-  const timer = setInterval(refreshQuota, 30_000);
-  timer.unref();
-  context.subscriptions.push({ dispose() {
+  let timer;
+  const patch = { dispose() {
+    if (disposed) return;
     disposed = true;
-    routeView = undefined;
+    try { detachRouteView(); } catch {}
     routeId = '';
     clearInterval(timer);
     clearSessionMetrics();
@@ -286,9 +302,21 @@
     if (status.onDidChangeAuthStatus === handleAuthChange) status.onDidChangeAuthStatus = onAuthChange;
     quotas = [];
     try { render(); } catch {}
-  } });
-  chatApi.handleDidChangeUrl = handleRouteChange;
-  chatApi.updateAgentStatusContext = handleConversationsChange;
-  status.onDidChangeAuthStatus = handleAuthChange;
+  } };
+  if ([onRouteChange, onConversationsChange, onAuthChange].some(callback => typeof callback !== 'function')) return;
+  try {
+    chatApi.handleDidChangeUrl = handleRouteChange;
+    chatApi.updateAgentStatusContext = handleConversationsChange;
+    status.onDidChangeAuthStatus = handleAuthChange;
+    if (chatApi.handleDidChangeUrl !== handleRouteChange ||
+        chatApi.updateAgentStatusContext !== handleConversationsChange ||
+        status.onDidChangeAuthStatus !== handleAuthChange) throw Error('Could not register quota callbacks');
+    timer = setInterval(refreshQuota, 30_000);
+    timer.unref();
+    context.subscriptions.push(patch);
+  } catch (error) {
+    patch.dispose();
+    throw error;
+  }
   void refreshQuota();
 })(a, p, u, l, $a);

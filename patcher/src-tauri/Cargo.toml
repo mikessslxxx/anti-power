@@ -1,6 +1,6 @@
 [package]
 name = "Anti-Power"
-version = "5.6.1"
+version = "5.6.2"
 description = "Local session manager for the Antigravity App, CLI, and VS Code extension"
 license = "GPL-3.0-only"
 repository = "https://github.com/mikessslxxx/anti-power"
@@ -24,7 +24,7 @@ tauri-plugin-dialog = "2"
 semver = "1"
 regex = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["process", "time"] }
+tokio = { version = "1", features = ["io-util", "process", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
