@@ -591,8 +591,9 @@ const orphanHubs = ref<OrphanHub[]>([]);
 const orphanHubStopSupported = ref(false);
 const hubFeedback = ref<{ text: string; error: boolean } | null>(null);
 const isLoadingMessages = ref(false);
-const deletionPending = ref(false);
-const isDeleting = ref(false);
+const deletionPhase = ref<'confirming' | 'deleting' | null>(null);
+const deletionPending = computed(() => deletionPhase.value !== null);
+const isDeleting = computed(() => deletionPhase.value === 'deleting');
 const scanError = ref('');
 const scanWarnings = ref<string[]>([]);
 const magpieStoreAvailable = ref(false);
@@ -833,12 +834,12 @@ watch([filterOrigin, searchQuery, hideIndexOnly, linkedSession], () => {
 }, { flush: 'sync' });
 
 let pendingSession: SessionTarget | null = null;
-let attemptedSession: SessionTarget | null = null;
+let linkNeedsScan = false;
 let disposed = false;
 
 function cancelPendingSession() {
   pendingSession = null;
-  attemptedSession = null;
+  linkNeedsScan = false;
 }
 
 function editFilters() {
@@ -847,11 +848,12 @@ function editFilters() {
 }
 
 function scanPendingSession() {
-  if (!actionsBusy.value && pendingSession && pendingSession !== attemptedSession) void scanSessions();
+  if (linkNeedsScan && !actionsBusy.value) void scanSessions();
 }
 
 function openSession(target: SessionTarget) {
   pendingSession = { ...target };
+  linkNeedsScan = true;
   scanPendingSession();
 }
 
@@ -906,7 +908,7 @@ async function refreshSessions() {
 async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError = false } = {}) {
   if (disposed || isScanning.value) return;
   const target = pendingSession;
-  attemptedSession = target;
+  linkNeedsScan = false;
   const previousDetailRequest = detailRequest;
   isScanning.value = true;
   void refreshVersions();
@@ -930,9 +932,11 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
     ccSwitchVerificationPending.value = result.ccSwitchVerificationPending;
     usageMonitorCleanupPending.value = result.usageMonitorCleanupPending;
 
-    const byKey = new Map(filteredSessions.value.map(session => [sessionKey(session), session]));
-    for (const key of checkedSessions.value) {
-      if (!byKey.has(key)) checkedSessions.value.delete(key);
+    if (checkedSessions.value.size) {
+      const filteredKeys = new Set(filteredSessions.value.map(sessionKey));
+      for (const key of checkedSessions.value) {
+        if (!filteredKeys.has(key)) checkedSessions.value.delete(key);
+      }
     }
     if (target && target === pendingSession) {
       cancelPendingSession();
@@ -1167,7 +1171,6 @@ function batchDelete() {
 }
 
 async function confirmDeletion(message: string): Promise<boolean> {
-  if (disposed) return false;
   try {
     const confirmed = await ask(message, {
       title: t('sessionViewer.deleteConfirmTitle'),
@@ -1189,7 +1192,7 @@ function recordPendingCleanup(result: RecoveryStatus) {
 
 async function cleanMagpieProbes() {
   if (actionsBusy.value) return;
-  deletionPending.value = true;
+  deletionPhase.value = 'confirming';
   confirmationError.value = '';
   magpieFeedback.value = null;
   try {
@@ -1203,7 +1206,7 @@ async function cleanMagpieProbes() {
     const message = t('sessionViewer.confirmMagpieProbes', { count: ids.length, store });
     if (!await confirmDeletion(message)) return;
 
-    isDeleting.value = true;
+    deletionPhase.value = 'deleting';
     deleteResult.value = null;
     const result = await invoke<RecoveryStatus>('delete_magpie_probes', { ids, store });
     if (disposed) return;
@@ -1213,15 +1216,14 @@ async function cleanMagpieProbes() {
   } catch (error) {
     if (!disposed) magpieFeedback.value = { text: t('sessionViewer.cleanMagpieFailed', { error: errorMessage(error) }), error: true };
   } finally {
-    isDeleting.value = false;
-    deletionPending.value = false;
+    deletionPhase.value = null;
     scanPendingSession();
   }
 }
 
 async function deleteSessions(targets: SessionMeta[], message: string) {
   if (actionsBusy.value) return;
-  deletionPending.value = true;
+  deletionPhase.value = 'confirming';
   confirmationError.value = '';
   magpieFeedback.value = null;
   try {
@@ -1251,7 +1253,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
     ].filter(Boolean);
     if (!await confirmDeletion([message, ...extras].join('\n\n'))) return;
 
-    isDeleting.value = true;
+    deletionPhase.value = 'deleting';
     deleteResult.value = null;
     const deleted = new Set<string>();
     const failures: DeleteResult['failures'] = [];
@@ -1302,8 +1304,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   } catch (error) {
     if (!disposed) confirmationError.value = errorMessage(error);
   } finally {
-    isDeleting.value = false;
-    deletionPending.value = false;
+    deletionPhase.value = null;
     scanPendingSession();
   }
 }

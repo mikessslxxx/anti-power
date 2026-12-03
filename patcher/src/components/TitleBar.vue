@@ -5,7 +5,6 @@
       <span class="titlebar-title">{{ title }}</span>
     </div>
     <div class="titlebar-right">
-      <slot name="right"></slot>
       <button class="titlebar-btn lang-btn" @click="toggleLanguage" :title="$t('titleBar.switchLanguage')">
         <span class="lang-text">{{ locale === 'zh-CN' ? '中' : 'En' }}</span>
       </button>
@@ -83,9 +82,9 @@ async function refreshMaximized(win: TauriWindow) {
   const request = ++maximizeRequest;
   try {
     const maximized = await win.isMaximized();
-    if (!disposed && request === maximizeRequest) isMaximized.value = maximized;
+    if (request === maximizeRequest) isMaximized.value = maximized;
   } catch (error) {
-    if (!disposed && request === maximizeRequest) console.error('Failed to read window state', error);
+    if (request === maximizeRequest) console.error('Failed to read window state', error);
   }
 }
 
@@ -104,6 +103,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true;
+  maximizeRequest++;
   unlistenResize?.();
 });
 

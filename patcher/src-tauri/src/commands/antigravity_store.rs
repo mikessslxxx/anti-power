@@ -162,6 +162,10 @@ pub(super) fn valid_id(id: &str) -> bool {
         })
 }
 
+pub(super) fn conversation_path(root: &Path, id: &str) -> PathBuf {
+    root.join("conversations").join(format!("{id}.db"))
+}
+
 pub(super) fn locate(
     home: &Path,
     provider_id: &str,
@@ -175,7 +179,7 @@ pub(super) fn locate(
     let root = roots(home, provider_id)
         .map_err(|error| error.to_string())?
         .into_iter()
-        .find(|root| root.join("conversations").join(format!("{id}.db")) == source_path)
+        .find(|root| conversation_path(root, id) == source_path)
         .ok_or("Unexpected Antigravity conversation path")?;
     Ok((root, id.to_owned()))
 }

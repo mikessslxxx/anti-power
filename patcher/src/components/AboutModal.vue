@@ -16,9 +16,9 @@
         <button
           class="about-btn"
           @click="checkUpdate"
-          :disabled="isCheckingUpdate"
+          :disabled="!!updateRequest"
         >
-          {{ isCheckingUpdate ? $t('aboutModal.checking') : $t('aboutModal.checkUpdate') }}
+          {{ updateRequest ? $t('aboutModal.checking') : $t('aboutModal.checkUpdate') }}
         </button>
         <button class="about-btn" @click="openGitHub(githubUrl)">
           {{ $t('aboutModal.repo') }}
@@ -50,7 +50,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref } from 'vue';
+import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue';
 import AppModal from './AppModal.vue';
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
@@ -62,22 +62,15 @@ const props = defineProps<{
 
 defineEmits(['close']);
 
-const isCheckingUpdate = ref(false);
 const updateNotice = ref<HTMLElement | null>(null);
 const updateInfo = ref<{ hasUpdate: boolean; latestVersion?: string; error?: string } | null>(null);
-let updateRequest: AbortController | undefined;
+const updateRequest = shallowRef<AbortController>();
 
 onBeforeUnmount(() => {
-  updateRequest?.abort();
-  updateRequest = undefined;
+  updateRequest.value?.abort();
+  updateRequest.value = undefined;
 });
 
-/**
- * Compare numeric version components
- * @param a - First version
- * @param b - Second version
- * @returns 1 when a is newer, -1 when b is newer, or 0 when equal
- */
 function compareVersions(a: string, b: string): number {
   const partsA = a.split('.').map(Number);
   const partsB = b.split('.').map(Number);
@@ -90,15 +83,11 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Check the latest GitHub release against the installed version
- */
 async function checkUpdate() {
-  if (updateRequest) return;
-  isCheckingUpdate.value = true;
-  updateInfo.value = null;
+  if (updateRequest.value) return;
   const controller = new AbortController();
-  updateRequest = controller;
+  updateRequest.value = controller;
+  updateInfo.value = null;
   const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(`https://api.github.com/repos/mikessslxxx/anti-power/releases/latest`, {
@@ -106,24 +95,23 @@ async function checkUpdate() {
     });
     if (res.ok) {
       const data = await res.json();
-      if (updateRequest !== controller) return;
+      if (updateRequest.value !== controller) return;
       const latestVersion = data.tag_name?.replace('v', '') || data.name;
       updateInfo.value = {
         hasUpdate: compareVersions(latestVersion, props.version) > 0,
         latestVersion
       };
-    } else if (updateRequest === controller) {
+    } else if (updateRequest.value === controller) {
       updateInfo.value = { hasUpdate: false, error: 'aboutModal.checkFailed' };
     }
   } catch (e) {
-    if (updateRequest !== controller) return;
+    if (updateRequest.value !== controller) return;
     console.error(t('aboutModal.error.checkUpdate'), e);
     updateInfo.value = { hasUpdate: false, error: 'aboutModal.networkError' };
   } finally {
     clearTimeout(timeoutId);
-    if (updateRequest === controller) {
-      updateRequest = undefined;
-      isCheckingUpdate.value = false;
+    if (updateRequest.value === controller) {
+      updateRequest.value = undefined;
       await nextTick();
       updateNotice.value?.scrollIntoView({ block: 'nearest' });
     }

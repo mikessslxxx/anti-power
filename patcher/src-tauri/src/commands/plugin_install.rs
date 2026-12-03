@@ -514,45 +514,30 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn archive(extra: &str) -> Vec<u8> {
-        release_fixture(extra, "function setup() { return { el: shellEl, }; }", "")
+        release_fixture(extra, plugin_links::STOCK_APP_JS, "")
     }
 
     fn release_fixture(extra: &str, app_source: &str, omit: &str) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, data) in [
-            (
-                "usage-monitor/plugin.json",
-                r#"{"name":"usage-monitor","version":"1.5.3"}"#,
-            ),
-            ("usage-monitor/mcp_config.json", "{}"),
-            (
-                "usage-monitor/sidecars/panel/main.mjs",
-                "const out = await forwardApiCall(pathname, method, data);",
-            ),
-            (
-                "usage-monitor/sidecars/panel/shared/window-bridge-protocol.mjs",
-                "const BRIDGE_API_ROUTE_DEFS = Object.freeze([]);",
-            ),
-            (
-                "usage-monitor/sidecars/panel/backend/api-actions.mjs",
-                "switch (action) { case 'telemetry': break; }",
-            ),
-            (
-                "usage-monitor/sidecars/panel/backend/plugin-updater.mjs",
-                "await verifyPluginJsSyntax(extractedRoot);",
-            ),
-            ("usage-monitor/sidecars/panel/sidecar.json", "{}"),
-            ("usage-monitor/sidecars/panel/app.js", app_source),
-            (extra, "extra"),
-        ] {
-            if name == omit {
-                continue;
+        let mut add = |name: &str, data: &str| {
+            if name != omit {
+                writer
+                    .start_file(name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(data.as_bytes()).unwrap();
             }
-            writer
-                .start_file(name, SimpleFileOptions::default())
-                .unwrap();
-            writer.write_all(data.as_bytes()).unwrap();
+        };
+        add(
+            "usage-monitor/plugin.json",
+            r#"{"name":"usage-monitor","version":"1.5.3"}"#,
+        );
+        add("usage-monitor/mcp_config.json", "{}");
+        add("usage-monitor/sidecars/panel/sidecar.json", "{}");
+        for (file, source) in plugin_links::STOCK_HOOK_FILES {
+            let source = if file == "app.js" { app_source } else { source };
+            add(&format!("usage-monitor/sidecars/panel/{file}"), source);
         }
+        add(extra, "extra");
         writer.finish().unwrap().into_inner()
     }
 
@@ -595,7 +580,7 @@ mod tests {
         for (app_source, omitted) in [
             ("function setup() { return { root: shellEl }; }", ""),
             (
-                "function setup() { return { el: shellEl, }; }",
+                plugin_links::STOCK_APP_JS,
                 "usage-monitor/sidecars/panel/backend/api-actions.mjs",
             ),
         ] {
@@ -840,6 +825,10 @@ mod tests {
         unpack(&bytes, staging.path()).unwrap();
         let installed = temp.path().join(PLUGINS).join(NAME).join("sidecars/panel");
         let root = staging.path().join(NAME);
+        assert_eq!(
+            fs::read(installed.join("anti-power/panel.js")).unwrap(),
+            include_bytes!("../../usage-monitor-links/panel.js").as_slice()
+        );
         let script = r#"
             import assert from 'node:assert/strict';
             import { execFileSync } from 'node:child_process';
@@ -849,52 +838,7 @@ mod tests {
             import { basename, join } from 'node:path';
             import { pathToFileURL } from 'node:url';
             import { mock } from 'node:test';
-            import { runInNewContext } from 'node:vm';
             const [assets, root] = process.argv.slice(1);
-            const panel = readFileSync(join(assets, 'panel.js'), 'utf8');
-            const id = '10000000-0000-4000-8000-000000000001';
-            const otherId = '10000000-0000-4000-8000-000000000002';
-            const bridge = { endpointId: 'local', isVsCodeHost: true, forceTopbarMode: false };
-            const state = {
-                hostRouteConversationId: id,
-                telemetry: {
-                    conversations: [id, otherId].map(cascadeId => ({ cascadeId, appSource: 'ide' })),
-                },
-            };
-            let link, sync;
-            runInNewContext(panel, {
-                shellEl: { querySelector: selector => selector === '.session-right' ? { insertBefore() {} } : null },
-                document: { createElement: () => link = {
-                    setAttribute(name, value) { this[name] = value; },
-                    removeAttribute(name) { delete this[name]; },
-                    addEventListener() {},
-                } },
-                telemetryStore: { getState: () => state, subscribe(_, callback) { sync = callback; } },
-                getWindowBridgeConfig: () => bridge,
-                onCleanup() {},
-            });
-            assert.equal(link.href, `antipower://session/vscode/${id}`);
-            state.selectedConversationId = otherId;
-            sync();
-            assert.equal(link.href, 'antipower://plugins');
-            state.selectedConversationId = id;
-            bridge.forceTopbarMode = true;
-            sync();
-            assert.equal(link.href, 'antipower://plugins');
-            bridge.forceTopbarMode = false;
-            bridge.endpointId = 'remote:vscode-local-http-50001';
-            state.telemetry.endpoint = { id: bridge.endpointId, isRemote: false };
-            sync();
-            assert.equal(link.hidden, false);
-            assert.equal(link.href, `antipower://session/vscode/${id}`);
-            bridge.endpointId = 'remote:ssh';
-            sync();
-            assert.ok(link.hidden);
-            assert.equal(link.href, undefined);
-            state.telemetry.endpoint = { id: bridge.endpointId, isRemote: true };
-            sync();
-            assert.ok(link.hidden);
-            assert.equal(link.href, undefined);
             const adapter = join(assets, 'adapter.mjs');
             const { prepareUpdate } = await import(pathToFileURL(adapter));
             const updatePanel = join(root, 'sidecars/panel');

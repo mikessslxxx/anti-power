@@ -972,7 +972,12 @@ fn clean_locked(
     let probes_only = matches!(scope, Scope::MagpieProbes);
     let selected = || targets.rows.iter().map(|id| (*id).to_owned()).collect();
     let related = if probes_only {
-        selected()
+        let ids = selected();
+        let db = tx
+            .as_deref()
+            .ok_or("Magpie session summary database is missing")?;
+        magpie_probes::require_probes(root, db, &ids)?;
+        ids
     } else {
         let tree = NestedSessions::read(root, tx.as_deref())?;
         if let Some(roots) = targets.protected_roots {
@@ -992,12 +997,6 @@ fn clean_locked(
         }
         tree.checked_branch(targets.rows, targets.explicit)?
     };
-    if probes_only {
-        let db = tx
-            .as_deref()
-            .ok_or("Magpie session summary database is missing")?;
-        magpie_probes::require_probes(root, db, &related)?;
-    }
     let ids = if matches!(scope, Scope::HistoricalIndexes { .. }) {
         selected()
     } else {
@@ -1022,12 +1021,7 @@ fn clean_locked(
         require_matching_artifact_spelling(root, &spelling_ids)?;
     }
     if matches!(scope, Scope::Selected | Scope::MatchingIndexes(_)) {
-        let mut extra: BTreeSet<_> = related.difference(targets.approved).cloned().collect();
-        if matches!(scope, Scope::Selected) {
-            for id in targets.rows {
-                extra.remove(*id);
-            }
-        }
+        let extra: BTreeSet<_> = related.difference(targets.approved).cloned().collect();
         if !extra.is_empty() {
             return Err(Box::new(NewChildren {
                 extra,
@@ -1050,13 +1044,12 @@ fn clean_locked(
         scope,
         Scope::MatchingIndexes(_) | Scope::HistoricalIndexes { .. }
     );
-    let index_only_ids = if only_indexes {
-        ids.clone()
+    let (index_only_ids, full_targets) = if only_indexes {
+        (ids.clone(), BTreeSet::new())
     } else {
         ids.iter()
-            .filter(|id| targets.index_only.contains(&id.to_ascii_lowercase()))
             .cloned()
-            .collect()
+            .partition(|id| targets.index_only.contains(&id.to_ascii_lowercase()))
     };
     let placeholders = session_files(root, &index_only_ids)?;
     let presence_dir = root.join("presence");
@@ -1071,8 +1064,7 @@ fn clean_locked(
         Vec::new()
     } else {
         let mut files = placeholders;
-        let remaining = ids.difference(&index_only_ids).cloned().collect();
-        files.extend(session_files(root, &remaining)?);
+        files.extend(session_files(root, &full_targets)?);
         files
     };
     let brain = root.join("brain");
@@ -1184,7 +1176,6 @@ fn clean_locked(
                     )
                 })?;
             }
-            let full_targets = receipt.ids.difference(&index_only_ids).cloned().collect();
             if let Some(path) = session_files(root, &full_targets)?.first() {
                 return Err(
                     format!("Session file reappeared during cleanup: {}", path.display()).into(),
@@ -2069,7 +2060,6 @@ fn recover_locked(root: &Path, connection: Option<&Connection>) -> Result<()> {
                 }
             }
             *dir = phase_path(root, dir, Phase::Active, Phase::Purge)?;
-            *phase = Phase::Purge;
         }
     }
     if !dirs.is_empty() {
@@ -3012,6 +3002,16 @@ mod tests {
     const FORK: &str = "00000000-0000-4000-8000-000000000002";
     const NESTED: &str = "00000000-0000-4000-8000-000000000003";
 
+    const CC_SWITCH_CLEANUP: CleanOptions = CleanOptions {
+        cc_switch: true,
+        usage_monitor: false,
+        app_cache: false,
+    };
+    const CC_SWITCH_AND_APP_CACHE_CLEANUP: CleanOptions = CleanOptions {
+        app_cache: true,
+        ..CC_SWITCH_CLEANUP
+    };
+
     fn summary_entry(id: &str, timestamp: bool) -> Vec<u8> {
         let mut entry = vec![if timestamp { 18 } else { 10 }, 40, 10, 36];
         entry.extend_from_slice(id.as_bytes());
@@ -3023,13 +3023,28 @@ mod tests {
         super::replay_extras(home, root, cc_running, || Ok(false)).map(|status| status.warnings)
     }
 
-    fn clean(
+    fn clean(root: &Path, index: &str, ids: &[&str]) -> Result<()> {
+        clean_with_options(root, index, ids, CleanOptions::default())
+    }
+
+    fn clean_with_options(
+        root: &Path,
+        index: &str,
+        ids: &[&str],
+        options: CleanOptions,
+    ) -> Result<()> {
+        clean_with_client_check(root, index, ids, options, || Ok(()))
+    }
+
+    fn clean_with_client_check(
         root: &Path,
         index: &str,
         ids: &[&str],
         options: CleanOptions,
         check_clients: impl Fn() -> Result<()>,
     ) -> Result<()> {
+        let mut approved: BTreeSet<_> = ids.iter().map(|id| (*id).to_owned()).collect();
+        approved.insert(NESTED.to_owned());
         super::clean(
             root,
             index,
@@ -3037,7 +3052,7 @@ mod tests {
                 rows: ids,
                 explicit: ids,
                 index_only: &BTreeSet::new(),
-                approved: &BTreeSet::from([NESTED.to_owned()]),
+                approved: &approved,
                 declined: &BTreeSet::new(),
                 protected_roots: None,
             },
@@ -3046,6 +3061,16 @@ mod tests {
             check_clients,
         )
         .map(drop)
+    }
+
+    fn receipt_fixture(ids: BTreeSet<String>) -> Receipt {
+        Receipt {
+            local_done: false,
+            ids,
+            deleted_databases: BTreeSet::new(),
+            selected_ids: BTreeSet::new(),
+            options: CleanOptions::default(),
+        }
     }
 
     fn fixture_children(home: &Path, rows: &[SessionRef]) -> StoreIds {
@@ -3225,14 +3250,7 @@ mod tests {
     #[test]
     fn deleting_a_selected_subagent_keeps_its_parent_and_fork() {
         let store = store();
-        clean(
-            store.path(),
-            DESKTOP_INDEX,
-            &[NESTED],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(store.path(), DESKTOP_INDEX, &[NESTED]).unwrap();
         assert_rows(store.path(), &[TARGET, FORK]);
         for id in [TARGET, FORK] {
             assert!(store
@@ -3304,9 +3322,7 @@ mod tests {
         fs::create_dir_all(&archive).unwrap();
         fs::write(brain.join("image.png"), b"attachment").unwrap();
         fs::write(archive.join(format!("{TARGET}.protected.json")), "{}").unwrap();
-        let result = clean(&root, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
-            Ok(())
-        });
+        let result = clean(&root, CLI_INDEX, &[TARGET]);
         assert!(result.unwrap_err().to_string().contains("archived session"));
         assert_eq!(fs::read(brain.join("image.png")).unwrap(), b"attachment");
     }
@@ -3323,7 +3339,7 @@ mod tests {
             "antigravity-cli/sidecar_data/usage-monitor/panel/data/session-migration-backups/archived-sources/desktop",
         );
 
-        let error = clean(
+        let error = clean_with_client_check(
             &desktop,
             DESKTOP_INDEX,
             &[TARGET],
@@ -3368,14 +3384,7 @@ mod tests {
         )
         .unwrap();
 
-        clean(
-            &desktop,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(&desktop, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(!desktop.join("brain").join(TARGET).exists());
         assert!(!desktop
             .join("conversations")
@@ -3391,14 +3400,7 @@ mod tests {
         for suffix in [".db", ".db-wal", ".db-shm", ".db-journal"] {
             fs::remove_file(root.join("conversations").join(format!("{TARGET}{suffix}"))).unwrap();
         }
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert_rows(root, &[FORK]);
         assert!(!root.join("brain").join(NESTED).exists());
         assert!(!root
@@ -3445,14 +3447,7 @@ mod tests {
             .windows(NESTED.len())
             .any(|bytes| bytes == NESTED.as_bytes()));
         assert!(root.join(LOCK).is_file());
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[TARGET]).unwrap();
     }
 
     #[test]
@@ -3461,7 +3456,7 @@ mod tests {
         let root = temp.path();
         let proto = fs::read(root.join(DESKTOP_INDEX)).unwrap();
         let checks = Cell::new(0);
-        let error = clean(
+        let error = clean_with_client_check(
             root,
             DESKTOP_INDEX,
             &[TARGET],
@@ -3514,14 +3509,7 @@ mod tests {
         let temp = store();
         let root = temp.path();
         fs::write(root.join(DESKTOP_INDEX), [10, 255]).unwrap();
-        assert!(clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(())
-        )
-        .is_err());
+        assert!(clean(root, DESKTOP_INDEX, &[TARGET]).is_err());
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert!(root.join("brain").join(TARGET).is_dir());
     }
@@ -3557,14 +3545,7 @@ mod tests {
         let recents = serde_json::json!({"/selected": LOWER, "/kept": FORK});
         fs::write(root.join(METADATA), metadata.to_string()).unwrap();
         fs::write(root.join(RECENTS), recents.to_string()).unwrap();
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[UPPER],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[UPPER]).unwrap();
 
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert_eq!(fs::read(root.join(DESKTOP_INDEX)).unwrap(), kept_proto);
@@ -3595,7 +3576,7 @@ mod tests {
                 rows: &[LOWER],
                 explicit: &[LOWER],
                 index_only: &BTreeSet::from([LOWER.to_owned()]),
-                approved: &BTreeSet::new(),
+                approved: &BTreeSet::from([LOWER.to_owned()]),
                 declined: &BTreeSet::new(),
                 protected_roots: None,
             },
@@ -3610,58 +3591,42 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_preserves_case_ambiguous_full_records_even_if_both_spellings_are_selected() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+    fn cleanup_rejects_dual_case_selection_with_one_or_both_spellings_on_disk() {
         let lower = "abcdefab-0000-4000-8000-000000000001";
         let upper = lower.to_ascii_uppercase();
-        write_conversations(root, &[lower]);
-        let pb = root.join(format!("conversations/{upper}.pb"));
-        fs::write(&pb, b"different session artifact").unwrap();
-        let index = summary_entry(lower, false);
-        fs::write(root.join(CLI_INDEX), &index).unwrap();
+        for with_upper_artifact in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            write_conversations(root, &[lower]);
+            let dir = root.join("conversations");
+            let mut expected_names = BTreeSet::from([format!("{lower}.db")]);
+            let pb = format!("{upper}.pb");
+            if with_upper_artifact {
+                fs::write(dir.join(&pb), b"different session artifact").unwrap();
+                expected_names.insert(pb.clone());
+            }
+            let index = summary_entry(lower, false);
+            fs::write(root.join(CLI_INDEX), &index).unwrap();
 
-        assert!(clean(
-            root,
-            CLI_INDEX,
-            &[lower, &upper],
-            Default::default(),
-            || Ok(())
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("different ID spelling"));
-        assert!(root.join(format!("conversations/{lower}.db")).is_file());
-        assert_eq!(fs::read(&pb).unwrap(), b"different session artifact");
-        assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
-    }
-
-    #[test]
-    fn cleanup_rejects_dual_case_selection_with_single_artifact_without_renaming() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let lower = "abcdefab-0000-4000-8000-000000000001";
-        let upper = lower.to_ascii_uppercase();
-        write_conversations(root, &[lower]);
-        let index = summary_entry(lower, false);
-        fs::write(root.join(CLI_INDEX), &index).unwrap();
-
-        assert!(clean(
-            root,
-            CLI_INDEX,
-            &[lower, &upper],
-            Default::default(),
-            || Ok(())
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("different ID spelling"));
-        let names: Vec<_> = fs::read_dir(root.join("conversations"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, [format!("{lower}.db")]);
-        assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
+            let error = clean(root, CLI_INDEX, &[lower, &upper]).unwrap_err();
+            assert!(
+                error.to_string().contains("different ID spelling"),
+                "{error}"
+            );
+            let names: BTreeSet<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            assert_eq!(names, expected_names);
+            assert!(dir.join(format!("{lower}.db")).is_file());
+            if with_upper_artifact {
+                assert_eq!(
+                    fs::read(dir.join(pb)).unwrap(),
+                    b"different session artifact"
+                );
+            }
+            assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
+        }
     }
 
     #[test]
@@ -3677,7 +3642,7 @@ mod tests {
             let path = dir.join(&filename);
             fs::write(&path, b"keep").unwrap();
             for ids in [vec![lower], vec![lower, &upper]] {
-                let result = clean(root, CLI_INDEX, &ids, Default::default(), || Ok(()));
+                let result = clean(root, CLI_INDEX, &ids);
                 if dir
                     .join(format!("{upper}.{}", suffix.to_ascii_lowercase()))
                     .exists()
@@ -3725,14 +3690,7 @@ mod tests {
                 rusqlite::params![bytes, NESTED],
             )
             .unwrap();
-            let error = clean(
-                root,
-                DESKTOP_INDEX,
-                &[TARGET],
-                Default::default(),
-                || Ok(()),
-            )
-            .unwrap_err();
+            let error = clean(root, DESKTOP_INDEX, &[TARGET]).unwrap_err();
             assert!(error.to_string().contains("raw_summary"), "{error}");
             assert_rows(root, &[TARGET, FORK, NESTED]);
             assert_eq!(fs::read(&child).unwrap(), b"legacy session");
@@ -3743,14 +3701,7 @@ mod tests {
             rusqlite::params![[marker, vec![0x80]].concat(), NESTED],
         )
         .unwrap();
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET],
-            Default::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert_rows(root, &[FORK, NESTED]);
         assert_eq!(fs::read(child).unwrap(), b"legacy session");
     }
@@ -3778,14 +3729,7 @@ mod tests {
                 .any(|bytes| bytes == term.as_bytes())
         };
         assert!(contains("deletedsearchfixture"));
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(!contains("deletedsearchfixture"));
         assert!(contains("keptsearchfixture"));
         assert_rows(root, &[FORK]);
@@ -3819,11 +3763,8 @@ mod tests {
         }
         stage
             .write_receipt(&Receipt {
-                ids: ids.clone(),
-                selected_ids: BTreeSet::new(),
-                options: CleanOptions::default(),
-                local_done: false,
                 deleted_databases: stage.deleted_databases(),
+                ..receipt_fixture(ids)
             })
             .unwrap();
         stage.apply(&root, &replacements).unwrap();
@@ -3929,18 +3870,7 @@ mod tests {
         let orphan = insert_cursor(&db, &profile, FORK);
         insert_cursor(&db, &app, TARGET);
         write_conversations(&app, &[TARGET]);
-        clean(
-            &app,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions {
-                cc_switch: true,
-                usage_monitor: false,
-                app_cache: false,
-            },
-            || Ok(()),
-        )
-        .unwrap();
+        clean_with_options(&app, DESKTOP_INDEX, &[TARGET], CC_SWITCH_CLEANUP).unwrap();
         assert!(!replay_extras(home, &app, false).unwrap().is_empty());
         assert!(receipts(&app).unwrap().is_empty());
         assert!(fs::read(app.join(SYNC_PENDING)).unwrap().is_empty());
@@ -3987,18 +3917,7 @@ mod tests {
         let db = sync_db(home);
         let selected = insert_cursor(&db, &cli, TARGET);
         let orphan = insert_cursor(&db, &cli, FORK);
-        clean(
-            &cli,
-            CLI_INDEX,
-            &[TARGET],
-            CleanOptions {
-                cc_switch: true,
-                usage_monitor: false,
-                app_cache: true,
-            },
-            || Ok(()),
-        )
-        .unwrap();
+        clean_with_options(&cli, CLI_INDEX, &[TARGET], CC_SWITCH_AND_APP_CACHE_CLEANUP).unwrap();
         let remaining = history(&[]) + &unrelated;
         assert_eq!(fs::read_to_string(&history_path).unwrap(), remaining);
 
@@ -4031,18 +3950,7 @@ mod tests {
         let home = temp.path();
         let app = home.join(".gemini/antigravity");
         write_conversations(&app, &[TARGET, FORK]);
-        clean(
-            &app,
-            DESKTOP_INDEX,
-            &[TARGET, FORK],
-            CleanOptions {
-                cc_switch: true,
-                usage_monitor: false,
-                app_cache: false,
-            },
-            || Ok(()),
-        )
-        .unwrap();
+        clean_with_options(&app, DESKTOP_INDEX, &[TARGET, FORK], CC_SWITCH_CLEANUP).unwrap();
 
         let state = home.join(APP_DATA).join("app_storage.json");
         fs::create_dir_all(state.parent().unwrap()).unwrap();
@@ -4090,24 +3998,12 @@ mod tests {
         fs::write(&ledger, saved.to_string()).unwrap();
         let db = sync_db(home);
         let app_cursor = insert_cursor(&db, &app, TARGET);
-        clean(
-            &app,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(&app, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(replay_extras(home, &app, false).unwrap().is_empty());
         assert!(fs::read_to_string(&ledger).unwrap().contains(TARGET));
         assert!(cache.is_dir());
         assert_eq!(sync_rows(&db), [app_cursor]);
-        let options = CleanOptions {
-            cc_switch: true,
-            usage_monitor: false,
-            app_cache: true,
-        };
-        clean(&cli, CLI_INDEX, &[TARGET], options, || Ok(())).unwrap();
+        clean_with_options(&cli, CLI_INDEX, &[TARGET], CC_SWITCH_AND_APP_CACHE_CLEANUP).unwrap();
         insert_cursor(&db, &cli, TARGET);
         let deferred = super::replay_extras(home, &cli, true, || Ok(false)).unwrap();
         assert!(deferred.cc_switch_verification_pending && deferred.warnings.is_empty());
@@ -4143,8 +4039,7 @@ mod tests {
             "buckets":[{"day":"2026-11-19","model":"m","client":"app","steps":1}]
         }}, "deleted":[]});
         fs::write(&ledger, saved.to_string()).unwrap();
-        let options = CleanOptions::default();
-        clean(&app, DESKTOP_INDEX, &[TARGET], options, || Ok(())).unwrap();
+        clean(&app, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(replay_extras(home, &app, false).unwrap().is_empty());
         let read =
             || serde_json::from_slice::<serde_json::Value>(&fs::read(&ledger).unwrap()).unwrap();
@@ -4161,12 +4056,12 @@ mod tests {
 
         fs::create_dir_all(&profile).unwrap();
         fs::write(profile.join(CLI_INDEX), summary_entry(TARGET, false)).unwrap();
-        clean(&profile, CLI_INDEX, &[TARGET], options, || Ok(())).unwrap();
+        clean(&profile, CLI_INDEX, &[TARGET]).unwrap();
         assert!(replay_extras(home, &profile, false).unwrap().is_empty());
         assert_eq!(read(), saved);
 
         fs::rename(offline.join("conversations"), profile.join("conversations")).unwrap();
-        clean(&profile, CLI_INDEX, &[TARGET], options, || Ok(())).unwrap();
+        clean(&profile, CLI_INDEX, &[TARGET]).unwrap();
         assert!(replay_extras(home, &profile, false).unwrap().is_empty());
         let folded = read();
         assert!(folded["sessions"].get(TARGET).is_none());
@@ -4179,16 +4074,14 @@ mod tests {
         let home = temp.path();
         let app = home.join(".gemini/antigravity");
         write_conversations(&app, &[TARGET]);
-        clean(
+        clean_with_options(
             &app,
             DESKTOP_INDEX,
             &[TARGET],
             CleanOptions {
-                cc_switch: false,
-                usage_monitor: false,
                 app_cache: true,
+                ..Default::default()
             },
-            || Ok(()),
         )
         .unwrap();
         let cache = home.join(APP_DATA).join("Cache");
@@ -4347,13 +4240,7 @@ mod tests {
         fs::create_dir(&active).unwrap();
         fs::write(active.join(PLAN), br#"{"has_index":false,"files":[]}"#).unwrap();
         fs::write(active.join("committed"), []).unwrap();
-        let receipt = Receipt {
-            local_done: false,
-            ids: BTreeSet::from([TARGET.to_owned()]),
-            deleted_databases: BTreeSet::new(),
-            selected_ids: BTreeSet::new(),
-            options: CleanOptions::default(),
-        };
+        let receipt = receipt_fixture(BTreeSet::from([TARGET.to_owned()]));
         Stage::load(&active)
             .unwrap()
             .write_receipt(&receipt)
@@ -4388,7 +4275,7 @@ mod tests {
         let mut updated = fs::read(&path).unwrap();
         updated.extend(summary_entry("00000000-0000-4000-8000-000000000004", false));
         let checks = Cell::new(0);
-        let error = clean(
+        let error = clean_with_client_check(
             root,
             DESKTOP_INDEX,
             &[TARGET],
@@ -4419,7 +4306,7 @@ mod tests {
         fs::write(&event, sidecar_event(TARGET, "", 0)).unwrap();
         let updated = sidecar_event(FORK, "", 0);
         let checks = Cell::new(0);
-        let error = clean(
+        let error = clean_with_client_check(
             root,
             DESKTOP_INDEX,
             &[TARGET],
@@ -4448,15 +4335,16 @@ mod tests {
         let index = summary_entry(TARGET, false);
         fs::write(root.join(CLI_INDEX), &index).unwrap();
         let checks = Cell::new(0);
-        let error = clean(root, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
-            checks.set(checks.get() + 1);
-            if checks.get() == 3 {
-                let database = Connection::open(root.join(INDEX_DB))?;
-                database.execute("CREATE TABLE concurrent_write (message TEXT)", [])?;
-            }
-            Ok(())
-        })
-        .unwrap_err();
+        let error =
+            clean_with_client_check(root, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 {
+                    let database = Connection::open(root.join(INDEX_DB))?;
+                    database.execute("CREATE TABLE concurrent_write (message TEXT)", [])?;
+                }
+                Ok(())
+            })
+            .unwrap_err();
         assert!(error.to_string().contains("Summary database appeared"));
         assert!(root.join(INDEX_DB).is_file());
         assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
@@ -4526,7 +4414,7 @@ mod tests {
         let retired = root.join("retired-summary.db");
         let original_index = fs::read(root.join(DESKTOP_INDEX)).unwrap();
         let checks = Cell::new(0);
-        let error = clean(
+        let error = clean_with_client_check(
             root,
             DESKTOP_INDEX,
             &[TARGET],
@@ -4574,19 +4462,9 @@ mod tests {
                 .any(|session| session.session_id == TARGET)
         };
         assert!(target_present(CLI) && target_present(DESKTOP));
-        clean(&cli, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
-            Ok(())
-        })
-        .unwrap();
+        clean(&cli, CLI_INDEX, &[TARGET]).unwrap();
         assert!(!target_present(CLI) && target_present(DESKTOP));
-        clean(
-            &desktop,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(&desktop, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(!target_present(CLI) && !target_present(DESKTOP));
     }
 
@@ -5008,14 +4886,7 @@ mod tests {
     fn cleans_several_sessions_in_one_pass() {
         let temp = store();
         let root = temp.path();
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET, FORK],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[TARGET, FORK]).unwrap();
         assert_rows(root, &[]);
         assert!(fs::read(root.join(DESKTOP_INDEX)).unwrap().is_empty());
         assert_eq!(
@@ -5204,14 +5075,7 @@ mod tests {
         )
         .unwrap();
 
-        clean(
-            root,
-            DESKTOP_INDEX,
-            &[TARGET, MIXED],
-            CleanOptions::default(),
-            || Ok(()),
-        )
-        .unwrap();
+        clean(root, DESKTOP_INDEX, &[TARGET, MIXED]).unwrap();
         let mut kept: Vec<_> = fs::read_dir(&events)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -5249,7 +5113,7 @@ mod tests {
         let quota = data.join("cli-status-snapshot.json");
         fs::write(&quota, b"unchanged quota snapshot").unwrap();
 
-        clean(
+        clean_with_options(
             &cli,
             CLI_INDEX,
             &[TARGET],
@@ -5257,7 +5121,6 @@ mod tests {
                 usage_monitor: true,
                 ..Default::default()
             },
-            || Ok(()),
         )
         .unwrap();
         assert_eq!(
@@ -5311,7 +5174,7 @@ mod tests {
         let home = temp.path();
         let cli = home.join(".gemini/antigravity-cli");
         write_conversations(&cli, &[TARGET]);
-        clean(
+        clean_with_options(
             &cli,
             CLI_INDEX,
             &[TARGET],
@@ -5319,7 +5182,6 @@ mod tests {
                 usage_monitor: true,
                 ..Default::default()
             },
-            || Ok(()),
         )
         .unwrap();
 
@@ -5514,7 +5376,7 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert!(rows[0].session_id == TARGET && rows[0].index_only);
 
-            clean(&root, index, &[TARGET], CleanOptions::default(), || Ok(())).unwrap();
+            clean(&root, index, &[TARGET]).unwrap();
             assert!(scan(home.path(), provider).unwrap().is_empty());
             fs::write(root.join(index), [10, 255]).unwrap();
             assert!(scan(home.path(), provider).unwrap().is_empty());
@@ -5578,9 +5440,8 @@ mod tests {
         let preview = magpie_probes::preview(root.clone()).unwrap();
         assert_eq!(preview.ids, [TARGET]);
 
-        let write_during_staging = Cell::new(false);
         let writer = fs::OpenOptions::new().append(true).open(&empty).unwrap();
-        let attempt = || {
+        let attempt = |write_during_staging| {
             let checks = Cell::new(0);
             super::clean(
                 &root,
@@ -5597,7 +5458,7 @@ mod tests {
                 Scope::MagpieProbes,
                 || {
                     checks.set(checks.get() + 1);
-                    if write_during_staging.get() && checks.get() == 3 {
+                    if write_during_staging && checks.get() == 3 {
                         (&writer).write_all(b"late data")?;
                     }
                     Ok(())
@@ -5613,7 +5474,7 @@ mod tests {
                 .unwrap();
         };
         update(1);
-        assert!(attempt().is_err() && empty.exists());
+        assert!(attempt(false).is_err() && empty.exists());
         update(0);
         let history_path = root.join(HISTORY);
         let original_history = fs::read(&history_path).unwrap();
@@ -5623,12 +5484,11 @@ mod tests {
             format!("{{\"conversationId\":\"{escaped_target}\"}}\n"),
         )
         .unwrap();
-        assert!(attempt().is_err() && empty.exists());
+        assert!(attempt(false).is_err() && empty.exists());
         fs::write(&history_path, original_history).unwrap();
 
         let original_db = fs::read(&empty).unwrap();
-        write_during_staging.set(true);
-        assert!(attempt()
+        assert!(attempt(true)
             .unwrap_err()
             .to_string()
             .contains("Magpie probe changed"));
@@ -5637,8 +5497,7 @@ mod tests {
             [original_db.as_slice(), b"late data"].concat()
         );
         fs::write(&empty, original_db).unwrap();
-        write_during_staging.set(false);
-        attempt().unwrap();
+        attempt(false).unwrap();
 
         assert!(!empty.exists() && real.exists());
         assert_eq!(store_index_ids(&root, CLI, None).unwrap().len(), 3);
@@ -5662,18 +5521,7 @@ mod tests {
         let kept = history(&[]);
         fs::write(&history_path, format!("{torn_target}{kept}")).unwrap();
 
-        clean(
-            &cli,
-            CLI_INDEX,
-            &[TARGET],
-            CleanOptions {
-                cc_switch: false,
-                usage_monitor: false,
-                app_cache: false,
-            },
-            || Ok(()),
-        )
-        .unwrap();
+        clean(&cli, CLI_INDEX, &[TARGET]).unwrap();
 
         assert_eq!(fs::read_to_string(&history_path).unwrap(), kept);
         assert!(replay_extras(home, &cli, false).unwrap().is_empty());
@@ -5699,18 +5547,7 @@ mod tests {
         );
         fs::write(&history_path, format!("{}{other_torn}", history(&[TARGET]))).unwrap();
 
-        clean(
-            &cli,
-            CLI_INDEX,
-            &[TARGET],
-            CleanOptions {
-                cc_switch: false,
-                usage_monitor: false,
-                app_cache: false,
-            },
-            || Ok(()),
-        )
-        .unwrap();
+        clean(&cli, CLI_INDEX, &[TARGET]).unwrap();
 
         assert_eq!(
             fs::read_to_string(&history_path).unwrap(),
@@ -5740,10 +5577,7 @@ mod tests {
         let path = cli.join(HISTORY);
         let torn = format!(r#"{{"display":"Review {TARGET}","#);
         fs::write(&path, history(&[TARGET]) + &torn).unwrap();
-        clean(&cli, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
-            Ok(())
-        })
-        .unwrap();
+        clean(&cli, CLI_INDEX, &[TARGET]).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), history(&[]) + &torn);
         assert!(replay_extras(home, &cli, false)
             .unwrap()
@@ -5792,7 +5626,7 @@ mod tests {
             .read_to_string(&mut saved)
             .unwrap();
         assert_eq!(saved, row);
-        clean(&cli, CLI_INDEX, &[id], CleanOptions::default(), || Ok(())).unwrap();
+        clean(&cli, CLI_INDEX, &[id]).unwrap();
         assert_eq!(fs::read_to_string(cli.join(HISTORY)).unwrap(), other);
     }
 
@@ -5858,20 +5692,7 @@ mod tests {
         for conflict in [0, 1] {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path();
-            fs::create_dir(root.join("conversations")).unwrap();
-            let [db, wal, ..] = conversation_db_artifacts(TARGET).map(|path| root.join(path));
-            let other = root.join(format!("conversations/{FORK}.db"));
-            for path in [&db, &wal, &other] {
-                fs::write(path, b"original").unwrap();
-            }
-            let stage = Stage::prepare(
-                root,
-                vec![db.clone(), wal.clone(), other.clone()],
-                &[],
-                false,
-            )
-            .unwrap();
-            stage.apply(root, &[]).unwrap();
+            let (stage, [db, wal, other]) = staged_database_with_unrelated_session(root);
             let paths = [&db, &wal];
             fs::write(paths[conflict], b"newer").unwrap();
 
@@ -5904,13 +5725,11 @@ mod tests {
         fs::create_dir_all(&cache).unwrap();
         let receipt = Receipt {
             local_done: true,
-            ids: BTreeSet::new(),
-            deleted_databases: BTreeSet::new(),
-            selected_ids: BTreeSet::new(),
             options: CleanOptions {
                 app_cache: true,
                 ..Default::default()
             },
+            ..receipt_fixture(BTreeSet::new())
         };
         let receipt_path = root.join(format!("{RECEIPT_PREFIX}abcdef"));
         serde_json::to_writer(File::create(&receipt_path).unwrap(), &receipt).unwrap();
@@ -5943,20 +5762,7 @@ mod tests {
     fn recovery_restages_wal_when_database_restore_fails_mid_group() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        fs::create_dir(root.join("conversations")).unwrap();
-        let [db, wal, ..] = conversation_db_artifacts(TARGET).map(|path| root.join(path));
-        let other = root.join(format!("conversations/{FORK}.db"));
-        for path in [&db, &wal, &other] {
-            fs::write(path, b"original").unwrap();
-        }
-        let stage = Stage::prepare(
-            root,
-            vec![db.clone(), wal.clone(), other.clone()],
-            &[],
-            false,
-        )
-        .unwrap();
-        stage.apply(root, &[]).unwrap();
+        let (stage, [db, wal, other]) = staged_database_with_unrelated_session(root);
 
         let error = stage
             .restore_with(root, |i| {
@@ -5979,6 +5785,12 @@ mod tests {
         for path in [&db, &wal] {
             assert_eq!(fs::read(path).unwrap(), b"original");
         }
+    }
+
+    fn staged_database_with_unrelated_session(root: &Path) -> (Stage, [PathBuf; 3]) {
+        let [db, wal, ..] = conversation_db_artifacts(TARGET).map(|path| root.join(path));
+        let other = root.join(format!("conversations/{FORK}.db"));
+        staged_fixture_files(root, [db, wal, other])
     }
 
     fn sqlite_wal_fixture(root: &Path) -> [PathBuf; 2] {
@@ -6011,9 +5823,13 @@ mod tests {
 
     fn staged_sqlite_wal(root: &Path) -> (Stage, [PathBuf; 2]) {
         let paths = sqlite_wal_fixture(root);
+        (stage_files(root, &paths), paths)
+    }
+
+    fn stage_files(root: &Path, paths: &[PathBuf]) -> Stage {
         let stage = Stage::prepare(root, paths.to_vec(), &[], false).unwrap();
         stage.apply(root, &[]).unwrap();
-        (stage, paths)
+        stage
     }
 
     fn publish_staged_database_file(stage: &Stage, root: &Path, i: usize, no_link: bool) {
@@ -6240,15 +6056,16 @@ mod tests {
     }
 
     fn staged_database(root: &Path) -> (Stage, [PathBuf; 3]) {
-        fs::create_dir(root.join("conversations")).unwrap();
         let [db, wal, shm, _] = conversation_db_artifacts(TARGET).map(|path| root.join(path));
-        let paths = [db, wal, shm];
+        staged_fixture_files(root, [db, wal, shm])
+    }
+
+    fn staged_fixture_files(root: &Path, paths: [PathBuf; 3]) -> (Stage, [PathBuf; 3]) {
+        fs::create_dir(root.join("conversations")).unwrap();
         for path in &paths {
             fs::write(path, b"original").unwrap();
         }
-        let stage = Stage::prepare(root, paths.to_vec(), &[], false).unwrap();
-        stage.apply(root, &[]).unwrap();
-        (stage, paths)
+        (stage_files(root, &paths), paths)
     }
 
     #[test]
@@ -6294,8 +6111,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let (stage, [db, wal, shm]) = staged_database(root);
-        stage.keep_database_backup(1, &stage.saved_file(1)).unwrap();
-        stage.restore_file(root, 1, &stage.plan.files[1]).unwrap();
+        publish_staged_database_file(&stage, root, 1, false);
         assert!(!stage.saved_file(1).exists());
         fs::write(&db, b"newer database").unwrap();
 
@@ -6366,8 +6182,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path();
             let (stage, [db, wal, shm]) = staged_database(root);
-            stage.keep_database_backup(1, &stage.saved_file(1)).unwrap();
-            stage.restore_file(root, 1, &stage.plan.files[1]).unwrap();
+            publish_staged_database_file(&stage, root, 1, false);
             fs::write(&db, b"newer database").unwrap();
 
             let result = stage.restage_database_file(root, 1, |live, capture| {

@@ -77,19 +77,20 @@ fn resolve_root(
 pub(super) fn preview(store: PathBuf) -> Result<MagpieProbePreview> {
     let _lock = store_read_lock(&store)?;
     require_idle_store(&store)?;
-    let mut ids = Vec::new();
-    if let Some(index) = checked_file(&store, INDEX_DB)? {
-        let candidates = probe_ids(&open_db(&index)?)?;
-        ids.extend(
-            without_history(&store, candidates)?
-                .into_iter()
-                .filter(|id| {
-                    require_matching_artifact_spelling(&store, &BTreeSet::from([id.clone()]))
-                        .is_ok()
-                        && require_empty_artifacts(&store, id).is_ok()
-                }),
-        );
-    }
+    let Some(index) = checked_file(&store, INDEX_DB)? else {
+        return Ok(MagpieProbePreview {
+            store,
+            ids: Vec::new(),
+        });
+    };
+    let candidates = probe_ids(&open_db(&index)?)?;
+    let ids = without_history(&store, candidates)?
+        .into_iter()
+        .filter(|id| {
+            require_matching_artifact_spelling(&store, &BTreeSet::from([id.clone()])).is_ok()
+                && require_empty_artifacts(&store, id).is_ok()
+        })
+        .collect();
     Ok(MagpieProbePreview { store, ids })
 }
 
@@ -249,12 +250,10 @@ mod tests {
     use super::*;
     use crate::commands::antigravity_clean::HISTORY;
 
-    #[test]
-    fn preview_and_deletion_respect_decoded_history_owners_and_fork_links() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let id = "aaaaaaaa-0000-4000-8000-000000000001";
-        let fork = "bbbbbbbb-0000-4000-8000-000000000002";
+    const PROBE: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const OTHER: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+
+    fn probe_summary(root: &Path) -> Connection {
         let db = Connection::open(root.join(INDEX_DB)).unwrap();
         db.execute_batch(
             "CREATE TABLE conversation_summaries (
@@ -267,64 +266,66 @@ mod tests {
         .unwrap();
         let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
         db.execute(
-            "INSERT INTO conversation_summaries (conversation_id,workspace_uris) VALUES (?1,?2)",
-            [id, &serde_json::json!([workspace.as_str()]).to_string()],
+            "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
+            [PROBE, &serde_json::json!([workspace.as_str()]).to_string()],
         )
         .unwrap();
-        let targets = BTreeSet::from([id.to_owned()]);
-        assert_eq!(preview(root.to_owned()).unwrap().ids, [id]);
-        let escaped = id.replace('a', r"\u0041");
+        db
+    }
+
+    fn session_database(root: &Path) -> Connection {
+        fs::create_dir(root.join("conversations")).unwrap();
+        let db = Connection::open(root.join(format!("conversations/{PROBE}.db"))).unwrap();
+        db.execute("CREATE TABLE steps (id INTEGER)", []).unwrap();
+        db
+    }
+
+    fn assert_eligible(root: &Path, summary: &Connection, eligible: bool) {
+        let ids = preview(root.to_owned()).unwrap().ids;
+        let expected: &[&str] = if eligible { &[PROBE] } else { &[] };
+        assert_eq!(ids, expected);
+        let result = require_probes(root, summary, &BTreeSet::from([PROBE.to_owned()]));
+        assert_eq!(result.is_ok(), eligible, "{result:?}");
+    }
+
+    #[test]
+    fn preview_and_deletion_respect_decoded_history_owners_and_fork_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let db = probe_summary(root);
+        assert_eligible(root, &db, true);
+        let escaped = PROBE.replace('a', r"\u0041");
         fs::write(
             root.join(HISTORY),
             format!(r#"{{"conversationId":"{escaped}","display":"keep me"}}"#),
         )
         .unwrap();
-        assert!(require_probes(root, &db, &targets).is_err());
-        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
+        assert_eligible(root, &db, false);
 
         fs::write(
             root.join(HISTORY),
-            format!(r#"{{"conversationId":"{fork}","display":"mentions {id}"}}"#),
+            format!(r#"{{"conversationId":"{OTHER}","display":"mentions {PROBE}"}}"#),
         )
         .unwrap();
-        require_probes(root, &db, &targets).unwrap();
+        assert_eligible(root, &db, true);
         db.execute("INSERT INTO conversation_summaries (conversation_id,parent_conversation_id) VALUES (?1,?2)",
-            [fork, &id.to_ascii_uppercase()]).unwrap();
-        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
-        assert!(require_probes(root, &db, &targets).is_err());
+            [OTHER, &PROBE.to_ascii_uppercase()]).unwrap();
+        assert_eligible(root, &db, false);
     }
 
     #[test]
     fn preview_and_recheck_reject_duplicate_rows_parent_links_and_unrecognized_session_data() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let id = "aaaaaaaa-0000-4000-8000-000000000001";
-        let db = Connection::open(root.join(INDEX_DB)).unwrap();
-        db.execute_batch(
-            "CREATE TABLE conversation_summaries (
-                conversation_id TEXT, workspace_uris TEXT, step_count INTEGER DEFAULT 0,
-                last_user_input_step_index INTEGER DEFAULT -1, title TEXT DEFAULT '',
-                preview TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0,
-                parent_conversation_id TEXT DEFAULT ''
-             );
-             CREATE TABLE conversation_parents (conversation_id TEXT, parent_id TEXT);",
-        )
-        .unwrap();
-        let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
-        let workspace = serde_json::json!([workspace.as_str()]).to_string();
+        let db = probe_summary(root);
         db.execute(
-            "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
-            [id, &workspace],
+            "CREATE TABLE conversation_parents (conversation_id TEXT, parent_id TEXT);",
+            [],
         )
         .unwrap();
-        let check = |eligible: bool| {
-            let ids = preview(root.to_owned()).unwrap().ids;
-            assert_eq!(ids, if eligible { vec![id] } else { Vec::new() });
-            let target = BTreeSet::from([id.to_owned()]);
-            assert_eq!(require_probes(root, &db, &target).is_ok(), eligible);
-        };
+        let check = |eligible| assert_eligible(root, &db, eligible);
         check(true);
-        for copy in [id.to_owned(), id.to_ascii_uppercase()] {
+        for copy in [PROBE.to_owned(), PROBE.to_ascii_uppercase()] {
             db.execute(
                 "INSERT INTO conversation_summaries (conversation_id, step_count) VALUES (?1, 1)",
                 [copy],
@@ -339,10 +340,7 @@ mod tests {
         }
         db.execute(
             "INSERT INTO conversation_parents VALUES (?1, ?2)",
-            [
-                "bbbbbbbb-0000-4000-8000-000000000002",
-                &id.to_ascii_uppercase(),
-            ],
+            [OTHER, &PROBE.to_ascii_uppercase()],
         )
         .unwrap();
         check(false);
@@ -352,8 +350,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let forked_from = "bbbbbbbb-0000-4000-8000-000000000002";
-        let marker = [&[194, 1, 36], forked_from.as_bytes()].concat();
+        let marker = [&[194, 1, 36], OTHER.as_bytes()].concat();
         db.execute(
             "UPDATE conversation_summaries SET raw_summary = ?1",
             [marker],
@@ -369,10 +366,9 @@ mod tests {
         db.execute("UPDATE conversation_summaries SET raw_summary = NULL", [])
             .unwrap();
 
-        fs::create_dir(root.join("conversations")).unwrap();
-        let session = Connection::open(root.join(format!("conversations/{id}.db"))).unwrap();
+        let session = session_database(root);
         session
-            .execute_batch("CREATE TABLE steps (id INTEGER); CREATE TABLE newer_data (body TEXT);")
+            .execute("CREATE TABLE newer_data (body TEXT)", [])
             .unwrap();
         check(true);
         session
@@ -385,56 +381,29 @@ mod tests {
     fn preview_and_recheck_preserve_probes_marked_as_forks_in_session_database() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let id = "aaaaaaaa-0000-4000-8000-000000000001";
-        let db = Connection::open(root.join(INDEX_DB)).unwrap();
-        db.execute_batch(
-            "CREATE TABLE conversation_summaries (
-                conversation_id TEXT, workspace_uris TEXT, step_count INTEGER DEFAULT 0,
-                last_user_input_step_index INTEGER DEFAULT -1, title TEXT DEFAULT '',
-                preview TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0,
-                parent_conversation_id TEXT DEFAULT ''
-             )",
-        )
-        .unwrap();
-        let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
-        let workspace = serde_json::json!([workspace.as_str()]).to_string();
-        db.execute(
-            "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
-            [id, &workspace],
-        )
-        .unwrap();
-        fs::create_dir(root.join("conversations")).unwrap();
-        let session = Connection::open(root.join(format!("conversations/{id}.db"))).unwrap();
-        session
-            .execute_batch(
-                "CREATE TABLE steps (id INTEGER);
-                 CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB);",
-            )
-            .unwrap();
-        let target = BTreeSet::from([id.to_owned()]);
-        assert_eq!(preview(root.to_owned()).unwrap().ids, [id]);
-        require_probes(root, &db, &target).unwrap();
-
+        let db = probe_summary(root);
+        let session = session_database(root);
         session
             .execute(
-                "INSERT INTO trajectory_metadata_blob VALUES ('main', X'80')",
+                "CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)",
                 [],
             )
             .unwrap();
-        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
-        assert!(require_probes(root, &db, &target).is_err());
-        session
-            .execute("DELETE FROM trajectory_metadata_blob", [])
-            .unwrap();
+        assert_eligible(root, &db, true);
 
-        session
-            .execute(
-                "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
-                [vec![120u8, 1]],
-            )
-            .unwrap();
-        assert!(preview(root.to_owned()).unwrap().ids.is_empty());
-        assert!(require_probes(root, &db, &target).is_err());
+        // Truncated metadata and a valid fork marker each disqualify the probe
+        for marker in [&[0x80u8][..], &[120u8, 1]] {
+            session
+                .execute(
+                    "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+                    [marker],
+                )
+                .unwrap();
+            assert_eligible(root, &db, false);
+            session
+                .execute("DELETE FROM trajectory_metadata_blob", [])
+                .unwrap();
+        }
     }
 
     #[test]

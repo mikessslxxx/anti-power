@@ -486,16 +486,12 @@ struct Sources {
 
 impl Sources {
     fn missing(&self, id: &str, record: &Value, ledger_match: bool, archived: bool) -> bool {
-        if self.live.contains(id) || !record.is_object() {
-            return false;
-        }
-        let known_source = match record.get("appSource") {
-            Some(Value::String(source)) if source == "cli" => self.cli,
-            Some(Value::String(source)) if source == "standalone" => self.app,
-            None => self.app || self.cli,
-            Some(Value::String(source)) if source.is_empty() => self.app || self.cli,
+        let known_source = match record.get("appSource").map(Value::as_str) {
+            Some(Some("cli")) => self.cli,
+            Some(Some("standalone")) => self.app,
+            None | Some(Some("")) => self.app || self.cli,
             // "ide" also covers out-of-scope IDE stores, so clean only selected IDs
-            Some(Value::String(source)) if source == "ide" && self.selected.contains(id) => false,
+            Some(Some("ide")) if self.selected.contains(id) => false,
             _ => return false,
         };
         if let Some(dirs) = record.get("localStoreDirs") {
@@ -573,9 +569,12 @@ fn clean_records(
     let mut damaged = Vec::new();
     for (key, row) in records.iter().filter(|(key, _)| valid_id(key)) {
         let id = key.to_ascii_lowercase();
+        if sources.live.contains(&id) {
+            continue;
+        }
         let ledger_match = ledger_ids.contains(&id);
         if !row.is_object() {
-            if !sources.live.contains(&id) && (sources.deleted.contains(&id) || ledger_match) {
+            if sources.deleted.contains(&id) || ledger_match {
                 damaged.push(key.clone());
             }
             continue;
@@ -802,6 +801,28 @@ mod tests {
     const GONE: &str = "03c99748-3260-4cd8-bc4f-0dc527ac4101";
     const LIVE: &str = "aac8ef39-9b48-4f89-a778-39df18634944";
 
+    fn panel_data(root: &Path) -> PathBuf {
+        let data = root.join(PANEL_DATA_DIRS[0]);
+        fs::create_dir_all(&data).unwrap();
+        data
+    }
+
+    fn read_cache(path: &Path) -> Value {
+        serde_json::from_reader(fs::File::open(path).unwrap()).unwrap()
+    }
+
+    fn open_test_ledger(path: &Path) -> Connection {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO ledger_meta VALUES ('schema_version', '1');
+             CREATE TABLE conversations (cascade_id TEXT PRIMARY KEY, is_archived INTEGER, meta_json TEXT);
+             CREATE TABLE steps (cascade_id TEXT, pos INTEGER, accounting_json TEXT, detail_json TEXT);",
+        )
+        .unwrap();
+        db
+    }
+
     fn fixture() -> (Value, Value) {
         let usage = json!({"accountName":"test", "createdAtMs":1794124800000_i64,
             "modelKey":"gemini-4-carbon-high", "inputTokens":70_000, "cacheReadTokens":20_000,
@@ -818,7 +839,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn refuses_linked_migration_markers_and_protects_moved_attachments() {
+    fn rejects_linked_migration_markers_and_detects_new_ones() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join(".gemini");
         let root = base.join("antigravity-cli");
@@ -955,8 +976,7 @@ mod tests {
         let home = temp.path();
         let cli = home.join(".gemini/antigravity-cli");
         fs::create_dir_all(cli.join("conversations")).unwrap();
-        let data = cli.join(PANEL_DATA_DIRS[0]);
-        fs::create_dir_all(&data).unwrap();
+        let data = panel_data(&cli);
         let (mut row, _) = fixture();
         for name in [CACHE, BACKUP] {
             fs::write(data.join(name), json!({GONE:row}).to_string()).unwrap();
@@ -968,8 +988,7 @@ mod tests {
         assert_eq!(fs::read(data.join(LEDGER)).unwrap(), b"bad ledger");
         assert!(redact(&mut row));
         for name in [CACHE, BACKUP] {
-            let cache: Value = serde_json::from_slice(&fs::read(data.join(name)).unwrap()).unwrap();
-            assert_eq!(cache[GONE], row);
+            assert_eq!(read_cache(&data.join(name))[GONE], row);
         }
     }
 
@@ -978,9 +997,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let cli = home.join(".gemini/antigravity-cli");
-        let data = cli.join(PANEL_DATA_DIRS[0]);
-        fs::create_dir_all(&data).unwrap();
-        let file = data.join(CACHE);
+        let file = panel_data(&cli).join(CACHE);
         let (mut row, _) = fixture();
         row["localStoreDirs"] = json!([cli.join("conversations")]);
         row["steps"]
@@ -1000,7 +1017,7 @@ mod tests {
 
         let error = retry().err().unwrap().to_string();
         assert!(error.contains(GONE) && error.contains(LIVE));
-        let after: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let after = read_cache(&file);
         assert_eq!(after[GONE]["title"], DELETED);
         assert_eq!(after[GONE]["steps"][0]["inputTokens"], 70_000);
         assert!(after[GONE]["steps"][0].get("turnPrompt").is_none());
@@ -1026,14 +1043,7 @@ mod tests {
     fn rolls_back_without_a_valid_ledger_epoch_and_retries_after_repair() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().canonicalize().unwrap().join(LEDGER);
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO ledger_meta VALUES ('schema_version', '1');
-             CREATE TABLE conversations (cascade_id TEXT PRIMARY KEY, is_archived INTEGER, meta_json TEXT);
-             CREATE TABLE steps (cascade_id TEXT, accounting_json TEXT, detail_json TEXT);",
-        )
-        .unwrap();
+        let db = open_test_ledger(&path);
         let meta = json!({"title":"private title", "appSource":"cli"}).to_string();
         let detail = json!({"userPrompt":"private prompt", "ttftSec":2}).to_string();
         db.execute(
@@ -1042,7 +1052,7 @@ mod tests {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO steps VALUES (?1, '[19]', ?2)",
+            "INSERT INTO steps VALUES (?1, 0, '[19]', ?2)",
             params![GONE, detail],
         )
         .unwrap();
@@ -1058,16 +1068,21 @@ mod tests {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             ).unwrap()
         };
-        assert!(retry().err().unwrap().to_string().contains("ledger epoch"));
-        assert_eq!(read(), (meta.clone(), "[19]".into(), detail.clone()));
-        for value in ["damaged", "9223372036854775807"] {
-            db.execute(
-                "INSERT OR REPLACE INTO ledger_meta VALUES (?1, ?2)",
-                [EPOCH_KEY, value],
-            )
-            .unwrap();
-            assert!(retry().err().unwrap().to_string().contains("ledger epoch"));
-            assert_eq!(read(), (meta.clone(), "[19]".into(), detail.clone()));
+        let original = (meta, "[19]".into(), detail);
+        for value in [None, Some("damaged"), Some("9223372036854775807")] {
+            if let Some(value) = value {
+                db.execute(
+                    "INSERT OR REPLACE INTO ledger_meta VALUES (?1, ?2)",
+                    [EPOCH_KEY, value],
+                )
+                .unwrap();
+            }
+            let error = retry().err().unwrap();
+            assert!(
+                error.to_string().contains("ledger epoch"),
+                "{value:?}: {error}"
+            );
+            assert_eq!(read(), original, "{value:?}");
         }
 
         db.execute(
@@ -1100,10 +1115,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let cli = home.join(".gemini/antigravity-cli");
-        let data = cli.join(PANEL_DATA_DIRS[0]);
         fs::create_dir_all(cli.join("conversations")).unwrap();
-        fs::create_dir_all(&data).unwrap();
-        let db = Connection::open(data.join(LEDGER)).unwrap();
+        let data = panel_data(&cli);
+        let db = open_test_ledger(&data.join(LEDGER));
         let (mut row, _) = fixture();
         row.as_object_mut().unwrap().remove("diskMtimeMs");
         let mut unknown = row.clone();
@@ -1111,13 +1125,8 @@ mod tests {
         unknown["diskMtimeMs"] = 1.into();
         let bad_meta = r#"{"appSource":"cli","#;
         let bad_detail = r#"{"turnPrompt":"private","#;
-        db.execute_batch(
-            "CREATE TABLE ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO ledger_meta VALUES ('schema_version', '1'), ('ledger_epoch', '1');
-             CREATE TABLE conversations (cascade_id TEXT PRIMARY KEY, is_archived INTEGER, meta_json TEXT);
-             CREATE TABLE steps (cascade_id TEXT, pos INTEGER, accounting_json TEXT, detail_json TEXT);",
-        )
-        .unwrap();
+        db.execute("INSERT INTO ledger_meta VALUES (?1, '1')", [EPOCH_KEY])
+            .unwrap();
         for (id, meta) in [(GONE, row.to_string()), (LIVE, bad_meta.to_owned())] {
             db.execute(
                 "INSERT INTO conversations VALUES (?1, 1, ?2)",
@@ -1142,7 +1151,7 @@ mod tests {
         assert!(error.contains(&format!("invalid session metadata for {LIVE}")));
         assert!(error.contains(&format!("invalid step details for {GONE}")));
         for name in [CACHE, BACKUP] {
-            let after: Value = serde_json::from_slice(&fs::read(data.join(name)).unwrap()).unwrap();
+            let after = read_cache(&data.join(name));
             assert_eq!(after[GONE]["title"], DELETED);
             assert!(after[GONE]["steps"][0].get("turnPrompt").is_none());
             assert_eq!(after[LIVE], unknown);
@@ -1193,13 +1202,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let cli = home.join(".gemini/antigravity-cli");
-        let data = cli.join(PANEL_DATA_DIRS[0]);
+        let data = panel_data(&cli);
         let other = home.join(".cc-switch/agy/work/antigravity-cli/conversations");
         fs::create_dir_all(cli.join("conversations")).unwrap();
         fs::create_dir_all(other.parent().unwrap().join("brain")).unwrap();
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join(format!("{LIVE}.pb")), [1]).unwrap();
-        fs::create_dir_all(&data).unwrap();
         let path = data.join(LEDGER);
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
@@ -1270,7 +1278,7 @@ mod tests {
             sweep(home, || Ok(false)).unwrap(),
             CacheCleanup::Pending
         ));
-        let after: Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        let after = read_cache(&backup);
         assert_eq!(after[GONE]["title"], DELETED);
         assert_eq!(after[LIVE], backup_row);
         drop(db);
@@ -1316,7 +1324,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(epoch, "2");
-        let after: Value = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        let after = read_cache(&backup);
         assert_eq!(after[GONE]["title"], DELETED);
         assert_eq!(after[GONE]["steps"][0], json!({"inputTokens":19}));
         assert_eq!(after[LIVE], backup_row);
@@ -1368,10 +1376,7 @@ mod tests {
     fn keeps_monitor_history_when_the_legacy_ide_still_indexes_the_session() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let data = home
-            .join(".gemini/antigravity-cli")
-            .join(PANEL_DATA_DIRS[0]);
-        fs::create_dir_all(&data).unwrap();
+        let data = panel_data(&home.join(".gemini/antigravity-cli"));
         fs::create_dir_all(home.join(".gemini/antigravity-cli/conversations")).unwrap();
         let ide = home.join(".gemini/antigravity-ide");
         fs::create_dir(&ide).unwrap();
@@ -1383,7 +1388,7 @@ mod tests {
         let cache = data.join(CACHE);
         fs::write(&cache, json!({LIVE:row, GONE:row}).to_string()).unwrap();
         sweep(home, || Ok(false)).unwrap();
-        let after: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        let after = read_cache(&cache);
         assert_eq!(after[LIVE], row);
         assert_eq!(after[GONE]["title"], DELETED);
     }
@@ -1430,7 +1435,7 @@ mod tests {
         };
         let cleaned = clean_json_cache(&path, &sources, &BTreeSet::new(), false, || Ok(false));
         assert!(matches!(cleaned.unwrap(), CacheCleanup::Complete));
-        let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let after = read_cache(&path);
         assert_eq!(after[GONE]["title"], DELETED);
         assert_eq!(after[LIVE]["title"], "cut \u{fffd}…");
         assert_eq!(after[LIVE]["steps"], row["steps"]);
@@ -1514,8 +1519,7 @@ mod tests {
             }
             assert_eq!(reads_history(home), capable);
             let root = home.join(".gemini/antigravity-cli");
-            let data = root.join("sidecar_data/usage-monitor/panel/data");
-            fs::create_dir_all(&data).unwrap();
+            let data = panel_data(&root);
             fs::create_dir_all(root.join("conversations")).unwrap();
             let (row, archive) = fixture();
             let before = json!({GONE:row, (history_key(GONE)):archive});
@@ -1533,7 +1537,7 @@ mod tests {
                 || Ok(false),
             )
             .unwrap();
-            let after: Value = serde_json::from_reader(fs::File::open(&cache).unwrap()).unwrap();
+            let after = read_cache(&cache);
             assert_eq!(after.get(GONE).is_none(), capable);
             assert_eq!(after[history_key(GONE)], archive);
             let script = r#"

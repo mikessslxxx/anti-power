@@ -75,11 +75,7 @@
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 
-  --brand-navy: rgb(18, 29, 62);
-  --brand-rust: rgb(176, 59, 40);
-  --brand-bronze: rgb(132, 118, 82);
-
-  /* Dark theme, tinted toward the navy */
+  /* Dark theme */
   color-scheme: dark;
   --ag-bg: rgb(13, 17, 28);
   --ag-surface: rgb(21, 26, 40);
@@ -96,12 +92,8 @@
   --ag-border: rgba(160, 175, 215, 0.1);
   --ag-border-hover: rgba(160, 175, 215, 0.2);
   --ag-border-active: rgba(140, 162, 228, 0.5);
-  --ag-border-glow: rgba(140, 162, 228, 0.3);
 
-  /* Accent: the navy lifted so it reads on dark surfaces */
   --ag-accent: rgb(140, 162, 228);
-  --ag-accent-hover: rgb(164, 182, 238);
-  --ag-accent-active: rgb(120, 144, 214);
   --ag-accent-solid: rgb(52, 72, 140);
   --ag-accent-solid-hover: rgb(64, 86, 160);
   --ag-accent-subtle: rgba(140, 162, 228, 0.12);
@@ -131,7 +123,6 @@
   --ag-titlebar-bg: rgba(13, 17, 28, 0.78);
   --ag-titlebar-border: rgba(160, 175, 215, 0.08);
   --ag-glass: rgba(21, 26, 40, 0.72);
-  --ag-glass-border: rgba(160, 175, 215, 0.12);
   --ag-ring: 0 0 0 3px var(--ag-accent-subtle);
 
   --ag-scrollbar-thumb: rgba(160, 175, 215, 0.18);
@@ -156,7 +147,6 @@
 
   --transition-fast: 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   --transition-normal: 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  --transition-slow: 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* Light theme */
@@ -177,11 +167,8 @@
   --ag-border: rgba(18, 29, 62, 0.08);
   --ag-border-hover: rgba(18, 29, 62, 0.16);
   --ag-border-active: rgba(18, 29, 62, 0.45);
-  --ag-border-glow: rgba(18, 29, 62, 0.2);
 
   --ag-accent: rgb(38, 60, 128);
-  --ag-accent-hover: rgb(28, 46, 104);
-  --ag-accent-active: rgb(18, 29, 62);
   --ag-accent-solid: rgb(18, 29, 62);
   --ag-accent-solid-hover: rgb(32, 46, 88);
   --ag-accent-subtle: rgba(38, 60, 128, 0.08);
@@ -211,7 +198,6 @@
   --ag-titlebar-bg: rgba(255, 255, 255, 0.78);
   --ag-titlebar-border: rgba(18, 29, 62, 0.07);
   --ag-glass: rgba(255, 255, 255, 0.8);
-  --ag-glass-border: rgba(18, 29, 62, 0.08);
 
   --ag-scrollbar-thumb: rgba(18, 29, 62, 0.16);
   --ag-scrollbar-thumb-hover: rgba(18, 29, 62, 0.28);

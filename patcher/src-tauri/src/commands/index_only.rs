@@ -7,7 +7,9 @@ use super::antigravity_scan::{
     cached_index, catalog_ids, history_matches, mentions_id, require_idle_store,
     store_artifact_ids, CachedIndex,
 };
-use super::antigravity_store::{checked_path, roots, strict_roots, valid_id, CLI, DESKTOP};
+use super::antigravity_store::{
+    checked_path, conversation_path, roots, strict_roots, valid_id, CLI, DESKTOP,
+};
 use super::sessions::SessionRef;
 use super::usage_monitor;
 use std::collections::{BTreeSet, HashSet};
@@ -72,7 +74,7 @@ pub(super) fn discover(
                 }
                 let row = SessionRef {
                     provider_id: provider.to_owned(),
-                    source_path: root.join("conversations").join(format!("{id}.db")),
+                    source_path: conversation_path(&root, &id),
                     session_id: id,
                     index_only: true,
                 };

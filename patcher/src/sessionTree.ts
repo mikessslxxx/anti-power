@@ -15,13 +15,10 @@ export interface Family<T> {
 }
 
 // Rows in the same store share the directory of their source file
-export function storeKey(row: TreeRow): string {
-  const path = row.sourcePath;
-  return row.providerId + '\n' + path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
-}
-
 function idKey(row: TreeRow, id: string): string {
-  return storeKey(row) + '\n' + id.toLowerCase();
+  const path = row.sourcePath;
+  const directory = path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
+  return row.providerId + '\n' + directory + '\n' + id.toLowerCase();
 }
 
 // Resolve session relationships within each store (rows sorted newest first)

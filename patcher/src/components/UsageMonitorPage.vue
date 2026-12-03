@@ -198,17 +198,32 @@ async function readStatus() {
   }
 }
 
-async function refreshStatus() {
-  if (!busy.value && !disposed) await readStatus();
+function refreshStatus() {
+  if (!busy.value && !disposed) return readStatus();
 }
 
-async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
+async function runAction<T>(action: () => Promise<T>, onSuccess: (result: T) => void) {
   if (busy.value || disposed) return;
   changing.value = true;
-  report('');
   try {
-    const current = await action();
-    if (!current || disposed) return;
+    const result = await action();
+    if (!disposed) onSuccess(result);
+  } catch (error) {
+    if (!disposed) {
+      report(String(error), true);
+      await readStatus();
+    }
+  } finally {
+    changing.value = false;
+  }
+}
+
+function changePlugin(action: () => Promise<PluginStatus | undefined>, done = '') {
+  return runAction(() => {
+    report('');
+    return action();
+  }, current => {
+    if (!current) return;
     statusError.value = '';
     status.value = current;
     report(
@@ -218,14 +233,7 @@ async function run(action: () => Promise<PluginStatus | undefined>, done = '') {
           ? t('pluginModal.linksSkipped')
           : done
     );
-  } catch (error) {
-    if (!disposed) {
-      report(String(error), true);
-      await readStatus();
-    }
-  } finally {
-    changing.value = false;
-  }
+  });
 }
 
 // Read the status once at startup for the sidebar, then on every visit
@@ -246,36 +254,24 @@ function launchVsCode(insiders: boolean) {
   return runLauncher(() => invoke('launch_vscode_overlay', { insiders }), 'pluginModal.vscodeLaunched', 'pluginModal.vscodeQuitFirst');
 }
 
-async function runLauncher(action: () => Promise<boolean>, launching: string, quitFirst: string) {
-  if (busy.value || disposed) return;
-  changing.value = true;
-  try {
-    const started = await action();
-    if (!disposed) report(t(started ? launching : quitFirst));
-  } catch (error) {
-    if (!disposed) {
-      report(String(error), true);
-      await readStatus();
-    }
-  } finally {
-    changing.value = false;
-  }
+function runLauncher(action: () => Promise<boolean>, launching: string, quitFirst: string) {
+  return runAction(action, started => report(t(started ? launching : quitFirst)));
 }
 
 function setQuotaPatch({ insiders, version }: VsCodePatch, enabled: boolean) {
-  return run(() => invoke<PluginStatus>('set_vscode_quota_patch', { insiders, version, enabled }), t('pluginModal.vscodeReload'));
+  return changePlugin(() => invoke<PluginStatus>('set_vscode_quota_patch', { insiders, version, enabled }), t('pluginModal.vscodeReload'));
 }
 
 function install() {
-  return run(() => invoke<PluginStatus>('install_plugin'));
+  return changePlugin(() => invoke<PluginStatus>('install_plugin'));
 }
 
 function refreshLinks() {
-  return run(() => invoke<PluginStatus>('refresh_plugin_links'), t('pluginModal.linksRefreshed'));
+  return changePlugin(() => invoke<PluginStatus>('refresh_plugin_links'), t('pluginModal.linksRefreshed'));
 }
 
 function uninstall() {
-  return run(async () => {
+  return changePlugin(async () => {
     const confirmed = await ask(t('pluginModal.uninstallConfirm'), {
       title: t('pluginModal.title'),
       kind: 'warning',

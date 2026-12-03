@@ -1,5 +1,5 @@
 export function isLocalFilePath(path: string): boolean {
-  if (!path || path.includes('\0')) return false;
+  if (path.includes('\0')) return false;
   if (/^win/i.test(navigator.platform)) return /^[a-z]:[\\/]/i.test(path);
   return path.startsWith('/') && !path.startsWith('//');
 }
@@ -8,14 +8,10 @@ export function isLocalFilePath(path: string): boolean {
 export function fileLink(href: string): { path: string; line: string | null } | null {
   if (!/^file:/i.test(href)) return null;
   let url: URL;
+  let path: string;
   try {
     url = new URL(href);
-  } catch {
-    return null;
-  }
-  let path = url.pathname;
-  try {
-    path = decodeURIComponent(path);
+    path = decodeURIComponent(url.pathname);
   } catch {
     return null;
   }

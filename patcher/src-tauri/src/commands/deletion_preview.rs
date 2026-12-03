@@ -61,7 +61,6 @@ pub(super) fn source_path(root: &Path, id: &str) -> PathBuf {
 pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
     let mut plan = DeletePreview::default();
     let mut covered: BTreeSet<_> = selected.iter().map(index_target_path).collect();
-    let mut full_ids = BTreeSet::new();
     // Keep unchecked branches out of the leftover sweep even when their children have no data
     let mut skipped_paths = BTreeSet::new();
     let mut skipped_stores = BTreeSet::new();
@@ -127,7 +126,7 @@ pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
             }
             match index_only::session_has_data(&root, &id) {
                 Ok(true) => {
-                    full_ids.insert(key);
+                    plan.full_ids.insert(key);
                 }
                 Ok(false) => {}
                 Err(error) => plan
@@ -137,8 +136,7 @@ pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
         }
     }
 
-    let (indexes, warning) = index_only::discover(home, selected, &full_ids);
-    plan.full_ids = full_ids;
+    let (indexes, warning) = index_only::discover(home, selected, &plan.full_ids);
     plan.index_warning = warning;
     let selected_paths = covered.clone();
     for (root, rows) in by_store(home, &indexes.matching, &mut plan.skipped_matching) {
@@ -181,16 +179,15 @@ pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
                 }
             };
             plan.matching_indexes.push(row.clone());
-            for id in related {
-                if covered.insert(source_path(&root, &id)) {
+            for id in &related {
+                if covered.insert(source_path(&root, id)) {
                     plan.matching_index_count += 1;
                 }
-
-                plan.matching_ids
-                    .entry(root.clone())
-                    .or_default()
-                    .insert(id);
             }
+            plan.matching_ids
+                .entry(root.clone())
+                .or_default()
+                .extend(related);
         }
     }
     plan.orphan_indexes = indexes
@@ -212,8 +209,9 @@ pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::antigravity_clean::delete_with_indexes;
+    use crate::commands::antigravity_clean::{delete_with_indexes, ConfirmChange};
     use crate::commands::antigravity_store::{CLI, DESKTOP, INDEX_DB};
+    use crate::commands::sessions::DeleteReport;
     use rusqlite::{params, Connection};
     use std::{cell::Cell, fs};
 
@@ -336,45 +334,32 @@ mod tests {
             .unwrap();
         let added = row(home, DESKTOP, D, Some(P), true);
 
-        let (report, stores) = delete_with_indexes(
-            home,
-            &selected,
-            &plan,
-            Default::default(),
-            || Ok(()),
-            &|store, extra, indexes| {
+        let (report, stores) =
+            delete_confirming_changes(home, &selected, &plan, &|store, extra, indexes| {
                 assert_eq!(store, root);
                 assert!(!indexes);
                 assert_eq!(extra, &BTreeSet::from([D.to_owned()]));
                 assert!(store_read_lock(store).is_ok());
                 Err("Canceled".into())
-            },
-        );
+            });
         assert!(stores.is_empty());
         assert_eq!(report.errors, [Some("Canceled".into())]);
         assert!(selected[0].source_path.with_extension("pb").is_file());
         assert!(added.source_path.with_extension("pb").is_file());
 
         let prompts = Cell::new(0);
-        let (report, _) = delete_with_indexes(
-            home,
-            &selected,
-            &plan,
-            Default::default(),
-            || Ok(()),
-            &|_, extra, _| {
-                match prompts.get() {
-                    0 => {
-                        assert_eq!(extra, &BTreeSet::from([D.to_owned()]));
-                        row(home, DESKTOP, E, Some(D), true);
-                    }
-                    1 => assert_eq!(extra, &BTreeSet::from([E.to_owned()])),
-                    _ => panic!("Unexpected confirmation"),
+        let (report, _) = delete_confirming_changes(home, &selected, &plan, &|_, extra, _| {
+            match prompts.get() {
+                0 => {
+                    assert_eq!(extra, &BTreeSet::from([D.to_owned()]));
+                    row(home, DESKTOP, E, Some(D), true);
                 }
-                prompts.set(prompts.get() + 1);
-                Ok(())
-            },
-        );
+                1 => assert_eq!(extra, &BTreeSet::from([E.to_owned()])),
+                _ => panic!("Unexpected confirmation"),
+            }
+            prompts.set(prompts.get() + 1);
+            Ok(())
+        });
         assert_eq!(prompts.get(), 2);
         assert_eq!(report.errors, [None]);
         for id in [P, D, E] {
@@ -398,20 +383,14 @@ mod tests {
         assert!(plan.orphan_indexes.is_empty());
         row(home, CLI, D, Some(C), false);
         let prompts = Cell::new(0);
-        let (report, _) = delete_with_indexes(
-            home,
-            &selected,
-            &plan,
-            Default::default(),
-            || Ok(()),
-            &|root, ids, indexes| {
+        let (report, _) =
+            delete_confirming_changes(home, &selected, &plan, &|root, ids, indexes| {
                 assert!(indexes);
                 assert_eq!(root, locate_store(home, &copy)?);
                 assert_eq!(ids, &BTreeSet::from([D.to_owned()]));
                 prompts.set(prompts.get() + 1);
                 Ok(())
-            },
-        );
+            });
         assert_eq!(prompts.get(), 1);
         assert_eq!(report.errors, [None]);
         assert!(report.recovery.warnings.is_empty());
@@ -447,38 +426,38 @@ mod tests {
         let batch = preview(home, &[selected[0].clone(), child]);
         assert_eq!(batch.subagent_count, 1);
         let root = locate_store(home, &selected[0]).unwrap();
-        Connection::open(root.join(INDEX_DB)).unwrap()
-            .execute("UPDATE conversation_summaries SET nesting_depth=1, parent_conversation_id=?1 WHERE conversation_id=?2", [P,E]).unwrap();
-        let (report, _) = delete_with_indexes(
-            home,
-            &selected,
-            &plan,
-            Default::default(),
-            || Ok(()),
-            &|_, extra, _| {
-                assert_eq!(extra, &BTreeSet::from([E.to_owned()]));
-                Ok(())
-            },
-        );
+        reparent(&root, E, P, 1);
+        let (report, _) = delete_confirming_changes(home, &selected, &plan, &|_, extra, _| {
+            assert_eq!(extra, &BTreeSet::from([E.to_owned()]));
+            Ok(())
+        });
         assert_eq!(report.errors, [None]);
         assert!(report.recovery.warnings.is_empty());
         assert_eq!(report.orphan_indexes_deleted, 1);
     }
 
-    fn delete_confirmed(
+    fn delete_confirmed(home: &Path, rows: &[SessionRef], plan: &DeletePreview) -> DeleteReport {
+        delete_confirming_changes(home, rows, plan, &|_, _, _| panic!("Unexpected change")).0
+    }
+
+    fn delete_confirming_changes(
         home: &Path,
         rows: &[SessionRef],
         plan: &DeletePreview,
-    ) -> crate::commands::sessions::DeleteReport {
-        delete_with_indexes(
-            home,
-            rows,
-            plan,
-            Default::default(),
-            || Ok(()),
-            &|_, _, _| panic!("Unexpected change"),
-        )
-        .0
+        confirm: &ConfirmChange<'_>,
+    ) -> (DeleteReport, BTreeSet<PathBuf>) {
+        delete_with_indexes(home, rows, plan, Default::default(), || Ok(()), confirm)
+    }
+
+    fn reparent(root: &Path, child: &str, parent: &str, depth: i64) {
+        Connection::open(root.join(INDEX_DB))
+            .unwrap()
+            .execute(
+                "UPDATE conversation_summaries SET parent_conversation_id = ?1, nesting_depth = ?2
+                 WHERE conversation_id = ?3",
+                params![parent, depth, child],
+            )
+            .unwrap();
     }
 
     fn indexed(home: &Path, row: &SessionRef) -> bool {
@@ -504,22 +483,14 @@ mod tests {
         let plan = preview(home, &selected);
         assert_eq!((plan.subagent_count, plan.orphan_indexes.len()), (0, 2));
         let store = locate_store(home, &child).unwrap();
-        Connection::open(store.join(INDEX_DB)).unwrap().execute(
-            "UPDATE conversation_summaries SET nesting_depth=1, parent_conversation_id=?1 WHERE conversation_id=?2",
-            [P, C]).unwrap();
-        let (report, _) = delete_with_indexes(
-            home,
-            &selected,
-            &plan,
-            Default::default(),
-            || Ok(()),
-            &|root, extra, indexes| {
+        reparent(&store, C, P, 1);
+        let (report, _) =
+            delete_confirming_changes(home, &selected, &plan, &|root, extra, indexes| {
                 assert_eq!(root, store);
                 assert_eq!(extra, &BTreeSet::from([C.to_owned()]));
                 assert!(!indexes);
                 Err("Canceled".into())
-            },
-        );
+            });
         assert_eq!(report.errors, [Some("Canceled".into()), None]);
         assert!(report.recovery.warnings.is_empty());
         assert_eq!(report.orphan_indexes_deleted, 1);
@@ -597,13 +568,8 @@ mod tests {
         assert_eq!(plan.orphan_indexes.len(), 1);
         let child = row(home, DESKTOP, C, Some(P), true);
         let calls = Cell::new(0);
-        let (report, _) = delete_with_indexes(
-            home,
-            &selected,
-            &plan,
-            Default::default(),
-            || Ok(()),
-            &|root, ids, indexes| {
+        let (report, _) =
+            delete_confirming_changes(home, &selected, &plan, &|root, ids, indexes| {
                 assert_eq!(ids, &BTreeSet::from([C.to_owned()]));
                 calls.set(calls.get() + 1);
                 if indexes {
@@ -613,8 +579,7 @@ mod tests {
                     assert_eq!(root, locate_store(home, &child)?);
                     Ok(())
                 }
-            },
-        );
+            });
         assert_eq!(calls.get(), 2);
         assert_eq!(report.errors, [None]);
         assert_eq!(report.orphan_indexes_deleted, 0);
@@ -834,14 +799,7 @@ mod tests {
                 write_truncated_trajectory(&broken);
             }
             let root = locate_store(home, &parent).unwrap();
-            Connection::open(root.join(INDEX_DB))
-                .unwrap()
-                .execute(
-                    "UPDATE conversation_summaries SET parent_conversation_id = ?1, nesting_depth = 2
-                     WHERE conversation_id = ?2",
-                    [E.to_ascii_uppercase(), F.to_owned()],
-                )
-                .unwrap();
+            reparent(&root, F, &E.to_ascii_uppercase(), 2);
 
             let report = delete_confirmed(home, &selected, &plan);
             assert_eq!(report.errors[0].is_some(), provider == DESKTOP);

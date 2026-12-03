@@ -6,9 +6,7 @@ use super::antigravity_clean::{
 use super::antigravity_scan::{
     checked_root, contains_id, history_row_id, open_db, require_idle_store,
 };
-use super::antigravity_store::{
-    checked_file, checked_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
-};
+use super::antigravity_store::{checked_file, checked_path, locate, DESKTOP, INDEX_DB, METADATA};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use same_file::Handle;
 use serde_json::{json, Value};
@@ -142,25 +140,26 @@ fn session_entries(
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if let Some(id) = suffixes
+        let Some(id) = suffixes
             .iter()
             .find_map(|suffix| name.strip_suffix(*suffix))
-        {
-            if valid_id(id) && contains_id(ids, id) {
-                let relative = format!("{directory}/{name}");
-                if entry.file_type()?.is_symlink() {
-                    skipped_links.push(relative.into());
-                } else {
-                    if !names.insert(name.to_ascii_lowercase()) {
-                        return Err(format!(
-                            "Ambiguous session artifact spelling at {}",
-                            root.join(relative).display()
-                        )
-                        .into());
-                    }
-                    entries.push((relative, id.to_owned()));
-                }
-            }
+        else {
+            continue;
+        };
+        if !contains_id(ids, id) {
+            continue;
+        }
+        let relative = format!("{directory}/{name}");
+        if entry.file_type()?.is_symlink() {
+            skipped_links.push(relative.into());
+        } else if names.insert(name.to_ascii_lowercase()) {
+            entries.push((relative, id.to_owned()));
+        } else {
+            return Err(format!(
+                "Ambiguous session artifact spelling at {}",
+                root.join(relative).display()
+            )
+            .into());
         }
     }
     entries.sort_unstable();
@@ -213,8 +212,7 @@ fn add_brain(
             } else if kind.is_dir() {
                 pending.push(relative);
             } else if kind.is_file() {
-                let path = checked_file(root, relative.to_str().ok_or("Invalid attachment path")?)?
-                    .ok_or("Attachment disappeared")?;
+                let path = checked_file(root, &relative)?.ok_or("Attachment disappeared")?;
                 add_file(zip, &prefix.join(&relative), &path)?;
             } else {
                 return Err(format!("Unsupported attachment type: {}", relative.display()).into());
@@ -416,6 +414,12 @@ mod tests {
     const MAIN: &str = "10000000-0000-4000-8000-000000000001";
     const CHILD: &str = "10000000-0000-4000-8000-000000000002";
     const FORK: &str = "10000000-0000-4000-8000-000000000003";
+
+    fn export_cli(home: &Path, source: &Path) -> Result<zip::ZipArchive<File>> {
+        let mut output = tempfile::tempfile()?;
+        write_archive(home, CLI, source, home, &mut output)?;
+        Ok(zip::ZipArchive::new(output)?)
+    }
 
     #[test]
     fn restores_a_scannable_store_with_wal_attachments_and_only_related_rows() {
@@ -666,10 +670,15 @@ mod tests {
             .unwrap();
         copy_summary_rows(&source, &path, &[MAIN.to_owned()].into()).unwrap();
         let restored = Connection::open(path).unwrap();
-        let found: (i64, String) = restored.query_row(
-            "SELECT rowid, conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'searchable'",
-            [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        let search = |term: &str| {
+            restored
+                .prepare("SELECT rowid, conversation_id FROM conversations_fts WHERE conversations_fts MATCH ?1")
+                .unwrap()
+                .query_map([term], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
         assert_eq!(
             restored
                 .query_row("SELECT _rowid_ FROM conversation_parents", [], |row| row
@@ -677,7 +686,7 @@ mod tests {
                 .unwrap(),
             73
         );
-        assert_eq!(found, (42, MAIN.to_owned()));
+        assert_eq!(search("searchable"), [(42, MAIN.to_owned())]);
         assert_eq!(
             restored
                 .query_row("SELECT label FROM search_schema_version", [], |row| row
@@ -693,58 +702,25 @@ mod tests {
                 [MAIN],
             )
             .unwrap();
-        let old_hits: i64 = restored
-            .query_row(
-                "SELECT COUNT(*) FROM conversations_fts WHERE conversations_fts MATCH 'searchable'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(old_hits, 0);
-        let renamed: (i64, String) = restored
-            .query_row(
-                "SELECT rowid, conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'renamed'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(renamed, (42, MAIN.to_owned()));
+        assert!(search("searchable").is_empty());
+        assert_eq!(search("renamed"), [(42, MAIN.to_owned())]);
         restored
             .execute(
                 "INSERT INTO conversation_summaries (conversation_id, title) VALUES (?1, 'fresh')",
                 [CHILD],
             )
             .unwrap();
-        let inserted: String = restored
-            .query_row(
-                "SELECT conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'fresh'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(inserted, CHILD);
+        let fresh = search("fresh");
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].1, CHILD);
         restored
             .execute(
                 "DELETE FROM conversation_summaries WHERE conversation_id = ?1",
                 [MAIN],
             )
             .unwrap();
-        let renamed_hits: i64 = restored
-            .query_row(
-                "SELECT COUNT(*) FROM conversations_fts WHERE conversations_fts MATCH 'renamed'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(renamed_hits, 0);
-        let remaining: String = restored
-            .query_row(
-                "SELECT conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'fresh'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(remaining, CHILD);
+        assert!(search("renamed").is_empty());
+        assert_eq!(search("fresh"), fresh);
     }
 
     #[test]
@@ -820,17 +796,7 @@ mod tests {
         for path in &relative {
             std::os::unix::fs::symlink(home.path().join("absent"), root.join(path)).unwrap();
         }
-        let mut output = tempfile::tempfile().unwrap();
-        write_archive(
-            home.path(),
-            CLI,
-            &root.join(&relative[2]),
-            home.path(),
-            &mut output,
-        )
-        .unwrap();
-        output.rewind().unwrap();
-        let mut zip = zip::ZipArchive::new(output).unwrap();
+        let mut zip = export_cli(home.path(), &root.join(&relative[2])).unwrap();
         let manifest: Value =
             serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
         let links = manifest["skippedSymlinks"].as_array().unwrap();
@@ -849,42 +815,31 @@ mod tests {
         fs::create_dir_all(&conversations).unwrap();
         fs::write(conversations.join(format!("{MAIN}.pb")), b"conversation").unwrap();
         let source = conversations.join(format!("{MAIN}.db"));
-        let export = || {
-            let mut file = tempfile::tempfile().unwrap();
-            write_archive(home.path(), CLI, &source, home.path(), &mut file)?;
-            file.rewind()?;
-            Ok::<_, Box<dyn std::error::Error>>(zip::ZipArchive::new(file)?)
-        };
         let row = format!("{{\"conversationId\":\"{MAIN}\",\"display\":\"prompt\"}}\n");
-        let mut history = row.as_bytes().to_vec();
-        history.extend(format!("{{\"conversationId\":\"{FORK}\",\"display\":\"").bytes());
-        history.push(0xff);
-        fs::write(root.join(HISTORY), history).unwrap();
-        let mut zip = export().unwrap();
-        let mut saved = String::new();
-        zip.by_name("antigravity-cli/history.jsonl")
-            .unwrap()
-            .read_to_string(&mut saved)
+        let torn = format!("{{\"conversationId\":\"{FORK}\",\"display\":\"");
+        for tail in [&[0xff][..], format!("Review {MAIN}").as_bytes()] {
+            fs::write(
+                root.join(HISTORY),
+                [row.as_bytes(), torn.as_bytes(), tail].concat(),
+            )
             .unwrap();
-        assert_eq!(saved, row);
-        fs::write(
-            root.join(HISTORY),
-            format!("{row}{{\"conversationId\":\"{FORK}\",\"display\":\"Review {MAIN}"),
-        )
-        .unwrap();
-        let mut zip = export().unwrap();
-        saved.clear();
-        zip.by_name("antigravity-cli/history.jsonl")
-            .unwrap()
-            .read_to_string(&mut saved)
-            .unwrap();
-        assert_eq!(saved, row);
+            let mut zip = export_cli(home.path(), &source).unwrap();
+            let mut saved = String::new();
+            zip.by_name("antigravity-cli/history.jsonl")
+                .unwrap()
+                .read_to_string(&mut saved)
+                .unwrap();
+            assert_eq!(saved, row);
+        }
         fs::write(
             root.join(HISTORY),
             format!("{row}{{\"conversationId\":\"{MAIN}\""),
         )
         .unwrap();
-        assert!(export().unwrap_err().to_string().contains(HISTORY));
+        assert!(export_cli(home.path(), &source)
+            .unwrap_err()
+            .to_string()
+            .contains(HISTORY));
     }
 
     #[test]
@@ -993,11 +948,8 @@ mod tests {
         )
         .unwrap();
 
-        let mut output = tempfile::tempfile().unwrap();
         let source = root.join(format!("conversations/{selected}.db"));
-        write_archive(home.path(), CLI, &source, home.path(), &mut output).unwrap();
-        output.rewind().unwrap();
-        let mut zip = zip::ZipArchive::new(output).unwrap();
+        let mut zip = export_cli(home.path(), &source).unwrap();
         let mut read = |relative: &str| {
             let mut bytes = Vec::new();
             zip.by_name(&format!("antigravity-cli/{relative}"))
@@ -1031,10 +983,7 @@ mod tests {
         fs::rename(socket, brain.join("unsupported")).unwrap();
 
         let source = conversations.join(format!("{MAIN}.db"));
-        let mut output = tempfile::tempfile().unwrap();
-        let error = write_archive(home.path(), CLI, &source, home.path(), &mut output)
-            .unwrap_err()
-            .to_string();
+        let error = export_cli(home.path(), &source).unwrap_err().to_string();
         assert!(error.contains("Unsupported attachment type"), "{error}");
         assert!(error.contains("unsupported"), "{error}");
     }

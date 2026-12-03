@@ -153,16 +153,14 @@ pub async fn export_session_archive(
     source_path: PathBuf,
     title: String,
 ) -> Result<PathBuf, String> {
-    let home = std::env::home_dir().ok_or("Cannot find the home directory")?;
-    tauri::async_runtime::spawn_blocking(move || {
+    super::sessions::session_worker(move |home| {
         let dir = output_directory(&app)?;
         save_export(&dir, &title, "zip", |out| {
-            super::session_archive::write_archive(&home, &provider_id, &source_path, &dir, out)
+            super::session_archive::write_archive(home, &provider_id, &source_path, &dir, out)
         })
         .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 fn save_markdown(dir: &Path, title: &str, markdown: &str) -> ResultFile<PathBuf> {

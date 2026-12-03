@@ -102,42 +102,43 @@ fn cc_switch_databases(home: &Path) -> (Vec<PathBuf>, Vec<String>) {
         Ok(path) => paths.extend(path),
         Err(error) => warnings.push(format!("CC Switch {CC_SWITCH_DB}: {error}")),
     }
-    let entries = checked_path(home, Path::new(CC_SWITCH_BACKUPS))
-        .and_then(|dir| dir.map(fs::read_dir).transpose());
-    match entries {
-        Ok(Some(entries)) => {
-            let mut backups = Vec::new();
-            for entry in entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        warnings.push(format!("CC Switch {CC_SWITCH_BACKUPS}: {error}"));
-                        continue;
-                    }
-                };
-                let database = entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.ends_with(".db"));
-                if database {
-                    match entry.file_type() {
-                        Ok(kind) if kind.is_file() => backups.push(entry.path()),
-                        Ok(_) => warnings.push(format!(
-                            "CC Switch: expected a backup file at {}",
-                            entry.path().display()
-                        )),
-                        Err(error) => {
-                            warnings.push(format!("CC Switch {}: {error}", entry.path().display()));
-                        }
-                    }
-                }
-            }
-            backups.sort();
-            paths.extend(backups);
+    let entries = match checked_path(home, Path::new(CC_SWITCH_BACKUPS))
+        .and_then(|dir| dir.map(fs::read_dir).transpose())
+    {
+        Ok(Some(entries)) => entries,
+        Ok(None) => return (paths, warnings),
+        Err(error) => {
+            warnings.push(format!("CC Switch {CC_SWITCH_BACKUPS}: {error}"));
+            return (paths, warnings);
         }
-        Ok(None) => {}
-        Err(error) => warnings.push(format!("CC Switch {CC_SWITCH_BACKUPS}: {error}")),
+    };
+    let backup_start = paths.len();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!("CC Switch {CC_SWITCH_BACKUPS}: {error}"));
+                continue;
+            }
+        };
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".db"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => paths.push(path),
+            Ok(_) => warnings.push(format!(
+                "CC Switch: expected a backup file at {}",
+                path.display()
+            )),
+            Err(error) => warnings.push(format!("CC Switch {}: {error}", path.display())),
+        }
     }
+    paths[backup_start..].sort();
     (paths, warnings)
 }
 
@@ -224,8 +225,11 @@ mod tests {
     const TARGET: &str = "00000000-0000-4000-8000-00000000000a";
     const FORK: &str = "00000000-0000-4000-8000-000000000002";
 
-    fn ids(list: &[&str]) -> BTreeSet<String> {
-        list.iter().map(|id| (*id).to_owned()).collect()
+    fn deletion(root: PathBuf) -> Cleaned {
+        Cleaned {
+            root,
+            ids: BTreeSet::from([TARGET.to_owned()]),
+        }
     }
 
     #[test]
@@ -289,6 +293,28 @@ mod tests {
             .unwrap()
     }
 
+    fn assert_cleaned_db(path: &Path, root: &Path) {
+        let mut expected = [
+            transcript(root, FORK),
+            transcript(Path::new("/other/antigravity"), TARGET),
+        ];
+        expected.sort();
+        assert_eq!(
+            rows(path, "SELECT file_path FROM session_log_sync ORDER BY 1"),
+            expected
+        );
+        for table in ["proxy_request_logs", "session_usage_dedup"] {
+            assert_eq!(
+                rows(path, &format!("SELECT request_id FROM {table}")).len(),
+                6
+            );
+        }
+        assert_eq!(
+            rows(path, "SELECT date FROM usage_daily_rollups"),
+            ["2026-11-20"]
+        );
+    }
+
     #[test]
     fn forgets_cc_switch_sync_progress_but_keeps_usage_and_other_files() {
         let home = tempfile::tempdir().unwrap();
@@ -303,25 +329,10 @@ mod tests {
         fs::write(backups.join("notes.txt"), TARGET).unwrap();
         // Keep brain/FORK on disk so FORK is not swept
         fs::create_dir_all(root.join("brain").join(FORK)).unwrap();
-        let cleaned = Cleaned {
-            root,
-            ids: ids(&[TARGET]),
-        };
+        let cleaned = deletion(root);
         assert!(clean(home, &cleaned, false).warnings.is_empty());
         for path in &databases {
-            let logs = rows(path, "SELECT file_path FROM session_log_sync ORDER BY 1");
-            assert_eq!(logs.len(), 2);
-            assert!(logs.iter().any(|path| path.contains(FORK)));
-            assert!(logs.iter().any(|path| path.starts_with("agy:/other/")));
-            assert_eq!(
-                rows(path, "SELECT request_id FROM proxy_request_logs").len(),
-                6
-            );
-            assert_eq!(
-                rows(path, "SELECT request_id FROM session_usage_dedup").len(),
-                6
-            );
-            assert_eq!(rows(path, "SELECT date FROM usage_daily_rollups").len(), 1);
+            assert_cleaned_db(path, &cleaned.root);
         }
         assert_eq!(
             fs::read_to_string(backups.join("notes.txt")).unwrap(),
@@ -365,10 +376,7 @@ mod tests {
         }
         drop(conn);
 
-        let receipt = Cleaned {
-            root,
-            ids: ids(&[TARGET]),
-        };
+        let receipt = deletion(root);
         for _ in 0..2 {
             let result = clean(home, &receipt, false);
             assert!(result.targets_done && result.warnings.is_empty());
@@ -390,10 +398,7 @@ mod tests {
         let conn = sync_db(&db, std::slice::from_ref(&target));
         conn.execute_batch("CREATE TABLE usage (id TEXT); INSERT INTO usage VALUES ('keep');")
             .unwrap();
-        let receipt = Cleaned {
-            root,
-            ids: ids(&[TARGET]),
-        };
+        let receipt = deletion(root);
         for trigger in [
             "BEFORE DELETE ON session_log_sync BEGIN SELECT RAISE(IGNORE); END",
             "AFTER DELETE ON session_log_sync BEGIN DELETE FROM usage; END",
@@ -460,10 +465,7 @@ mod tests {
         let all: Vec<String> = kept.iter().chain(&swept).cloned().collect();
         sync_db(&db, &all);
 
-        let cleaned = Cleaned {
-            root: desktop,
-            ids: ids(&[TARGET]),
-        };
+        let cleaned = deletion(desktop);
         // CC Switch is running: records are still cleaned, only compaction is skipped
         assert!(clean(home, &cleaned, true).warnings.is_empty());
         let left = rows(&db, "SELECT file_path FROM session_log_sync ORDER BY 1");
@@ -506,10 +508,7 @@ mod tests {
                     transcript(&app, FORK),
                 ],
             );
-            let cleaned = Cleaned {
-                root: app.clone(),
-                ids: ids(&[TARGET]),
-            };
+            let cleaned = deletion(app.clone());
             let result = clean(home, &cleaned, false);
             assert!(result.targets_done, "{source}");
             assert_eq!(result.warnings.len(), 1, "{source}");
@@ -532,10 +531,7 @@ mod tests {
         cc_switch_db(&db, &root);
         let backups = home.join(CC_SWITCH_BACKUPS);
         fs::write(&backups, b"misplaced file").unwrap();
-        let receipt = Cleaned {
-            root,
-            ids: ids(&[TARGET]),
-        };
+        let receipt = deletion(root);
 
         let result = clean(home, &receipt, false);
         assert!(!result.targets_done);
@@ -543,11 +539,7 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains(CC_SWITCH_BACKUPS)));
-        assert_eq!(rows(&db, "SELECT file_path FROM session_log_sync").len(), 2);
-        assert_eq!(
-            rows(&db, "SELECT request_id FROM proxy_request_logs").len(),
-            6
-        );
+        assert_cleaned_db(&db, &receipt.root);
         assert_eq!(fs::read(&backups).unwrap(), b"misplaced file");
 
         fs::remove_file(&backups).unwrap();
@@ -575,13 +567,6 @@ mod tests {
         cc_switch_db(&backup, &receipt.root);
         let result = clean(home, &receipt, false);
         assert!(result.targets_done && result.warnings.is_empty());
-        assert_eq!(
-            rows(&backup, "SELECT file_path FROM session_log_sync").len(),
-            2
-        );
-        assert_eq!(
-            rows(&backup, "SELECT request_id FROM proxy_request_logs").len(),
-            6
-        );
+        assert_cleaned_db(&backup, &receipt.root);
     }
 }

@@ -392,52 +392,44 @@ fn fold_deleted_copies(
     let sessions = ledger["sessions"]
         .as_object_mut()
         .ok_or("Missing ledger sessions")?;
-    let targets: Vec<_> = sessions
-        .keys()
-        .filter_map(|key| {
-            let id = key.to_ascii_lowercase();
-            deleted_ids.get(&id).map(|id| (key.clone(), id))
-        })
-        .collect();
-    for (key, id) in targets {
+    sessions.retain(|key, entry| {
+        let Some(id) = deleted_ids.get(&key.to_ascii_lowercase()) else {
+            return true;
+        };
         let observed = live.get(id);
         if observed.is_some_and(|copies| copies.contains(selected)) {
-            continue;
+            return true;
         }
-        if let Some(entry) = sessions.get_mut(&key) {
-            let mut remaining = known_copies(entry);
-            remaining.remove(selected);
-            remaining.extend(observed.into_iter().flatten().cloned());
-            if !remaining.is_empty() {
-                folded.remove(id);
-                let entry = entry.as_object_mut().ok_or("Invalid usage session")?;
-                let copies = serde_json::to_value(remaining)?;
-                if entry.get("knownCopies") != Some(&copies) {
-                    entry.insert("knownCopies".into(), copies);
-                    changed = true;
-                }
-                if observed.is_some() {
-                    changed |= entry.shift_remove("missingSince").is_some();
-                }
-                if let Some(missing) = entry
-                    .get_mut("missingCopies")
-                    .and_then(Value::as_object_mut)
-                {
-                    let before = missing.len();
-                    missing.retain(|key, _| {
-                        key != selected && !observed.is_some_and(|copies| copies.contains(key))
-                    });
-                    changed |= missing.len() != before;
-                }
-                continue;
-            }
+        let mut remaining = known_copies(entry);
+        remaining.remove(selected);
+        remaining.extend(observed.into_iter().flatten().cloned());
+        if remaining.is_empty() {
+            buckets.append(entry["buckets"].as_array_mut().expect("validated buckets"));
+            changed = true;
+            return false;
         }
-        if let Some(entry) = sessions.shift_remove(&key) {
-            let list = entry["buckets"].as_array().ok_or("Invalid usage buckets")?;
-            buckets.extend(list.iter().cloned());
+        folded.remove(id);
+        let entry = entry.as_object_mut().expect("validated session");
+        let copies = Value::Array(remaining.into_iter().map(Value::String).collect());
+        if entry.get("knownCopies") != Some(&copies) {
+            entry.insert("knownCopies".into(), copies);
             changed = true;
         }
-    }
+        if observed.is_some() {
+            changed |= entry.shift_remove("missingSince").is_some();
+        }
+        if let Some(missing) = entry
+            .get_mut("missingCopies")
+            .and_then(Value::as_object_mut)
+        {
+            let before = missing.len();
+            missing.retain(|key, _| {
+                key != selected && !observed.is_some_and(|copies| copies.contains(key))
+            });
+            changed |= missing.len() != before;
+        }
+        true
+    });
     for entry in sessions.values_mut() {
         if entry["parentId"]
             .as_str()
@@ -530,12 +522,12 @@ mod tests {
                 COPIED.to_owned(),
             ]),
         };
+        let paths = BTreeSet::from([database(GONE), database(COPIED)]);
+        let mut expected = fixture["expected"].clone();
+        expected["sessions"][COPIED]["knownCopies"] = serde_json::json!(["cli"]);
         for _ in 0..2 {
-            let paths = BTreeSet::from([database(GONE), database(COPIED)]);
             fold(home, &cleaned, &paths).unwrap();
             let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            let mut expected = fixture["expected"].clone();
-            expected["sessions"][COPIED]["knownCopies"] = serde_json::json!(["cli"]);
             assert_eq!(saved, expected);
         }
     }
@@ -738,25 +730,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_profile_does_not_block_cleanup_without_a_ledger() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
-        let profiles = home.join(".cc-switch/agy");
-        fs::create_dir_all(&profiles).unwrap();
-        fs::create_dir(home.join("relocated")).unwrap();
-        std::os::unix::fs::symlink(home.join("relocated"), profiles.join("work")).unwrap();
-        let app = home.join(".gemini/antigravity");
-        fs::create_dir_all(&app).unwrap();
-        fold(
-            home,
-            &deletion(&app, GONE),
-            &BTreeSet::from([database(GONE)]),
-        )
-        .unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn retries_the_only_ledger_after_profile_permissions_are_restored() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -906,7 +879,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn folding_waits_for_a_linked_profile_to_become_readable() {
+    fn folding_with_a_ledger_waits_for_a_linked_profile_to_become_readable() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let profiles = home.join(".cc-switch/agy");
@@ -918,19 +891,22 @@ mod tests {
         let profile = profiles.join("work");
         std::os::unix::fs::symlink(&moved, &profile).unwrap();
         let app = home.join(".gemini/antigravity");
-        let data = ledger_dir(&app);
-        let ledger = data.join(LEDGER);
+        fs::create_dir_all(&app).unwrap();
+        let cleaned = deletion(&app, COPIED);
+        let paths = BTreeSet::from([database(COPIED)]);
+        let retry = || fold(home, &cleaned, &paths);
+        retry().unwrap();
+
+        let ledger = ledger_dir(&app).join(LEDGER);
         let original =
             serde_json::json!({"version":1,"sessions":{COPIED:{"buckets":[]}},"deleted":[]})
                 .to_string();
         fs::write(&ledger, &original).unwrap();
-        let cleaned = deletion(&app, COPIED);
-        let paths = BTreeSet::from([database(COPIED)]);
-        assert!(fold(home, &cleaned, &paths).is_err());
+        assert!(retry().is_err());
         assert_eq!(fs::read_to_string(&ledger).unwrap(), original);
         fs::remove_file(&profile).unwrap();
         fs::rename(moved, profile).unwrap();
-        fold(home, &cleaned, &paths).unwrap();
+        retry().unwrap();
         let saved = read_ledger(&ledger).unwrap();
         assert_eq!(
             saved["sessions"][COPIED]["knownCopies"],

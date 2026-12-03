@@ -2,8 +2,6 @@ import DOMPurify from 'dompurify';
 import { Marked, type Tokens } from 'marked';
 import { fileLink } from './fileLink';
 
-export { fileLink } from './fileLink';
-
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 

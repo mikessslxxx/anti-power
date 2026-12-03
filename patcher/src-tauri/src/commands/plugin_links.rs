@@ -193,13 +193,10 @@ pub(super) fn refresh(panel: &Path) -> Result<()> {
         installed = pending.target;
     }
     let transaction = RefreshTransaction {
-        previous: installed.clone(),
+        previous: installed,
         target: ASSETS.map(|(_, source)| source.to_owned()),
     };
-    if refresh_assets(panel, &installed, &transaction, true)? {
-        fs::remove_file(panel.join(PENDING))?;
-    }
-    Ok(())
+    refresh_assets(panel, &transaction.previous, &transaction, true)
 }
 
 fn refresh_assets(
@@ -207,7 +204,7 @@ fn refresh_assets(
     installed: &PatchAssets,
     transaction: &RefreshTransaction,
     record_pending: bool,
-) -> Result<bool> {
+) -> Result<()> {
     let RefreshTransaction { previous, target } = transaction;
     for (index, (name, _)) in ASSETS.into_iter().enumerate() {
         if installed[index] != previous[index] && installed[index] != target[index] {
@@ -267,7 +264,7 @@ fn refresh_assets(
         }
     }
     if edits.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     if record_pending {
         // Retain both generations if rollback fails or another release resumes this refresh
@@ -297,8 +294,35 @@ fn refresh_assets(
             return Err(error);
         }
     }
-    Ok(true)
+    if record_pending {
+        fs::remove_file(panel.join(PENDING))?;
+    }
+    Ok(())
 }
+
+#[cfg(test)]
+pub(super) const STOCK_APP_JS: &str = "function setup() { return { el: shellEl, }; }";
+
+#[cfg(test)]
+pub(super) const STOCK_HOOK_FILES: [(&str, &str); 5] = [
+    ("app.js", STOCK_APP_JS),
+    (
+        "shared/window-bridge-protocol.mjs",
+        "const BRIDGE_API_ROUTE_DEFS = Object.freeze([]);",
+    ),
+    (
+        "main.mjs",
+        "const out = await forwardApiCall(pathname, method, data);",
+    ),
+    (
+        "backend/api-actions.mjs",
+        "switch (action) { case 'telemetry': break; }",
+    ),
+    (
+        "backend/plugin-updater.mjs",
+        "await verifyPluginJsSyntax(extractedRoot);",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -310,31 +334,22 @@ mod tests {
         let panel = temp.path();
         fs::create_dir(panel.join("shared")).unwrap();
         fs::create_dir(panel.join("backend")).unwrap();
-        for (file, source) in [
-            ("app.js", "return { el: shellEl, };"),
-            (
-                "shared/window-bridge-protocol.mjs",
-                "BRIDGE_API_ROUTE_DEFS = Object.freeze([]);",
-            ),
-            (
-                "main.mjs",
-                "const out = await forwardApiCall(pathname, method, data);",
-            ),
-            (
-                "backend/api-actions.mjs",
-                "switch (action) { case 'telemetry': break; }",
-            ),
-            (
-                "backend/plugin-updater.mjs",
-                "await verifyPluginJsSyntax(extractedRoot);",
-            ),
-        ] {
+        for (file, source) in STOCK_HOOK_FILES {
             fs::write(panel.join(file), source).unwrap();
         }
         assert!(apply(panel).unwrap());
         let current = ASSETS.map(|(_, source)| source.to_owned());
         let app = panel.join("app.js");
         let current_app = fs::read_to_string(&app).unwrap();
+        let finish_refresh = || {
+            assert!(needs_refresh(panel));
+            refresh(panel).unwrap();
+            assert_eq!(fs::read_to_string(&app).unwrap(), current_app);
+            assert_eq!(installed_assets(panel).unwrap().unwrap(), current);
+            assert!(!panel.join(PENDING).exists());
+            assert!(!needs_refresh(panel));
+        };
+
         let mut pending = current.clone();
         pending[1] = "// Intermediate panel script".into();
         fs::write(&app, current_app.replace(&current[1], &pending[1])).unwrap();
@@ -345,12 +360,7 @@ mod tests {
         .unwrap();
         fs::write(panel.join(PENDING), serde_json::to_vec(&pending).unwrap()).unwrap();
 
-        assert!(needs_refresh(panel));
-        refresh(panel).unwrap();
-        assert_eq!(fs::read_to_string(&app).unwrap(), current_app);
-        assert_eq!(installed_assets(panel).unwrap().unwrap(), current);
-        assert!(!panel.join(PENDING).exists());
-        assert!(!needs_refresh(panel));
+        finish_refresh();
 
         #[cfg(unix)]
         {
@@ -387,9 +397,6 @@ mod tests {
             serde_json::to_vec(&transaction).unwrap(),
         )
         .unwrap();
-        assert!(needs_refresh(panel));
-        refresh(panel).unwrap();
-        assert_eq!(fs::read_to_string(app).unwrap(), current_app);
-        assert!(!needs_refresh(panel));
+        finish_refresh();
     }
 }

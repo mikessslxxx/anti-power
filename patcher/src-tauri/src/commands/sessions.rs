@@ -113,7 +113,7 @@ pub struct SessionMessage {
     pub ts: Option<u64>,
 }
 
-async fn session_worker<T: Send + 'static>(
+pub(super) async fn session_worker<T: Send + 'static>(
     action: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {

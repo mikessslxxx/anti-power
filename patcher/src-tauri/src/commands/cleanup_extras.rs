@@ -147,10 +147,15 @@ fn filtered_app_storage(
             },
             Value::Array(list) => {
                 let before = list.len();
-                let unknown_reference = list.iter().any(|item| {
-                    !item.is_string() && mentions_any(item.to_string().as_bytes(), ids)
+                let mut unknown_reference = false;
+                list.retain(|item| {
+                    if let Some(id) = item.as_str() {
+                        return !contains_id(ids, id);
+                    }
+                    unknown_reference =
+                        unknown_reference || mentions_any(item.to_string().as_bytes(), ids);
+                    true
                 });
-                list.retain(|item| !item.as_str().is_some_and(|id| contains_id(ids, id)));
                 (list.len() != before, unknown_reference)
             }
             _ => (false, mentions_any(value.to_string().as_bytes(), ids)),
@@ -249,6 +254,19 @@ mod tests {
         list.iter().map(|id| (*id).to_owned()).collect()
     }
 
+    fn window_state_file(home: &Path) -> PathBuf {
+        let app_data = home.join(APP_DATA);
+        fs::create_dir_all(&app_data).unwrap();
+        app_data.join(APP_STORAGE)
+    }
+
+    fn app_deletion(home: &Path) -> Cleaned {
+        Cleaned {
+            root: home.join(".gemini/antigravity"),
+            ids: ids(&[TARGET]),
+        }
+    }
+
     #[test]
     fn parses_node_json_with_a_truncated_emoji() {
         let parse = |text: &str| parse_node_json::<Value>(text.as_bytes());
@@ -292,30 +310,23 @@ mod tests {
     fn shared_window_layout_survives_an_index_only_copy() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let app_data = home.join(APP_DATA);
         let cli = home.join(".gemini/antigravity-cli/cache");
-        fs::create_dir_all(&app_data).unwrap();
         fs::create_dir_all(&cli).unwrap();
-        fs::write(app_data.join(APP_STORAGE), app_storage()).unwrap();
+        let path = window_state_file(home);
+        let original = app_storage();
+        fs::write(&path, &original).unwrap();
         let metadata = cli.join("conversation_metadata.json");
         fs::write(
             &metadata,
             serde_json::json!({"conversations":{TARGET:{}}}).to_string(),
         )
         .unwrap();
-        let selected = Cleaned {
-            root: home.join(".gemini/antigravity"),
-            ids: ids(&[TARGET]),
-        };
+        let selected = app_deletion(home);
         assert!(clean_local(home, &selected, &BTreeSet::new()).is_empty());
-        assert!(fs::read_to_string(app_data.join(APP_STORAGE))
-            .unwrap()
-            .contains(TARGET));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
         fs::remove_file(metadata).unwrap();
         assert!(clean_local(home, &selected, &BTreeSet::new()).is_empty());
-        assert!(!fs::read_to_string(app_data.join(APP_STORAGE))
-            .unwrap()
-            .contains(TARGET));
+        assert!(!fs::read_to_string(path).unwrap().contains(TARGET));
     }
 
     #[test]
@@ -347,9 +358,7 @@ mod tests {
     fn retries_damaged_window_state_after_cleaning_valid_entries() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let app_data = home.join(APP_DATA);
         let cli = home.join(".gemini/antigravity-cli");
-        fs::create_dir_all(&app_data).unwrap();
         fs::create_dir_all(&cli).unwrap();
         let history = format!(r#"{{"conversationId":"{FORK}","display":"#);
         fs::write(cli.join("history.jsonl"), history).unwrap();
@@ -358,12 +367,9 @@ mod tests {
         let mut state: Value =
             serde_json::from_str(&app_storage().replace(TARGET, &target)).unwrap();
         state[LAYOUT_INDEX] = partial.clone().into();
-        let path = app_data.join(APP_STORAGE);
+        let path = window_state_file(home);
         fs::write(&path, state.to_string()).unwrap();
-        let cleaned = Cleaned {
-            root: home.join(".gemini/antigravity"),
-            ids: ids(&[TARGET]),
-        };
+        let cleaned = app_deletion(home);
 
         let warnings = clean_local(home, &cleaned, &BTreeSet::new());
         assert_eq!(warnings.len(), 1);
@@ -385,9 +391,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let app = home.join(APP_DATA);
-        fs::create_dir_all(&app).unwrap();
-        let path = app.join(APP_STORAGE);
+        let path = window_state_file(home);
         let pane = json!({"conversationPanes": [TARGET]}).to_string();
         let mut state = json!({
             PANES[0]: pane,
@@ -395,10 +399,7 @@ mod tests {
             LAYOUT_INDEX: json!([TARGET, {"id": TARGET}, FORK]).to_string(),
         });
         fs::write(&path, state.to_string()).unwrap();
-        let receipt = Cleaned {
-            root: home.join(".gemini/antigravity"),
-            ids: ids(&[TARGET]),
-        };
+        let receipt = app_deletion(home);
         let retry = || clean_local(home, &receipt, &BTreeSet::new());
 
         let warnings = retry();

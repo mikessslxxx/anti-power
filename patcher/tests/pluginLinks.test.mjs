@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { openTarget, prepareUpdate } from '../src-tauri/usage-monitor-links/adapter.mjs';
 
-const assets = new URL('../src-tauri/usage-monitor-links/', import.meta.url);
+const panelScript = await fs.readFile(new URL('../src-tauri/usage-monitor-links/panel.js', import.meta.url), 'utf8');
 
 async function stageUpdate(t) {
   const temp = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'anti-power-links-')));
@@ -87,16 +87,16 @@ test('only valid local navigation uses a bounded OS handler', async () => {
   const calls = [];
   const run = (...args) => calls.push(args);
   const id = '10000000-0000-4000-8000-000000000001';
-  assert.equal((await openTarget({ url: 'antipower://plugins' }, false, run, 'darwin')).status, 403);
-  assert.equal((await openTarget({ url: `antipower://session/agy/${id}?profile=%2F` }, true, run, 'darwin')).status, 400);
-  assert.equal((await openTarget({ url: `antipower://session/agy/${id}?profile=%ff` }, true, run, 'darwin')).status, 400);
-  assert.equal((await openTarget({ url: `antipower://session/agy/${id}?profile=local\nprofile` }, true, run, 'darwin')).status, 400);
-  assert.equal((await openTarget({ url: `antipower://session/agy/${id}?profile=local\x7fprofile` }, true, run, 'darwin')).status, 400);
-  assert.equal((await openTarget({ url: `antipower://session/agy/${id}?profile=local%7fprofile` }, true, run, 'darwin')).status, 400);
+  const open = async (url, local = true) => (await openTarget({ url }, local, run, 'darwin')).status;
+  const session = `antipower://session/agy/${id}`;
+  assert.equal(await open('antipower://plugins', false), 403);
+  for (const profile of ['%2F', '%ff', 'local\nprofile', 'local\x7fprofile', 'local%7fprofile']) {
+    assert.equal(await open(`${session}?profile=${profile}`), 400, profile);
+  }
   assert.equal(calls.length, 0);
-  assert.equal((await openTarget({ url: `antipower://session/agy/${id}?profile=local+profile` }, true, run, 'darwin')).status, 200);
-  assert.equal((await openTarget({ url: `antipower://session/AGY/${id}?profile=work` }, true, run, 'darwin')).status, 200);
-  assert.equal((await openTarget({ url: 'ANTIPOWER://PLUGINS/' }, true, run, 'darwin')).status, 200);
+  assert.equal(await open(`${session}?profile=local+profile`), 200);
+  assert.equal(await open(`antipower://session/AGY/${id}?profile=work`), 200);
+  assert.equal(await open('ANTIPOWER://PLUGINS/'), 200);
   assert.deepEqual(calls, [
     ['/usr/bin/open', [`antipower://session/agy/${id}?profile=local+profile`], { timeout: 5000, maxBuffer: 65536 }],
     ['/usr/bin/open', [`antipower://session/agy/${id}?profile=work`], { timeout: 5000, maxBuffer: 65536 }],
@@ -104,92 +104,107 @@ test('only valid local navigation uses a bounded OS handler', async () => {
   ]);
 });
 
-test('unexpected session source and malformed profile fall back to the plugins link', async () => {
-  const source = await fs.readFile(new URL('./panel.js', assets), 'utf8');
-  const id = '10000000-0000-4000-8000-000000000001';
-  const row = { cascadeId: id, appSource: 'constructor' };
-  const state = { selectedConversationId: id, telemetry: { conversations: [row] } };
-  let link, sync;
-  runInNewContext(source, {
-    shellEl: { querySelector: selector => selector === '.session-right' ? { insertBefore() {} } : null },
-    document: { createElement: () => link = {
-      setAttribute(name, value) { this[name] = value; },
-      addEventListener() {},
-    } },
-    telemetryStore: { getState: () => state, subscribe(_, callback) { sync = callback; } },
-    getWindowBridgeConfig: () => null,
-    onCleanup() {},
-  });
-  assert.equal(link.href, 'antipower://plugins');
-  row.appSource = 'cli';
-  row.profile = '\ud800';
-  sync();
-  assert.equal(link.href, 'antipower://plugins');
-  row.profile = 'bad\x7fprofile';
-  sync();
-  assert.equal(link.href, 'antipower://plugins');
-  row.profile = 'my profile';
-  sync();
-  assert.equal(link.href, `antipower://session/agy/${id}?profile=my%20profile`);
-});
-
-test('panel teardown releases the link and ignores a late navigation failure', async () => {
-  const source = await fs.readFile(new URL('./panel.js', assets), 'utf8');
-  let cleanup, listener, reject;
-  let subscriptions = 0;
-  let removed = false;
+function mountPanel(state, { bridge, callSidecarApi } = {}) {
+  const panel = { subscriptions: 0 };
   const link = {
     setAttribute(name, value) { this[name] = value; },
     getAttribute(name) { return this[name]; },
-    addEventListener(_, callback) { listener = callback; },
-    removeEventListener(_, callback) { assert.equal(listener, callback); listener = undefined; },
-    remove() { removed = true; },
+    removeAttribute(name) { delete this[name]; },
+    addEventListener(_, callback) { panel.click = callback; },
+    removeEventListener(_, callback) { assert.equal(panel.click, callback); delete panel.click; },
+    remove() { this.removed = true; },
   };
-  runInNewContext(source, {
+  runInNewContext(panelScript, {
     shellEl: { querySelector: selector => selector === '.session-right' ? { insertBefore() {} } : null },
     document: { createElement: () => link },
     telemetryStore: {
-      getState: () => ({}),
-      subscribe() { subscriptions++; return () => subscriptions--; },
+      getState: () => state,
+      subscribe(_, sync) {
+        panel.sync = sync;
+        panel.subscriptions++;
+        return () => panel.subscriptions--;
+      },
     },
-    getWindowBridgeConfig: () => null,
-    onCleanup: callback => { cleanup = callback; },
+    getWindowBridgeConfig: () => bridge,
+    onCleanup: cleanup => { panel.cleanup = cleanup; },
     window: { sidecar: { fetch() {} } },
-    callSidecarApi: () => new Promise((_, fail) => { reject = fail; }),
+    callSidecarApi,
   });
-  const click = listener({ preventDefault() {} });
-  cleanup();
-  cleanup();
+  panel.link = link;
+  return panel;
+}
+
+test('unexpected session source and malformed profile fall back to the plugins link', () => {
+  const id = '10000000-0000-4000-8000-000000000001';
+  const row = { cascadeId: id, appSource: 'constructor' };
+  const panel = mountPanel({ selectedConversationId: id, telemetry: { conversations: [row] } });
+  assert.equal(panel.link.href, 'antipower://plugins');
+  row.appSource = 'cli';
+  for (const profile of ['\ud800', 'bad\x7fprofile']) {
+    row.profile = profile;
+    panel.sync();
+    assert.equal(panel.link.href, 'antipower://plugins');
+  }
+  row.profile = 'my profile';
+  panel.sync();
+  assert.equal(panel.link.href, `antipower://session/agy/${id}?profile=my%20profile`);
+});
+
+test('only the active local VS Code chat receives a session link', () => {
+  const id = '10000000-0000-4000-8000-000000000001';
+  const other = '10000000-0000-4000-8000-000000000002';
+  const state = {
+    hostRouteConversationId: id,
+    telemetry: { conversations: [id, other].map(cascadeId => ({ cascadeId, appSource: 'ide' })) },
+  };
+  const bridge = { endpointId: 'local', isVsCodeHost: true, forceTopbarMode: false };
+  const { link, sync } = mountPanel(state, { bridge });
+  const sessionUrl = `antipower://session/vscode/${id}`;
+  assert.equal(link.href, sessionUrl);
+  state.selectedConversationId = other;
+  sync();
+  assert.equal(link.href, 'antipower://plugins');
+  state.selectedConversationId = id;
+  bridge.forceTopbarMode = true;
+  sync();
+  assert.equal(link.href, 'antipower://plugins');
+
+  bridge.forceTopbarMode = false;
+  const localEndpoint = { id: 'remote:vscode-local-http-50001', isRemote: false };
+  bridge.endpointId = localEndpoint.id;
+  state.telemetry.endpoint = localEndpoint;
+  sync();
+  assert.equal(link.hidden, false);
+  assert.equal(link.href, sessionUrl);
+  bridge.endpointId = 'remote:ssh';
+  for (const endpoint of [localEndpoint, { id: bridge.endpointId, isRemote: true }]) {
+    state.telemetry.endpoint = endpoint;
+    sync();
+    assert.equal(link.hidden, true);
+    assert.equal(link.href, undefined);
+  }
+});
+
+test('panel teardown releases the link and ignores a late navigation failure', async () => {
+  let reject;
+  const panel = mountPanel({}, { callSidecarApi: () => new Promise((_, fail) => { reject = fail; }) });
+  const click = panel.click({ preventDefault() {} });
+  panel.cleanup();
+  panel.cleanup();
   reject(Error('late'));
   await click;
-  assert.equal(subscriptions, 0);
-  assert.equal(listener, undefined);
-  assert.equal(removed, true);
-  assert.equal(link.textContent, 'Anti-Power');
+  assert.equal(panel.subscriptions, 0);
+  assert.equal(panel.click, undefined);
+  assert.equal(panel.link.removed, true);
+  assert.equal(panel.link.textContent, 'Anti-Power');
 });
 
 test('panel link formats non-Error sidecar rejections without throwing', async () => {
-  const source = await fs.readFile(new URL('./panel.js', assets), 'utf8');
-  let listener, failure;
-  const link = {
-    setAttribute(name, value) { this[name] = value; },
-    getAttribute(name) { return this[name]; },
-    addEventListener(_, callback) { listener = callback; },
-    removeEventListener() {},
-    remove() {},
-  };
-  runInNewContext(source, {
-    shellEl: { querySelector: selector => selector === '.session-right' ? { insertBefore() {} } : null },
-    document: { createElement: () => link },
-    telemetryStore: { getState: () => ({}), subscribe() { return () => {}; } },
-    getWindowBridgeConfig: () => null,
-    onCleanup() {},
-    window: { sidecar: { fetch() {} } },
-    callSidecarApi: () => Promise.reject(failure),
-  });
-  for (const [reason, expected] of [[null, 'Anti-Power · null'], ['sidecar offline', 'Anti-Power · sidecar offline']]) {
+  let failure;
+  const panel = mountPanel({}, { callSidecarApi: () => Promise.reject(failure) });
+  for (const reason of [null, 'sidecar offline']) {
     failure = reason;
-    await listener({ preventDefault() {} });
-    assert.equal(link.textContent, expected);
+    await panel.click({ preventDefault() {} });
+    assert.equal(panel.link.textContent, `Anti-Power · ${reason}`);
   }
 });

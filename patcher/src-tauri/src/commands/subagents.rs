@@ -48,13 +48,15 @@ impl AgentMetadata {
                 meta.info.name = Some(name);
             }
         }
-        let depth = row.get::<_, i64>("nesting_depth").ok();
+        let nested = row
+            .get::<_, i64>("nesting_depth")
+            .is_ok_and(|depth| depth > 0);
         if let Ok(parent) = row.get::<_, String>("parent_conversation_id") {
             let parent_id = other_id(&parent, id);
-            meta.info.with_parent = parent_id.is_some() && depth.is_some_and(|d| d > 0);
+            meta.info.with_parent = parent_id.is_some() && nested;
             meta.info.parent_id = parent_id.or(meta.info.parent_id);
         }
-        meta.nested |= depth.is_some_and(|d| d > 0)
+        meta.nested |= nested
             || row
                 .get::<_, String>("source")
                 .is_ok_and(|s| s == "CORTEX_TRAJECTORY_SOURCE_SUBAGENT");

@@ -93,17 +93,20 @@ fn patch_text() -> String {
 }
 
 fn installed_patch(source: &str, current: &str) -> Result<Option<(Range<usize>, bool)>> {
-    if !source.contains(START) && !source.contains(END) {
-        return Ok(None);
+    let mut starts = source.match_indices(START);
+    let mut ends = source.match_indices(END);
+    let (start, end) = match (starts.next(), ends.next()) {
+        (None, None) => return Ok(None),
+        (Some((start, _)), Some((end, _))) if starts.next().is_none() && ends.next().is_none() => {
+            (start, end)
+        }
+        _ => return Err("Invalid quota patch markers".into()),
+    };
+    let newline = end + END.len();
+    if end < start || source.as_bytes().get(newline) != Some(&b'\n') {
+        return Err("The existing quota patch was modified".into());
     }
-    if source.matches(START).count() != 1 || source.matches(END).count() != 1 {
-        return Err("Invalid quota patch markers".into());
-    }
-    let start = source.find(START).unwrap();
-    let end = source[start..]
-        .find(&format!("{END}\n"))
-        .ok_or("The existing quota patch was modified")?;
-    let range = start..start + end + END.len() + 1;
+    let range = start..newline + 1;
     let patch = &source[range.clone()];
     let needs_update = patch != current;
     if needs_update
@@ -213,7 +216,13 @@ mod tests {
         assert!(rewrite(&patched, true).unwrap().is_none());
         assert_eq!(rewrite(&patched, false).unwrap().unwrap(), before);
         assert!(rewrite(&format!("{ANCHOR} {ANCHOR}"), true).is_err());
-        assert!(rewrite(&format!("{START}{END}"), false).is_err());
+        for invalid in [
+            format!("{START}{END}"),
+            format!("{END}\n{START}"),
+            format!("{START}{START}{END}\n"),
+        ] {
+            assert!(rewrite(&invalid, false).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -259,12 +268,13 @@ mod tests {
     #[test]
     fn rejects_enabling_a_recognized_patch_at_the_wrong_location() {
         let before = format!("function activate() {{{ANCHOR}}}\n");
-        for invalid in [
-            format!("{}{before}", patch_text()),
-            format!("{ANCHOR}\n{}", patch_text()),
+        let patch = patch_text();
+        for (invalid, restored) in [
+            (format!("{patch}{before}"), before),
+            (format!("{ANCHOR}\n{patch}"), format!("{ANCHOR}\n")),
         ] {
             assert!(rewrite(&invalid, true).is_err());
-            assert!(rewrite(&invalid, false).unwrap().is_some());
+            assert_eq!(rewrite(&invalid, false).unwrap().unwrap(), restored);
         }
     }
 

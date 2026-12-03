@@ -10,8 +10,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 });
 
-function element(nodeName, attrs = {}) {
-  const attributes = { ...attrs };
+function element(nodeName, attributes) {
   return {
     nodeName,
     attributes,
@@ -23,21 +22,16 @@ function element(nodeName, attrs = {}) {
 
 // Exercise Marked's output at the sanitization boundary without a browser DOM
 function markdown(t, nodes = []) {
-  const hooks = new Map();
-  const addHook = t.mock.fn((name, hook) => {
-    hooks.set(name, hook);
-  });
+  const hooks = {};
   const sanitize = t.mock.fn(html => {
-    const hook = hooks.get('afterSanitizeAttributes');
-    if (hook) {
-      for (const node of nodes) hook(node);
-    }
+    for (const node of nodes) hooks.afterSanitizeAttributes?.(node);
     return html;
   });
+  const addHook = (name, hook) => { hooks[name] = hook; };
   const modules = { marked, './fileLink': fileLink, dompurify: { sanitize, addHook } };
   const exports = {};
   new Function('require', 'exports', outputText)(name => modules[name], exports);
-  return { render: exports.renderMarkdown, sanitize, addHook };
+  return { render: exports.renderMarkdown, sanitize };
 }
 
 test('an image label inside a link keeps a single anchor and standalone images stay opt-in', t => {
@@ -53,7 +47,7 @@ test('file links retain local Windows paths and transcript markup stays inert', 
   t.mock.getter(navigator, 'platform', () => 'Win32');
   const input = element('INPUT', { type: 'text' });
   const anchor = element('A', { href: 'https://example.test' });
-  const { render, sanitize, addHook } = markdown(t, [input, anchor]);
+  const { render, sanitize } = markdown(t, [input, anchor]);
   const result = render([
     '[Local](file:///C:/notes/hello%20world.md#L9) [Remote](file://server/share/notes.md)',
     '<em>literal</em>',
@@ -66,8 +60,6 @@ test('file links retain local Windows paths and transcript markup stays inert', 
   assert.match(result, /&#60;em&#62;literal&#60;\/em&#62;/);
   assert.match(result, /<input type="checkbox" disabled checked>/);
   assert.match(result, /class="md-code-lang">ts<\/span>/);
-  assert.equal(addHook.mock.callCount(), 1);
-  assert.equal(addHook.mock.calls[0].arguments[0], 'afterSanitizeAttributes');
   assert.deepEqual(input.attributes, { type: 'checkbox', disabled: '' });
   assert.deepEqual(anchor.attributes, { href: 'https://example.test' });
   assert.equal(sanitize.mock.callCount(), 1);
@@ -80,21 +72,19 @@ test('file links retain local Windows paths and transcript markup stays inert', 
 
 test('unsafe link and image schemes are rejected', t => {
   const { render } = markdown(t);
+  const unsafe = [
+    ['JS', 'javascript:alert(1)'],
+    ['Data', 'data:text/html,<script>1</script>'],
+    ['VB', 'vbscript:x'],
+  ];
   const result = render([
-    '[JS](javascript:alert(1))',
-    '[Data](data:text/html,<script>1</script>)',
-    '[VB](vbscript:x)',
-    '![JS img](javascript:alert(1))',
-    '![Data img](data:text/html,<script>1</script>)',
-    '![VB img](vbscript:x)',
+    ...unsafe.flatMap(([label, href]) => [`[${label}](${href})`, `![${label} img](${href})`]),
     '[![Badge](https://example.test/badge.png)](javascript:alert(1))',
   ].join('\n\n'));
   assert.doesNotMatch(result, /<a\b|href=|javascript:|data:|vbscript:/i);
-  assert.match(result, /<p>JS<\/p>/);
-  assert.match(result, /<p>Data<\/p>/);
-  assert.match(result, /<p>VB<\/p>/);
-  assert.match(result, /<span class="md-image">JS img<\/span>/);
-  assert.match(result, /<span class="md-image">Data img<\/span>/);
-  assert.match(result, /<span class="md-image">VB img<\/span>/);
+  for (const [label] of unsafe) {
+    assert.ok(result.includes(`<p>${label}</p>`), label);
+    assert.ok(result.includes(`<span class="md-image">${label} img</span>`), label);
+  }
   assert.match(result, /<span class="md-image">Badge<\/span>/);
 });

@@ -2,7 +2,7 @@ use super::antigravity_clean::{
     index_name, indexed_ids, read_store, HISTORY, RECENTS, STAGE_PREFIX,
 };
 use super::antigravity_store::{
-    checked_file, checked_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
+    checked_file, checked_path, conversation_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
 };
 use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
 use super::subagents::AgentMetadata;
@@ -468,7 +468,7 @@ pub(super) fn store_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
             for entry in fs::read_dir(path)? {
                 let name = entry?.file_name();
                 let text = name.to_string_lossy();
-                let id = text.split('.').next().unwrap_or_default();
+                let (id, _) = artifact_name(&text);
                 if valid_id(id) {
                     ids.insert(id.to_ascii_lowercase());
                 }
@@ -490,10 +490,6 @@ pub(super) fn checked_root(home: &Path, root: &Path) -> io::Result<()> {
             "Antigravity store not found",
         ))
     }
-}
-
-fn conversation_path(root: &Path, id: &str) -> PathBuf {
-    root.join("conversations").join(format!("{id}.db"))
 }
 
 fn transcript_messages(root: &Path, id: &str, limit: u64) -> io::Result<Vec<SessionMessage>> {
@@ -614,17 +610,9 @@ fn read_index_table(
         if table == "conversation_summaries" {
             let (agent, _) = AgentMetadata::from_summary(row, &id);
             candidate.agent = agent;
-            candidate.title = index_text(row, "title")
-                .as_deref()
-                .and_then(user_text)
-                .map(|text| shorten(text, 120));
-            candidate.summary = index_text(row, "preview")
-                .as_deref()
-                .and_then(user_text)
-                .map(|text| shorten(text, 160));
-            candidate.project_dir = index_text(row, "workspace_uris")
-                .as_deref()
-                .and_then(workspace_dir);
+            candidate.title = summary_text(index_text(row, "title"), 120);
+            candidate.summary = summary_text(index_text(row, "preview"), 160);
+            candidate.project_dir = index_text(row, "workspace_uris").and_then(workspace_dir);
             candidate.indexed_at = index_time(row, "last_modified_time").filter(|time| *time != 0);
         }
     }
@@ -639,15 +627,15 @@ fn read_metadata(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
         .ok_or("Unknown session metadata format")?;
     for (id, entry) in entries.iter().filter(|(id, _)| valid_id(id)) {
         let summary = &entry["summary"];
-        let text = |name: &str, max_chars| {
-            summary[name]
-                .as_str()
-                .and_then(user_text)
-                .map(|text| shorten(text, max_chars))
-        };
         let candidate = candidates.indexed(id);
-        candidate.title = candidate.title.take().or_else(|| text("Title", 120));
-        candidate.summary = candidate.summary.take().or_else(|| text("Preview", 160));
+        candidate.title = candidate
+            .title
+            .take()
+            .or_else(|| summary_text(summary["Title"].as_str(), 120));
+        candidate.summary = candidate
+            .summary
+            .take()
+            .or_else(|| summary_text(summary["Preview"].as_str(), 160));
         candidate.project_dir = candidate.project_dir.take().or_else(|| {
             let uris = summary["WorkspaceURIs"].as_array()?;
             uris.iter()
@@ -666,9 +654,14 @@ fn read_metadata(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
     Ok(())
 }
 
-fn index_text(row: &Row<'_>, name: &str) -> Option<String> {
-    let value = row.get::<_, String>(name).ok()?;
-    (!value.trim().is_empty()).then_some(value)
+fn index_text<'a>(row: &'a Row<'_>, name: &str) -> Option<&'a str> {
+    row.get_ref(name).ok()?.as_str().ok()
+}
+
+fn summary_text(value: Option<&str>, max_chars: usize) -> Option<String> {
+    value
+        .and_then(user_text)
+        .map(|text| shorten(text, max_chars))
 }
 
 fn index_time(row: &Row<'_>, name: &str) -> Option<u64> {
@@ -714,22 +707,29 @@ fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<St
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let path = entry.path();
-            let (id, modified) = match dir {
-                "brain" if valid_id(name) => (name, artifact_tree_time(&path, warnings)),
-                "annotations" => match name.strip_suffix(".pbtxt") {
-                    Some(id) if valid_id(id) => (id, nonempty_file_time(&path, warnings)),
-                    _ => continue,
-                },
-                "presence" => (name.strip_suffix(".lock").unwrap_or_default(), None),
-                "conversations" => conversation_artifact(name, &path, warnings),
+            let (id, suffix) = artifact_name(name);
+            if !valid_id(id) {
+                continue;
+            }
+            let modified = match (dir, suffix) {
+                ("brain", "") => artifact_tree_time(&path, warnings),
+                ("annotations", ".pbtxt") | ("conversations", ".pb" | ".db" | ".db-wal") => {
+                    nonempty_file_time(&path, warnings)
+                }
+                ("conversations", ".db-shm" | ".db-journal") => {
+                    if nonempty_file_time(&path.with_extension("db"), warnings).is_some() {
+                        None
+                    } else {
+                        nonempty_file_time(&path, warnings)
+                    }
+                }
+                ("presence", ".lock") => None,
                 _ => continue,
             };
-            if valid_id(id) {
-                if let Some(modified) = modified {
-                    candidates.record_file(id, modified);
-                } else {
-                    record_spelling(&mut placeholders, id);
-                }
+            if let Some(modified) = modified {
+                candidates.record_file(id, modified);
+            } else {
+                record_spelling(&mut placeholders, id);
             }
         }
     }
@@ -738,27 +738,9 @@ fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<St
     }
 }
 
-fn conversation_artifact<'a>(
-    name: &'a str,
-    path: &Path,
-    warnings: &mut Vec<String>,
-) -> (&'a str, Option<SystemTime>) {
-    let Some((id, extension)) = name.split_once('.') else {
-        return ("", None);
-    };
-    if !valid_id(id) {
-        return ("", None);
-    }
-    // Index-only cleanup requires zero-byte placeholders even when a database has no steps
-    let modified = match extension {
-        "pb" | "db" | "db-wal" => nonempty_file_time(path, warnings),
-        "db-shm" | "db-journal" => nonempty_file_time(&path.with_extension("db"), warnings)
-            .is_none()
-            .then(|| nonempty_file_time(path, warnings))
-            .flatten(),
-        _ => return ("", None),
-    };
-    (id, modified)
+// Split at the first dot and keep it so "<id>" and "<id>." stay distinct
+fn artifact_name(name: &str) -> (&str, &str) {
+    name.split_at(name.find('.').unwrap_or(name.len()))
 }
 
 pub(super) fn has_conversation_data(db: &Connection) -> rusqlite::Result<bool> {
@@ -1810,7 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_history_protects_each_decoded_owner_and_cannot_be_exported() {
+    fn ambiguous_history_protects_candidate_ids_and_rejects_selected_exports() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity-cli");
         fs::create_dir_all(&root).unwrap();
@@ -1821,33 +1803,11 @@ mod tests {
         fs::write(root.join(HISTORY), &row).unwrap();
         let candidates = [PARENT.to_owned(), FORK.to_owned(), AGENT.to_owned()].into();
         assert_eq!(
-            history_matches(&root, &candidates).unwrap(),
-            [PARENT.to_owned(), FORK.to_owned()].into()
-        );
-        assert_eq!(
             live_ids(home.path(), &root, CLI, None).unwrap(),
             [PARENT.to_owned(), FORK.to_owned()].into()
         );
-        assert!(history_owner(row.as_bytes()).is_none());
-        for id in [PARENT, FORK] {
-            assert!(history_row_id(row.as_bytes(), Some(&[id.to_owned()].into())).is_err());
-        }
-        assert!(history_row_id(row.as_bytes(), None).is_err());
-        assert!(
-            history_row_id(row.as_bytes(), Some(&[AGENT.to_owned()].into()))
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn concatenated_history_records_are_ambiguous_and_protect_all_owners() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join(".gemini/antigravity-cli");
-        fs::create_dir_all(&root).unwrap();
-        let escaped = PARENT.replacen('8', r"\u0038", 1);
-        let candidates = [PARENT.to_owned(), FORK.to_owned(), AGENT.to_owned()].into();
         for row in [
+            row,
             format!(
                 r#"{{"conversationId":"{FORK}","display":"a"}}{{"conversationId":"{escaped}","display":"b"}}"#
             ),
