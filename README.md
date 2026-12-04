@@ -8,7 +8,7 @@
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Antigravity_App-2.37.0-green.svg" alt="Antigravity App">
   <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.22-green.svg" alt="Antigravity CLI">
-  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity for VS Code 1.13.0 (verified on macOS)"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity for VS Code 1.14.0"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
 </p>
 
@@ -28,7 +28,7 @@
 - Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
 - Previews and clears empty model probe sessions in Magpie's separate store
 
-Verified on macOS with Antigravity App 2.37.0, Antigravity CLI 1.5.22, and Google Antigravity for VS Code (`google.google-antigravity`) 1.13.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Verified on macOS with Antigravity App 2.37.0, Antigravity CLI 1.5.22, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Export and migration
 
@@ -93,8 +93,8 @@ On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to u
 
 VS Code supports two independent options:
 
-- **Launch VS Code with quota capsule** (macOS) requires Usage Monitor v1.5.7 or later. Quit VS Code before launching. The capsule appears beside the Antigravity composer by default, and the panel header button opens the current session.
-- **Enable status bar monitoring** supports the verified Google Antigravity for VS Code 1.13.0 build. The status bar shows output speed, time to first token, and context usage for the latest completed call in the active chat, or the lowest remaining quota when session metrics are unavailable. Hover to see quota and reset times for each pool. Reload affected VS Code windows after applying, updating, or restoring.
+- The quota capsule requires Usage Monitor v1.5.7 or later. Fully restart VS Code after first enabling its debugging port. When Usage Monitor detects the active port, it attaches the capsule beside the Antigravity composer by default, and the panel header button opens the current session.
+- **Enable status bar monitoring** supports the verified Google Antigravity for VS Code 1.13.0 and 1.14.0 builds. The status bar shows output speed, time to first token, and context usage for the latest completed call in the active chat, or the lowest remaining quota when session metrics are unavailable. Hover to see quota and reset times for each pool. Reload affected VS Code windows after applying, updating, or restoring.
 
 If you installed Anti-Power Usage with v5.1–5.2, uninstall it with the older version first to restore its CLI status line. Its ledger stays on disk and is not imported by Usage Monitor.
 

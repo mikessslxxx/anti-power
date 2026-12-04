@@ -39,7 +39,7 @@
             <rect x="2" y="0" width="7" height="7" stroke="currentColor" fill="none" stroke-width="1"/>
           </svg>
         </button>
-        <button class="titlebar-btn close-btn" @click="closeWindow" :title="$t('titleBar.close')">
+        <button class="titlebar-btn close-btn" @click="minimize" :title="$t('titleBar.close')">
           <svg width="12" height="12" viewBox="0 0 12 12">
             <path d="M1 1 L11 11 M11 1 L1 11" stroke="currentColor" stroke-width="1" stroke-linecap="round"/>
           </svg>
@@ -124,11 +124,6 @@ const toggleMaximize = async () => {
   if (disposed) return;
   await win.toggleMaximize();
   await refreshMaximized(win);
-};
-
-const closeWindow = async () => {
-  const win = await getWindow();
-  if (!disposed) await win.close();
 };
 
 const applyTheme = () => {

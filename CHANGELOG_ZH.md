@@ -4,6 +4,17 @@
 
 ---
 
+## v5.6.3 (2026-12-04)
+
+### Usage Monitor 与 VS Code
+- **启用状态栏监控** 新增支持 Google Antigravity VS Code 扩展 1.14.0, 继续兼容 1.13.0 (已在 macOS 上核对会话管理)
+- 移除 **启动 VS Code 并挂载胶囊** (Usage Monitor 可通过 VS Code 调试端口自动挂载). 分别显示 VS Code 和 VS Code Insiders 的扩展版本与状态栏控件
+
+### 界面
+- macOS 关闭主窗口时隐藏窗口并支持从 Dock 重新打开; Windows 和 Linux 点击标题栏关闭按钮时最小化窗口
+
+---
+
 ## v5.6.2 (2026-12-03)
 
 ### 会话清理与恢复

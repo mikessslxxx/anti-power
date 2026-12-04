@@ -39,16 +39,16 @@ function activate(host = createHost(), expectedError) {
     return timer;
   }
   const requests = [];
-  const run = () => runInNewContext(source, {
-    a: host.context,
-    p: host.status,
-    u: { getServerUrl: () => 'http://127.0.0.1:12345', csrfToken: 'synthetic' },
-    l: { env: { language: 'en-US' }, MarkdownString: class {
+  const run = () => runInNewContext(source + '(context, status, server, vscode, chat)', {
+    context: host.context,
+    status: host.status,
+    server: { getServerUrl: () => 'http://127.0.0.1:12345', csrfToken: 'synthetic' },
+    vscode: { env: { language: 'en-US' }, MarkdownString: class {
       value = '';
       appendText(text) { assert.equal(typeof text, 'string'); return this.appendMarkdown(text); }
       appendMarkdown(text) { this.value += text; return this; }
     } },
-    $a: host.chat,
+    chat: host.chat,
     URL, AbortController, AbortSignal,
     setTimeout: fn => schedule(timeouts, fn),
     clearTimeout: timer => timeouts.delete(timer),

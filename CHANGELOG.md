@@ -4,6 +4,17 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.6.3 (2026-12-04)
+
+### Usage Monitor and VS Code
+- Support Google Antigravity for VS Code 1.14.0 alongside 1.13.0 in **Enable status bar monitoring** (session management verified on macOS)
+- Remove **Launch VS Code with quota capsule** now that Usage Monitor attaches automatically via VS Code's debugging port. Show the extension version and status bar controls separately for VS Code and VS Code Insiders
+
+### Interface
+- On macOS, hide the main window on close and reopen it from the Dock; on Windows and Linux, minimize it from the title bar close button
+
+---
+
 ## v5.6.2 (2026-12-03)
 
 ### Session cleanup and recovery

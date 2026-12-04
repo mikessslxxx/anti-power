@@ -75,6 +75,27 @@ pub fn run() {
             set_vscode_quota_patch,
             uninstall_plugin
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            match _event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label == "main" => {
+                    if let Some(window) = _app.get_webview_window(&label) {
+                        if window.hide().is_ok() {
+                            api.prevent_close();
+                        }
+                    }
+                }
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => focus_main(_app),
+                _ => {}
+            }
+        });
 }

@@ -1,40 +1,24 @@
-# Release Notes / 发布说明 (v5.6.2)
-
-## 会话清理与恢复
-
-- 删除中断后恢复 SQLite WAL 中的已提交消息; 恢复期间若出现更新的数据库或 WAL, 同时保留新文件与恢复备份
-- 删除父会话或清理 Magpie 空探测会话时识别仅记入会话数据库的 fork; 子会话 fork 状态无法确认时跳过该分支并继续其余清理
-- 保留删除预览后挂入已跳过分支的仅索引会话; 移动文件前拒绝大小写冲突的 UUID (含逐条重试)
-- 单行提示词历史含多个会话 ID 时保留提示词; Usage Monitor 已有迁移归档或保护标记且源数据库缺失, 为空或清理中被截空时保留迁移附件
-
-## 会话浏览与 ZIP 导出
-
-- ZIP 备份保留摘要行 ID 与搜索触发器, 恢复后编辑仍会更新全文索引; 触发器依赖备份外的表或文件名大小写冲突时报错
-- CLI 会话链接打开指定的 CC Switch 配置档; 切换会话时重置消息展开状态与复制提示, 外部链接由系统浏览器打开
+# Release Notes / 发布说明 (v5.6.3)
 
 ## Usage Monitor 与 VS Code
 
-- Usage Monitor 部分缓存损坏时仍清除可读记录的标题和提问; 账本修订号异常时保留数据待修复后重试
-- Usage Monitor 跳转补丁更新失败时恢复原补丁; VS Code 切换会话或账号时清除过期配额与会话状态, 支持更新和卸载上一版状态栏补丁
+- **启用状态栏监控** 新增支持 Google Antigravity VS Code 扩展 1.14.0, 继续兼容 1.13.0 (已在 macOS 上核对会话管理)
+- 移除 **启动 VS Code 并挂载胶囊** (Usage Monitor 可通过 VS Code 调试端口自动挂载). 分别显示 VS Code 和 VS Code Insiders 的扩展版本与状态栏控件
+
+## 界面
+
+- macOS 关闭主窗口时隐藏窗口并支持从 Dock 重新打开; Windows 和 Linux 点击标题栏关闭按钮时最小化窗口
 
 ---
 
-## Session cleanup and recovery
-
-- Recover committed messages still in SQLite's WAL after an interrupted deletion; keep any newer database or WAL alongside the recovery backup
-- Recognize forks recorded only in a session database during parent deletion or Magpie probe cleanup; if a child's fork status cannot be verified, skip that branch and continue
-- Keep index-only sessions attached to a skipped branch after preview; reject conflicting UUID spellings before moving files, including on individual retries
-- Keep prompts when a history line names multiple sessions; protect migrated attachments when a Usage Monitor archive or marker exists and the source database is missing, empty, or truncated during cleanup
-
-## Session browsing and ZIP export
-
-- Preserve summary row IDs and search triggers in ZIP backups so restored edits update full-text search; fail export on external trigger dependencies or case-colliding filenames
-- Open CLI session links in the requested CC Switch profile; reset message expansion and copy feedback when switching transcripts, and open external links in the system browser
-
 ## Usage Monitor and VS Code
 
-- Redact titles and prompts from readable Usage Monitor records despite damaged cache entries; retry ledger cleanup once an invalid revision is repaired
-- Restore the previous Usage Monitor navigation patch on update failure; clear stale quota and session status when switching VS Code chats or accounts, and support updating or uninstalling the previous status bar patch
+- Support Google Antigravity for VS Code 1.14.0 alongside 1.13.0 in **Enable status bar monitoring** (session management verified on macOS)
+- Remove **Launch VS Code with quota capsule** now that Usage Monitor attaches automatically via VS Code's debugging port. Show the extension version and status bar controls separately for VS Code and VS Code Insiders
+
+## Interface
+
+- On macOS, hide the main window on close and reopen it from the Dock; on Windows and Linux, minimize it from the title bar close button
 
 ---
 

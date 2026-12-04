@@ -71,34 +71,36 @@
         </div>
       </div>
 
-      <h2 class="um-group-title">{{ $t('pluginModal.vscodeSection') }}</h2>
-      <div class="um-group">
-        <div v-if="status && !status.vscodePatches.length" class="um-row">
+      <template v-if="status && !status.vscodePatches.length">
+        <h2 class="um-group-title">{{ $t('pluginModal.vscodeSection', { host: 'VS Code' }) }}</h2>
+        <div class="um-group um-row">
           <p class="um-row-desc">{{ $t('pluginModal.noVscode') }}</p>
         </div>
-        <div v-for="patch in status?.vscodePatches" :key="String(patch.insiders)" class="um-row">
+      </template>
+      <template v-for="patch in status?.vscodePatches" :key="String(patch.insiders)">
+        <h2 class="um-group-title">
+          {{ $t('pluginModal.vscodeSection', { host: patch.insiders ? 'VS Code Insiders' : 'VS Code' }) }}
+          <span class="um-row-meta">Antigravity v{{ patch.version }}</span>
+        </h2>
+        <div class="um-group um-row">
           <div class="um-row-main">
-            <h2 class="um-row-title">
-              {{ patch.insiders ? 'VS Code Insiders' : 'VS Code' }}
-              <span class="um-row-meta">Antigravity v{{ patch.version }}</span>
+            <h3 class="um-row-title">
+              {{ $t('pluginModal.statusBar') }}
               <span :class="['um-state', patchState(patch).tone]">{{ $t(patchState(patch).label) }}</span>
-            </h2>
+            </h3>
             <p v-if="patch.available" class="um-row-desc">{{ $t('pluginModal.vscodePatchHint') }}</p>
-            <p v-else class="um-row-desc">{{ $t('pluginModal.vscodePatchUnsupported', { version: patch.supportedVersion }) }}</p>
+            <p v-else class="um-row-desc">{{ $t('pluginModal.vscodePatchUnsupported', { versions: patch.supportedVersions.join(' / ') }) }}</p>
           </div>
-          <div class="um-row-side">
-            <button v-if="status?.vscodeOverlay" class="um-btn" :disabled="busy" @click="launchVsCode(patch.insiders)">
-              {{ $t('pluginModal.vscodeLaunch') }}
-            </button>
+          <div v-if="patch.available || patch.enabled" class="um-row-side">
             <button v-if="patch.available && patch.needsUpdate" class="um-btn primary" :disabled="busy" @click="setQuotaPatch(patch, true)">
               {{ $t('pluginModal.vscodeUpdatePatch') }}
             </button>
-            <button v-if="patch.available || patch.enabled" class="um-btn" :disabled="busy" @click="setQuotaPatch(patch, !patch.enabled)">
+            <button class="um-btn" :disabled="busy" @click="setQuotaPatch(patch, !patch.enabled)">
               {{ $t(patch.enabled ? 'pluginModal.vscodeRestore' : 'pluginModal.vscodePatch') }}
             </button>
           </div>
         </div>
-      </div>
+      </template>
     </div>
   </section>
 </template>
@@ -116,14 +118,13 @@ interface PluginStatus {
   foreign: boolean;
   savedFolder: string | null;
   vscodePatches: VsCodePatch[];
-  vscodeOverlay: boolean;
   linkPatchOutdated: boolean;
   linksSkipped: boolean;
 }
 
 interface VsCodePatch {
   version: string;
-  supportedVersion: string;
+  supportedVersions: string[];
   insiders: boolean;
   available: boolean;
   enabled: boolean;
@@ -247,15 +248,9 @@ watch(
 
 async function launch() {
   if (!canLaunch.value) return;
-  await runLauncher(() => invoke('launch_antigravity'), 'pluginModal.launched', 'pluginModal.quitFirst');
-}
-
-function launchVsCode(insiders: boolean) {
-  return runLauncher(() => invoke('launch_vscode_overlay', { insiders }), 'pluginModal.vscodeLaunched', 'pluginModal.vscodeQuitFirst');
-}
-
-function runLauncher(action: () => Promise<boolean>, launching: string, quitFirst: string) {
-  return runAction(action, started => report(t(started ? launching : quitFirst)));
+  await runAction(() => invoke<boolean>('launch_antigravity'), started => {
+    report(t(started ? 'pluginModal.launched' : 'pluginModal.quitFirst'));
+  });
 }
 
 function setQuotaPatch({ insiders, version }: VsCodePatch, enabled: boolean) {
@@ -337,6 +332,9 @@ function uninstall() {
 }
 
 .um-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   margin: 8px 0 -2px 4px;
   font-size: 12px;
   font-weight: 600;

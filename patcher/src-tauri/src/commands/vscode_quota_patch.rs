@@ -17,8 +17,24 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const VERSION: &str = "1.13.0";
-const ANCHOR: &str = "return{csrfToken:u.csrfToken,get port(){return u.port}}";
+struct ExtensionBuild {
+    version: &'static str,
+    anchor: &'static str,
+    arguments: &'static str,
+}
+
+const BUILDS: [ExtensionBuild; 2] = [
+    ExtensionBuild {
+        version: "1.13.0",
+        anchor: "return{csrfToken:u.csrfToken,get port(){return u.port}}",
+        arguments: "a, p, u, l, $a",
+    },
+    ExtensionBuild {
+        version: "1.14.0",
+        anchor: "return{csrfToken:v.csrfToken,get port(){return v.port}}",
+        arguments: "a, q, v, l, cc",
+    },
+];
 const START: &str = "/* Anti-Power VS Code quota begin */";
 const END: &str = "/* Anti-Power VS Code quota end */";
 const SCRIPT: &str = include_str!("../../vscode-quota/status.js");
@@ -35,7 +51,7 @@ const LEGACY_PATCH_SHA256: [&str; 6] = [
 #[serde(rename_all = "camelCase")]
 pub(super) struct PatchStatus {
     version: String,
-    supported_version: &'static str,
+    supported_versions: [&'static str; BUILDS.len()],
     insiders: bool,
     available: bool,
     enabled: bool,
@@ -88,11 +104,28 @@ fn find_extension(home: &Path, insiders: bool) -> Result<Option<(PathBuf, String
     Ok(Some((source, version)))
 }
 
-fn patch_text() -> String {
-    format!("{START}\ntry {{\n{SCRIPT}}} catch {{}}\n{END}\n")
+fn build_for(version: &str) -> Option<&'static ExtensionBuild> {
+    BUILDS.iter().find(|build| build.version == version)
 }
 
-fn installed_patch(source: &str, current: &str) -> Result<Option<(Range<usize>, bool)>> {
+impl ExtensionBuild {
+    fn patch_text(&self) -> String {
+        format!(
+            "{START}\ntry {{\n{}({});\n}} catch {{}}\n{END}\n",
+            SCRIPT.trim_end(),
+            self.arguments
+        )
+    }
+
+    fn activation_anchor(&self, source: &str, installed: Option<&Range<usize>>) -> Option<usize> {
+        let mut anchors = source.match_indices(self.anchor);
+        let (position, _) = anchors.next()?;
+        (anchors.next().is_none() && installed.is_none_or(|range| range.end == position))
+            .then_some(position)
+    }
+}
+
+fn installed_patch(source: &str) -> Result<Option<Range<usize>>> {
     let mut starts = source.match_indices(START);
     let mut ends = source.match_indices(END);
     let (start, end) = match (starts.next(), ends.next()) {
@@ -108,44 +141,35 @@ fn installed_patch(source: &str, current: &str) -> Result<Option<(Range<usize>, 
     }
     let range = start..newline + 1;
     let patch = &source[range.clone()];
-    let needs_update = patch != current;
-    if needs_update
+    if !BUILDS.iter().any(|build| patch == build.patch_text())
         && !LEGACY_PATCH_SHA256
             .contains(&format!("{:x}", Sha256::digest(patch.as_bytes())).as_str())
     {
         return Err("The existing quota patch was modified".into());
     }
-    Ok(Some((range, needs_update)))
+    Ok(Some(range))
 }
 
-fn activation_anchor(source: &str, installed: Option<&(Range<usize>, bool)>) -> Option<usize> {
-    let mut anchors = source.match_indices(ANCHOR);
-    anchors
-        .next()
-        .filter(|(pos, _)| {
-            anchors.next().is_none() && installed.is_none_or(|(range, _)| range.end == *pos)
-        })
-        .map(|(pos, _)| pos)
-}
-
-fn rewrite(source: &str, enabled: bool) -> Result<Option<String>> {
-    let patch = patch_text();
-    let installed = installed_patch(source, &patch)?;
-    let range = if enabled {
-        let position = activation_anchor(source, installed.as_ref())
+fn rewrite(source: &str, version: &str, enabled: bool) -> Result<Option<String>> {
+    let installed = installed_patch(source)?;
+    let (range, replacement) = if enabled {
+        let build = build_for(version).ok_or("Unsupported Antigravity extension version")?;
+        let position = build
+            .activation_anchor(source, installed.as_ref())
             .ok_or("This Antigravity extension build has an incompatible activation function")?;
-        match installed {
-            Some((_, false)) => return Ok(None),
-            Some((range, true)) => range,
-            None => position..position,
+        let range = installed.unwrap_or(position..position);
+        let patch = build.patch_text();
+        if source[range.clone()] == patch {
+            return Ok(None);
         }
-    } else if let Some((range, _)) = installed {
-        range
+        (range, patch)
+    } else if let Some(range) = installed {
+        (range, String::new())
     } else {
         return Ok(None);
     };
     let mut updated = source.to_owned();
-    updated.replace_range(range, if enabled { &patch } else { "" });
+    updated.replace_range(range, &replacement);
     Ok(Some(updated))
 }
 
@@ -155,19 +179,22 @@ pub(super) fn list(home: &Path) -> Vec<PatchStatus> {
         .filter_map(|insiders| {
             let (path, version) = find_extension(home, insiders).ok()??;
             let source = fs::read_to_string(path).ok()?;
-            let installed = installed_patch(&source, &patch_text());
-            let available = version == VERSION
-                && installed
+            let installed = installed_patch(&source);
+            let build = build_for(&version).filter(|build| {
+                installed
                     .as_ref()
-                    .is_ok_and(|found| activation_anchor(&source, found.as_ref()).is_some());
-            let enabled = matches!(&installed, Ok(Some(_)));
-            let needs_update = available && matches!(&installed, Ok(Some((_, true))));
+                    .is_ok_and(|found| build.activation_anchor(&source, found.as_ref()).is_some())
+            });
+            let installed = installed.ok().flatten();
+            let needs_update = build
+                .zip(installed.as_ref())
+                .is_some_and(|(build, range)| source[range.clone()] != build.patch_text());
             Some(PatchStatus {
                 version,
-                supported_version: VERSION,
+                supported_versions: BUILDS.each_ref().map(|build| build.version),
                 insiders,
-                available,
-                enabled,
+                available: build.is_some(),
+                enabled: installed.is_some(),
                 needs_update,
             })
         })
@@ -187,14 +214,14 @@ pub(super) fn set(
     let _lock = lock_file(home, &directory.join(".anti-power-quota.lock"))?;
     let (path, version) =
         find_extension(home, insiders)?.ok_or("Install Google Antigravity in VS Code first")?;
-    if version != expected_version || (enabled && version != VERSION) {
+    if version != expected_version {
         return Err(
             "The installed extension changed or is unsupported; reopen the Usage Monitor page"
                 .into(),
         );
     }
     let original = fs::read_to_string(&path)?;
-    if let Some(next) = rewrite(&original, enabled)? {
+    if let Some(next) = rewrite(&original, &version, enabled)? {
         if find_extension(home, insiders)? != Some((path.clone(), version))
             || fs::read_to_string(&path)? != original
         {
@@ -209,25 +236,46 @@ pub(super) fn set(
 mod tests {
     use super::*;
 
+    const V13: &str = "1.13.0";
+    const V14: &str = "1.14.0";
+
     #[test]
     fn enable_and_restore_exact_source() {
-        let before = format!("function activate(a, p, u) {{{ANCHOR}}}\n");
-        let patched = rewrite(&before, true).unwrap().unwrap();
-        assert!(rewrite(&patched, true).unwrap().is_none());
-        assert_eq!(rewrite(&patched, false).unwrap().unwrap(), before);
-        assert!(rewrite(&format!("{ANCHOR} {ANCHOR}"), true).is_err());
+        for (version, server, call) in [
+            (V13, "u", "})(a, p, u, l, $a);"),
+            (V14, "v", "})(a, q, v, l, cc);"),
+        ] {
+            let anchor = format!(
+                "return{{csrfToken:{server}.csrfToken,get port(){{return {server}.port}}}}"
+            );
+            let before = format!("function activate() {{{anchor}}}\n");
+            let patched = rewrite(&before, version, true).unwrap().unwrap();
+            assert!(patched.contains(&format!("{call}\n}} catch {{}}\n{END}\n{anchor}")));
+            assert!(rewrite(&patched, version, true).unwrap().is_none());
+            assert_eq!(rewrite(&patched, version, false).unwrap().unwrap(), before);
+            assert!(rewrite(&format!("{anchor} {anchor}"), version, true).is_err());
+            assert!(rewrite(&before, "1.15.0", true).is_err());
+            assert_eq!(rewrite(&patched, "1.15.0", false).unwrap().unwrap(), before);
+        }
         for invalid in [
             format!("{START}{END}"),
             format!("{END}\n{START}"),
             format!("{START}{START}{END}\n"),
+            format!("{START}\nmodified\n{END}\n"),
         ] {
-            assert!(rewrite(&invalid, false).is_err(), "{invalid}");
+            assert!(rewrite(&invalid, V14, false).is_err(), "{invalid}");
         }
     }
 
     #[test]
     fn updates_and_uninstalls_the_previous_patch() {
-        let (prefix, rest) = SCRIPT.split_once("        routeId = '';\n").unwrap();
+        let build = build_for(V13).unwrap();
+        let current = build.patch_text();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(current.as_bytes())),
+            "e51fdd0e354ab662438673a34290b13787ba02aa62dc499465eb59c9ecf1e16a"
+        );
+        let (prefix, rest) = current.split_once("        routeId = '';\n").unwrap();
         let (_, suffix) = rest.split_once("        routeId = id;\n").unwrap();
         let previous_route = "        routeId = '';
         render();
@@ -249,32 +297,35 @@ mod tests {
         }
         routeId = id;
 ";
-        let previous =
-            format!("{START}\ntry {{\n{prefix}{previous_route}{suffix}}} catch {{}}\n{END}\n");
+        let previous = format!("{prefix}{previous_route}{suffix}");
         assert_eq!(
             format!("{:x}", Sha256::digest(previous.as_bytes())),
             "3ff18a8504fd1b96f905ea98143ffd1a597fb9bf019588e0b061ade3482c28df"
         );
 
-        let stock = format!("function activate(a, p, u) {{{ANCHOR}}}\n");
-        let old_install = stock.replace(ANCHOR, &format!("{previous}{ANCHOR}"));
+        let stock = build.anchor;
+        let old_install = format!("{previous}{stock}");
         assert_eq!(
-            rewrite(&old_install, true).unwrap(),
-            rewrite(&stock, true).unwrap()
+            rewrite(&old_install, V13, true).unwrap(),
+            rewrite(stock, V13, true).unwrap()
         );
-        assert_eq!(rewrite(&old_install, false).unwrap().unwrap(), stock);
+        assert_eq!(rewrite(&old_install, V13, false).unwrap().unwrap(), stock);
     }
 
     #[test]
     fn rejects_enabling_a_recognized_patch_at_the_wrong_location() {
-        let before = format!("function activate() {{{ANCHOR}}}\n");
-        let patch = patch_text();
+        let build = build_for(V14).unwrap();
+        let before = format!("function activate() {{{}}}\n", build.anchor);
+        let patch = build.patch_text();
         for (invalid, restored) in [
             (format!("{patch}{before}"), before),
-            (format!("{ANCHOR}\n{patch}"), format!("{ANCHOR}\n")),
+            (
+                format!("{}\n{patch}", build.anchor),
+                format!("{}\n", build.anchor),
+            ),
         ] {
-            assert!(rewrite(&invalid, true).is_err());
-            assert_eq!(rewrite(&invalid, false).unwrap().unwrap(), restored);
+            assert!(rewrite(&invalid, V14, true).is_err());
+            assert_eq!(rewrite(&invalid, V14, false).unwrap().unwrap(), restored);
         }
     }
 
@@ -282,27 +333,57 @@ mod tests {
     fn only_the_selected_registered_extension_is_modified() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(vscode_extensions_dir(false));
-        let location = format!("{VSCODE_EXTENSION_ID}-{VERSION}");
+        let location = format!("{VSCODE_EXTENSION_ID}-{V14}");
         let dir = root.join(&location);
         fs::create_dir_all(&dir).unwrap();
-        let registry = serde_json::json!([{ "identifier": { "id": VSCODE_EXTENSION_ID }, "version": VERSION, "relativeLocation": location }]);
-        let manifest = serde_json::json!({ "publisher": "Google", "name": "google-antigravity", "version": VERSION, "main": "./extension.js" });
+        let registry = serde_json::json!([{ "identifier": { "id": VSCODE_EXTENSION_ID }, "version": V14, "relativeLocation": location }]);
+        let manifest = serde_json::json!({ "publisher": "Google", "name": "google-antigravity", "version": V14, "main": "./extension.js" });
         fs::write(root.join("extensions.json"), registry.to_string()).unwrap();
         fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
         let source = dir.join("extension.js");
-        fs::write(&source, "incompatible build").unwrap();
+        fs::write(&source, build_for(V13).unwrap().anchor).unwrap();
         let status = serde_json::to_value(&list(home.path())[0]).unwrap();
         assert_eq!(status["available"], false);
-        assert_eq!(status["supportedVersion"], VERSION);
+        assert_eq!(status["supportedVersions"], serde_json::json!([V13, V14]));
+        assert!(set(home.path(), false, V14, true).is_err());
 
-        fs::write(&source, ANCHOR).unwrap();
-        assert!(set(home.path(), false, "1.14.0", true).is_err());
-        assert!(set(home.path(), true, VERSION, true).is_err());
-        assert_eq!(fs::read_to_string(&source).unwrap(), ANCHOR);
-        set(home.path(), false, VERSION, true).unwrap();
+        let anchor = build_for(V14).unwrap().anchor;
+        fs::write(&source, anchor).unwrap();
+        assert!(set(home.path(), false, V13, true).is_err());
+        assert!(set(home.path(), true, V14, true).is_err());
+        assert_eq!(fs::read_to_string(&source).unwrap(), anchor);
+        set(home.path(), false, V14, true).unwrap();
         assert!(list(home.path())[0].enabled);
-        set(home.path(), false, VERSION, false).unwrap();
+        set(home.path(), false, V14, false).unwrap();
         assert!(!list(home.path())[0].enabled);
-        assert_eq!(fs::read_to_string(source).unwrap(), ANCHOR);
+        assert_eq!(fs::read_to_string(source).unwrap(), anchor);
+    }
+
+    #[test]
+    #[ignore = "requires unpacked extension builds in VSCODE_ANTIGRAVITY_FIXTURES and Node.js"]
+    fn round_trips_verified_extension_bundles() {
+        let fixtures = PathBuf::from(std::env::var_os("VSCODE_ANTIGRAVITY_FIXTURES").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let copy = temp.path().join("extension.js");
+        for build in &BUILDS {
+            let dir = fixtures.join(format!("{VSCODE_EXTENSION_ID}-{}", build.version));
+            let source = fs::read_to_string(dir.join("extension.js")).unwrap();
+            let stock = rewrite(&source, build.version, false)
+                .unwrap()
+                .unwrap_or(source);
+            let patched = rewrite(&stock, build.version, true).unwrap().unwrap();
+            fs::write(&copy, &patched).unwrap();
+            assert!(std::process::Command::new("node")
+                .arg("--check")
+                .arg(&copy)
+                .status()
+                .unwrap()
+                .success());
+            assert!(rewrite(&patched, build.version, true).unwrap().is_none());
+            assert_eq!(
+                rewrite(&patched, build.version, false).unwrap().unwrap(),
+                stock
+            );
+        }
     }
 }

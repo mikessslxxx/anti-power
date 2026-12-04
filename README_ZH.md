@@ -8,7 +8,7 @@
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
   <img src="https://img.shields.io/badge/Antigravity_App-2.37.0-green.svg" alt="Antigravity App">
   <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.22-green.svg" alt="Antigravity CLI">
-  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.13.0-green.svg" alt="Google Antigravity VS Code 扩展 1.13.0 (macOS 已验证)"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
 </p>
 
@@ -28,7 +28,7 @@
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 
-已在 macOS 上用 Antigravity App 2.37.0, Antigravity CLI 1.5.22 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.13.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+已在 macOS 上用 Antigravity App 2.37.0, Antigravity CLI 1.5.22 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 导出与迁移
 
@@ -91,10 +91,10 @@ macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 退出后
 
 macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用挂载**, 使用顶栏或输入框中的用量胶囊.
 
-VS Code 扩展支持两种独立方式:
+VS Code 支持两种独立方式:
 
-- **启动 VS Code 并挂载胶囊** (macOS) 需要 Usage Monitor v1.5.7 及以上. 先退出 VS Code 再点击启动, 用量胶囊默认显示在聊天输入框旁, 面板顶栏可打开当前会话.
-- **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 启用, 更新或还原后重载对应窗口.
+- 用量胶囊需要 Usage Monitor v1.5.7 及以上. 首次启用调试端口后, 需完全退出并重开 VS Code. Usage Monitor 检测到活动端口后, 默认将胶囊挂载在 Antigravity 聊天输入框旁, 面板顶栏可打开当前会话.
+- **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 和 1.14.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 启用, 更新或还原后重载对应窗口.
 
 如果之前用 v5.1–5.2 安装过 Anti-Power Usage, 可先在旧版中卸载它并还原 CLI 状态栏. 原账本保留在本机, Usage Monitor 不会导入.
 
