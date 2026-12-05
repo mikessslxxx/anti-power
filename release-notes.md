@@ -1,24 +1,24 @@
-# Release Notes / 发布说明 (v5.6.3)
+# Release Notes / 发布说明 (v5.6.4)
 
-## Usage Monitor 与 VS Code
+## 会话清理
 
-- **启用状态栏监控** 新增支持 Google Antigravity VS Code 扩展 1.14.0, 继续兼容 1.13.0 (已在 macOS 上核对会话管理)
-- 移除 **启动 VS Code 并挂载胶囊** (Usage Monitor 可通过 VS Code 调试端口自动挂载). 分别显示 VS Code 和 VS Code Insiders 的扩展版本与状态栏控件
+- 修复 macOS 和 Linux 上会话含只读子目录时留下暂存目录的问题. 升级后刷新会话列表即可清理旧版本残留
 
-## 界面
+## 客户端与插件
 
-- macOS 关闭主窗口时隐藏窗口并支持从 Dock 重新打开; Windows 和 Linux 点击标题栏关闭按钮时最小化窗口
+- 在 macOS 上核对 Antigravity App 2.38.0, CLI 1.5.24 和 VS Code 扩展 1.14.0
+- 适配 Usage Monitor 1.5.9. 清理会话记录时一并移除缓存的远端增量扫描元数据, 保留用量和费用历史
 
 ---
 
-## Usage Monitor and VS Code
+## Session cleanup
 
-- Support Google Antigravity for VS Code 1.14.0 alongside 1.13.0 in **Enable status bar monitoring** (session management verified on macOS)
-- Remove **Launch VS Code with quota capsule** now that Usage Monitor attaches automatically via VS Code's debugging port. Show the extension version and status bar controls separately for VS Code and VS Code Insiders
+- Fix leftover staging directories on macOS and Linux when a session contains read-only subdirectories. Refresh the session list after upgrading to clear earlier leftovers
 
-## Interface
+## Clients and plugin
 
-- On macOS, hide the main window on close and reopen it from the Dock; on Windows and Linux, minimize it from the title bar close button
+- Verify compatibility on macOS with Antigravity App 2.38.0, CLI 1.5.24, and the VS Code extension 1.14.0
+- Support Usage Monitor 1.5.9. Clearing session records also removes cached remote incremental-scan metadata while keeping usage and cost history
 
 ---
 

@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.37.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.22-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.38.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.24-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity for VS Code 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.9-green.svg" alt="Usage Monitor 1.5.9"></a>
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@
 - Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
 - Previews and clears empty model probe sessions in Magpie's separate store
 
-Verified on macOS with Antigravity App 2.37.0, Antigravity CLI 1.5.22, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Verified on macOS with Antigravity App 2.38.0, Antigravity CLI 1.5.24, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Export and migration
 
@@ -69,7 +69,7 @@ Three cleanup options in the toolbar **Options** menu are off by default, and th
 - **CC Switch sync records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
 - **Usage Monitor session history**: once no local copy remains, clears titles and prompts from the SQLite ledger, JSON migration backup, and legacy JSON cache for deleted App and CLI sessions and selected VS Code extension sessions (including nested agents deleted with them), keeping usage and cost history. Quit Antigravity clients and standalone Usage Monitor, then click **Refresh** to finish pending cleanup and sweep previously deleted App and CLI sessions.
 
-After session deletion commits, the session counts as deleted even if a temporary folder cannot be removed, and cleanup continues for app data, CC Switch, and Usage Monitor. Any remaining folder or unfinished work is reported and retried on later scans.
+After session deletion commits, the session counts as deleted even if a temporary folder cannot be removed, and cleanup continues for app data, CC Switch, and Usage Monitor. Any remaining folder or unfinished work is reported and retried on later scans. On macOS and Linux, removing temporary folders retries user-owned read-only directories (including earlier leftovers).
 
 Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. When blocked, Anti-Power reports the blocking process names and PIDs. Deletion cannot be undone.
 

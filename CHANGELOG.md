@@ -4,6 +4,17 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.6.4 (2026-12-05)
+
+### Session cleanup
+- Fix leftover staging directories on macOS and Linux when a session contains read-only subdirectories. Refresh the session list after upgrading to clear earlier leftovers
+
+### Clients and plugin
+- Verify compatibility on macOS with Antigravity App 2.38.0, CLI 1.5.24, and the VS Code extension 1.14.0
+- Support Usage Monitor 1.5.9. Clearing session records also removes cached remote incremental-scan metadata while keeping usage and cost history
+
+---
+
 ## v5.6.3 (2026-12-04)
 
 ### Usage Monitor and VS Code

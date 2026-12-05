@@ -2013,6 +2013,19 @@ impl Phase {
             Self::Purge => PURGE_PREFIX,
         }
     }
+
+    fn remove_dir(self, path: &Path) -> io::Result<()> {
+        let result = fs::remove_dir_all(path);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self == Self::Purge
+            && result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+        {
+            return retry_readonly_purge(path);
+        }
+        result
+    }
 }
 
 fn valid_stage_suffix(suffix: &str) -> bool {
@@ -2060,6 +2073,7 @@ fn recover_locked(root: &Path, connection: Option<&Connection>) -> Result<()> {
                 }
             }
             *dir = phase_path(root, dir, Phase::Active, Phase::Purge)?;
+            *phase = Phase::Purge;
         }
     }
     if !dirs.is_empty() {
@@ -2074,8 +2088,8 @@ fn recover_locked(root: &Path, connection: Option<&Connection>) -> Result<()> {
             }
         }
         let mut pending = Vec::new();
-        for (_, dir) in dirs {
-            if let Err(error) = fs::remove_dir_all(&dir) {
+        for (phase, dir) in dirs {
+            if let Err(error) = phase.remove_dir(&dir) {
                 pending.push(format!(
                     "Cleanup files remain at {}: {error}",
                     dir.display()
@@ -2087,6 +2101,51 @@ fn recover_locked(root: &Path, connection: Option<&Connection>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn retry_readonly_purge(path: &Path) -> io::Result<()> {
+    use rustix::fs::{openat, Dir, FileType, Mode, OFlags, CWD};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    const FLAGS: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+
+    // Use directory fds so symlinks cannot redirect chmod
+    fn allow_removal(dir: &File, device: u64) -> io::Result<()> {
+        let meta = dir.metadata()?;
+        if meta.dev() != device {
+            return Err(io::Error::from(io::ErrorKind::CrossesDevices));
+        }
+        let mode = meta.permissions().mode();
+        if meta.uid() == rustix::process::geteuid().as_raw() && mode & 0o300 != 0o300 {
+            dir.set_permissions(fs::Permissions::from_mode(mode | 0o300))?;
+        }
+        for entry in Dir::read_from(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == c"."
+                || name == c".."
+                || !matches!(entry.file_type(), FileType::Directory | FileType::Unknown)
+            {
+                continue;
+            }
+            match openat(dir, name, FLAGS, Mode::empty()) {
+                Ok(child) => allow_removal(&File::from(child), device)?,
+                Err(
+                    rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP | rustix::io::Errno::NOENT,
+                ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    let dir = File::from(openat(CWD, path, FLAGS, Mode::empty())?);
+    allow_removal(&dir, dir.metadata()?.dev())?;
+    fs::remove_dir_all(path)
 }
 
 fn phase_path(root: &Path, path: &Path, from: Phase, to: Phase) -> Result<PathBuf> {
@@ -4985,7 +5044,7 @@ mod tests {
         let locked = root.join("brain").join(TARGET).join("vendor");
         fs::create_dir(&locked).unwrap();
         fs::write(locked.join("module"), b"example").unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         let can_purge = File::create_new(locked.join("probe")).is_ok();
         let cache = home.join(APP_DATA).join("Cache");
         fs::create_dir_all(&cache).unwrap();
@@ -5032,6 +5091,57 @@ mod tests {
             .warnings
             .is_empty());
         assert!(recovery_dirs(&root).unwrap().is_empty());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn purges_readonly_directories_from_current_and_previous_deletions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let store = store();
+        let root = store.path();
+        let outside = tempfile::tempdir().unwrap();
+        let original = outside.path().join("original");
+        fs::write(&original, b"keep").unwrap();
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let session = root.join("brain").join(TARGET);
+        let previous = root.join(format!("{PURGE_PREFIX}HDrrJR5zYxL5"));
+        for staged in [&session, &previous.join("saved-11")] {
+            let scratch = staged.join("scratch");
+            let nested = scratch.join("target");
+            fs::create_dir_all(&nested).unwrap();
+            symlink(outside.path(), nested.join("link")).unwrap();
+            fs::hard_link(&original, nested.join("file")).unwrap();
+            fs::set_permissions(&nested, fs::Permissions::from_mode(0o555)).unwrap();
+            fs::set_permissions(&scratch, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        // Refresh finishes the old purge without touching the live session
+        recover_locked(root, None).unwrap();
+        assert!(!previous.exists());
+        assert_eq!(
+            fs::metadata(session.join("scratch"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o555
+        );
+        clean(root, DESKTOP_INDEX, &[TARGET]).unwrap();
+        assert!(!session.exists());
+        assert!(recovery_dirs(root).unwrap().is_empty());
+        assert_eq!(fs::read(&original).unwrap(), b"keep");
+        assert_eq!(
+            fs::metadata(&original).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(
+            fs::metadata(outside.path()).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn sidecar_event(root: &str, parent: &str, depth: u64) -> String {

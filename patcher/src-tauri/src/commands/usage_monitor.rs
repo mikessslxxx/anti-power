@@ -431,7 +431,9 @@ fn covers_usage(record: &Value, archive: &Value) -> bool {
 }
 
 fn redact_header(record: &mut Value) -> bool {
-    let mut changed = false;
+    let mut changed = record
+        .as_object_mut()
+        .is_some_and(|fields| fields.remove("remoteIncMeta").is_some());
     if record["title"].as_str() != Some(DELETED) {
         record["title"] = DELETED.into();
         changed = true;
@@ -1221,7 +1223,8 @@ mod tests {
                  accounting_json TEXT NOT NULL, detail_json TEXT, PRIMARY KEY (cascade_id, pos));",
         )
         .unwrap();
-        let meta = json!({"title":"private title", "appSource":"cli", "swarmMeta":{"title":"private swarm"}});
+        let meta = json!({"title":"private title", "appSource":"cli", "swarmMeta":{"title":"private swarm"},
+            "remoteIncMeta":{"trajectoryMetadata":{"subagentSpec":{"role":"private question"}}}});
         let accounting = "[1,1794124800000,0,\"M\",\"\",\"\",\"\",\"\",null,19,3,7,1,6]";
         let details = json!({"turnPrompt":"private prompt", "turnPromptClean":"clean prompt",
             "userPrompt":"private user prompt", "ttftSec":2});
@@ -1303,6 +1306,7 @@ mod tests {
                 let mut redacted = meta.clone();
                 redacted["title"] = json!(DELETED);
                 redacted["swarmMeta"] = json!({});
+                redacted.as_object_mut().unwrap().remove("remoteIncMeta");
                 assert_eq!(
                     serde_json::from_str::<Value>(&stored_meta).unwrap(),
                     redacted
@@ -1327,6 +1331,7 @@ mod tests {
         let after = read_cache(&backup);
         assert_eq!(after[GONE]["title"], DELETED);
         assert_eq!(after[GONE]["steps"][0], json!({"inputTokens":19}));
+        assert!(after[GONE].get("remoteIncMeta").is_none());
         assert_eq!(after[LIVE], backup_row);
 
         // A SQLite orphan does not authorize masking an IDE record in the migration backup

@@ -44,7 +44,7 @@ Magpie 清理使用 README 所述独立 `antigravity-cli/` 存储, 共用 CLI �
 
 清理目标由存储根目录和 UUID 共同确定. 列表按 `trajectory_meta.source` 区分创建客户端, 跨库的仅索引记录按 UUID 匹配来源. 在每个根目录下, 一个会话可能出现在 `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (摘要, 全文索引, 父子关系), 摘要索引, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (Antigravity CLI 的输入历史) 和插件的 `sidecar_data/`. 存储目录之外, Antigravity App 在 `app_storage.json` 中保存窗口状态, CC Switch 在 `~/.cc-switch/cc-switch.db` 及其备份中保存同步进度. 清理和保留的范围见 README.
 
-最近在 macOS 上核对的版本是 Antigravity App 2.37.0, Antigravity CLI 1.5.22 和 VS Code 扩展 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
+最近在 macOS 上核对的版本是 Antigravity App 2.38.0, Antigravity CLI 1.5.24 和 VS Code 扩展 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
 
 ## 清理规则
 

@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.37.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.22-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.38.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.24-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.8-green.svg" alt="Usage Monitor 1.5.8"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.9-green.svg" alt="Usage Monitor 1.5.9"></a>
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 
-已在 macOS 上用 Antigravity App 2.37.0, Antigravity CLI 1.5.22 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+已在 macOS 上用 Antigravity App 2.38.0, Antigravity CLI 1.5.24 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 导出与迁移
 
@@ -69,7 +69,7 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 - **CC Switch 同步记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
 - **Usage Monitor 会话记录**: 无本地副本留存时, 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App, CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 保留用量和费用历史. 退出 Antigravity 客户端和独立运行的 Usage Monitor 后点击 **刷新**, 可继续待处理的清理并补扫已删的 App 和 CLI 会话.
 
-会话删除提交后, 即使临时目录无法移除, 会话仍计为已删除并继续清理应用数据目录, CC Switch 和 Usage Monitor. 残留目录和未完成项会在结果中列出, 后续扫描时重试.
+会话删除提交后, 即使临时目录无法移除, 会话仍计为已删除并继续清理应用数据目录, CC Switch 和 Usage Monitor. 残留目录和未完成项会在结果中列出, 后续扫描时重试. 在 macOS 和 Linux 上, 移除临时目录时会重试当前用户拥有的只读目录 (含旧版本残留).
 
 删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
 
