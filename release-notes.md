@@ -1,24 +1,18 @@
-# Release Notes / 发布说明 (v5.6.4)
+# Release Notes / 发布说明 (v5.6.5)
 
-## 会话清理
+## Usage Monitor
 
-- 修复 macOS 和 Linux 上会话含只读子目录时留下暂存目录的问题. 升级后刷新会话列表即可清理旧版本残留
-
-## 客户端与插件
-
-- 在 macOS 上核对 Antigravity App 2.38.0, CLI 1.5.24 和 VS Code 扩展 1.14.0
-- 适配 Usage Monitor 1.5.9. 清理会话记录时一并移除缓存的远端增量扫描元数据, 保留用量和费用历史
+- 适配 1.6.1, 继续支持 1.5.9. 面板跳转按钮可随内置 ZIP 更新保留, 也可点击 **更新跳转补丁** 补装
+- 清理已删会话时同步清除 CLI 历史查询使用的缓存标题, 保留用量和费用历史
+- 卸载前提示关闭已启用的 CLI 状态栏和 `#usage` 钩子
 
 ---
 
-## Session cleanup
+## Usage Monitor
 
-- Fix leftover staging directories on macOS and Linux when a session contains read-only subdirectories. Refresh the session list after upgrading to clear earlier leftovers
-
-## Clients and plugin
-
-- Verify compatibility on macOS with Antigravity App 2.38.0, CLI 1.5.24, and the VS Code extension 1.14.0
-- Support Usage Monitor 1.5.9. Clearing session records also removes cached remote incremental-scan metadata while keeping usage and cost history
+- Support 1.6.1 and retain compatibility with 1.5.9. Panel navigation buttons survive built-in ZIP updates and can be restored with **Update navigation patch**
+- Clear cached titles used by CLI history when cleaning deleted sessions, preserving usage and cost history
+- Remind to turn off any enabled CLI status line or `#usage` hook before uninstalling
 
 ---
 

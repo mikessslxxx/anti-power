@@ -83,14 +83,18 @@ fn supports_vscode_overlay(home: &Path) -> bool {
         return false;
     }
     let backend = Path::new(PLUGINS).join(NAME).join("sidecars/panel/backend");
-    ["vscode-host-support.mjs", "vscode-overlay.mjs"]
-        .into_iter()
-        .any(|module| {
-            checked_path(home, &backend.join(module))
-                .ok()
-                .flatten()
-                .is_some_and(|path| path.is_file())
-        })
+    [
+        "vscode-host-support.mjs",
+        "vscode-overlay.mjs",
+        "host/vscode-support.mjs",
+    ]
+    .into_iter()
+    .any(|module| {
+        checked_path(home, &backend.join(module))
+            .ok()
+            .flatten()
+            .is_some_and(|path| path.is_file())
+    })
 }
 
 fn plugins_dir(home: &Path) -> Result<PathBuf> {
@@ -135,14 +139,14 @@ fn change_lock(plugins: &Path) -> Result<fs::File> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
 
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(from: &Path, to: &Path) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
         Err(error) => Err(error),
@@ -752,7 +756,12 @@ mod tests {
         install(home, &archive("usage-monitor/LICENSE")).unwrap();
         let backend = home.join(PLUGINS).join(NAME).join("sidecars/panel/backend");
         assert!(!supports_vscode_overlay(home));
-        for module in ["vscode-host-support.mjs", "vscode-overlay.mjs"] {
+        fs::create_dir_all(backend.join("host")).unwrap();
+        for module in [
+            "vscode-host-support.mjs",
+            "vscode-overlay.mjs",
+            "host/vscode-support.mjs",
+        ] {
             let file = backend.join(module);
             fs::write(&file, "").unwrap();
             assert!(supports_vscode_overlay(home));
@@ -780,7 +789,12 @@ mod tests {
         let old_api = api.replace(current_check, old_check);
         let old_script = "// Earlier Anti-Power panel script\n";
         let old_app = app.replace(&script, old_script);
-        fs::write(&hooks_file, hooks.replace(current_check, old_check)).unwrap();
+        let mut old_hooks: Vec<serde_json::Value> =
+            serde_json::from_str(&hooks.replace(current_check, old_check)).unwrap();
+        for hook in &mut old_hooks {
+            hook.as_object_mut().unwrap().remove("modular");
+        }
+        fs::write(&hooks_file, serde_json::to_vec(&old_hooks).unwrap()).unwrap();
         fs::write(&script_file, old_script).unwrap();
         fs::write(&app_file, &old_app).unwrap();
         fs::write(&api_file, old_api.replace(old_check, "false")).unwrap();
@@ -829,13 +843,30 @@ mod tests {
             fs::read(installed.join("anti-power/panel.js")).unwrap(),
             include_bytes!("../../usage-monitor-links/panel.js").as_slice()
         );
+        let repair_home = tempfile::tempdir().unwrap();
+        let plugins = plugins_dir(repair_home.path()).unwrap();
+        unpack(&bytes, &plugins).unwrap();
+        assert!(status(repair_home.path()).link_patch_outdated);
+        assert!(
+            !refresh_links(repair_home.path())
+                .unwrap()
+                .link_patch_outdated
+        );
+        let updater_home = tempfile::tempdir().unwrap();
+        let updater_panel =
+            if let Some(path) = std::env::var_os("USAGE_MONITOR_TEST_PREVIOUS_ARCHIVE") {
+                install(updater_home.path(), &fs::read(path).unwrap()).unwrap();
+                installed_panel(updater_home.path()).unwrap().unwrap()
+            } else {
+                installed.clone()
+            };
         let script = r#"
             import assert from 'node:assert/strict';
             import { execFileSync } from 'node:child_process';
             import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
             import fsPromises from 'node:fs/promises';
             import { syncBuiltinESMExports } from 'node:module';
-            import { basename, join } from 'node:path';
+            import { basename, dirname, join } from 'node:path';
             import { pathToFileURL } from 'node:url';
             import { mock } from 'node:test';
             const [assets, root] = process.argv.slice(1);
@@ -843,11 +874,15 @@ mod tests {
             const { prepareUpdate } = await import(pathToFileURL(adapter));
             const updatePanel = join(root, 'sidecars/panel');
             const dest = join(updatePanel, 'anti-power');
-            const hooks = JSON.parse(readFileSync(join(assets, 'hooks.json'), 'utf8'));
+            const definitions = JSON.parse(readFileSync(join(assets, 'hooks.json'), 'utf8'));
+            const hooksFor = panel => definitions.map(h =>
+                existsSync(join(panel, 'backend/api/router.mjs')) && h.modular ? { ...h, ...h.modular } : h);
+            const hooks = hooksFor(updatePanel);
+            const router = hooks.find(h => h.code.includes("case 'open_anti_power'")).path;
             const original = hooks.map(hook => readFileSync(join(updatePanel, hook.path)));
             const assertUnpatched = () => hooks.forEach((hook, i) =>
                 assert.deepEqual(readFileSync(join(updatePanel, hook.path)), original[i]));
-            const optionalFile = join(updatePanel, 'backend/api-actions.mjs');
+            const optionalFile = join(updatePanel, router);
             renameSync(optionalFile, optionalFile + '.saved');
             assert.equal(await prepareUpdate(root), false);
             renameSync(optionalFile + '.saved', optionalFile);
@@ -858,8 +893,8 @@ mod tests {
             rmSync(dest, { recursive: true });
 
             // A rename failure after the first patched file must reach the upstream updater
-            const hook = hooks.find(hook => hook.path === 'backend/plugin-updater.mjs');
-            const harness = join(assets, '../backend/update-hook-test.mjs');
+            const hook = hooksFor(dirname(assets)).find(hook => hook.path.endsWith('/plugin-updater.mjs'));
+            const harness = join(dirname(assets), dirname(hook.path), 'update-hook-test.mjs');
             writeFileSync(harness, `export async function update(extractedRoot) { ${hook.code} }`);
             const { update } = await import(pathToFileURL(harness));
             const rename = fsPromises.rename;
@@ -880,10 +915,11 @@ mod tests {
             assert.equal(await prepareUpdate(root), true);
             for (const { path } of hooks) execFileSync(process.execPath, ['--check', join(updatePanel, path)]);
             const backend = join(root, 'sidecars/panel/backend');
-            if (existsSync(join(backend, 'vscode-host-support.mjs'))) {
+            const modular = existsSync(join(backend, 'api/router.mjs'));
+            if (modular || existsSync(join(backend, 'vscode-host-support.mjs'))) {
                 process.env.USAGE_MONITOR_DATA_DIR = join(root, 'test-data');
-                const { registerRemoteEndpoint } = await import(pathToFileURL(join(backend, 'endpoint-registry.mjs')));
-                const { dispatchBridgeApiRequest } = await import(pathToFileURL(join(backend, 'api-actions.mjs')));
+                const { registerRemoteEndpoint } = await import(pathToFileURL(join(backend, modular ? 'upstream/endpoints.mjs' : 'endpoint-registry.mjs')));
+                const { dispatchBridgeApiRequest } = await import(pathToFileURL(join(updatePanel, router)));
                 const local = registerRemoteEndpoint({ origin: 'http://127.0.0.1:50001', isLocalVsCode: true });
                 const ssh = registerRemoteEndpoint({ origin: 'http://127.0.0.1:50002', stableHostKey: 'test-ssh' });
                 const request = endpointId => dispatchBridgeApiRequest('/api/open-anti-power', 'POST',
@@ -894,7 +930,7 @@ mod tests {
         "#;
         let check = std::process::Command::new("node")
             .args(["--input-type=module", "-e", script])
-            .arg(installed.join("anti-power"))
+            .arg(updater_panel.join("anti-power"))
             .arg(&root)
             .env("HOME", temp.path())
             .env("USERPROFILE", temp.path())
@@ -910,8 +946,14 @@ mod tests {
                 continue;
             };
             if !file.is_empty() && !file.ends_with('/') {
+                let expected = fs::read(installed.join(file)).unwrap();
                 assert_eq!(
-                    fs::read(installed.join(file)).unwrap(),
+                    fs::read(plugins.join(NAME).join("sidecars/panel").join(file)).unwrap(),
+                    expected,
+                    "repaired {file}"
+                );
+                assert_eq!(
+                    expected,
                     fs::read(root.join("sidecars/panel").join(file)).unwrap(),
                     "{file}"
                 );

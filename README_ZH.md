@@ -7,16 +7,25 @@
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
   <img src="https://img.shields.io/badge/Antigravity_App-2.38.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.24-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.25-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.5.9-green.svg" alt="Usage Monitor 1.5.9"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.1-green.svg" alt="Usage Monitor 1.6.1"></a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> | 中文
 </p>
 
-> 查看, 导出和清理 **Antigravity App**, **CLI** (`agy`) 和 **VS Code 扩展** 的本地会话, 支持安装 Usage Monitor.
+汇集查看 **Antigravity App**, **CLI** (`agy`) 和 **VS Code 扩展** 的本地会话: 展开查看子代理结果, 导出 Markdown 或 ZIP 备份, 清理已删会话的残留索引, 也可在侧边栏安装 Usage Monitor.
+
+[下载最新正式版](https://github.com/mikessslxxx/anti-power/releases/latest) · [安装和运行](#安装和运行) · [清理范围](#清理范围)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sessions-zh-dark.png">
+  <img src="docs/assets/screenshots/sessions-zh.png" alt="在 pulse-rss 会话树中选中请求调度子代理, 右侧显示它对 HTTP 429 的排查结论及导出入口">
+</picture>
+
+*Anti-Power v5.6.5 · macOS · pulse-rss 示例会话*
 
 ## 功能
 
@@ -28,7 +37,23 @@
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 
-已在 macOS 上用 Antigravity App 2.38.0, Antigravity CLI 1.5.24 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+已在 macOS 上用 Antigravity App 2.38.0, Antigravity CLI 1.5.25 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+
+## 安装和运行
+
+在 [Releases](https://github.com/mikessslxxx/anti-power/releases) 下载对应平台的安装包:
+
+- **Windows**: `anti-power-windows.exe`
+- **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`)
+- **Linux**: `anti-power-linux.AppImage`
+
+从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
+
+```bash
+cd patcher
+npm install
+npm run tauri:dev
+```
 
 ## 导出与迁移
 
@@ -63,11 +88,16 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 - 不清理运行日志 (`log/`), 也不清理写到 `/tmp` 或项目目录里的文件.
 - 清理后会压缩 `conversation_summaries.db` 以清除已删记录碎片 (若正被其他工具读取则延至下次清理); 已删文件不做磁盘级擦除.
 
-工具栏 **选项** 菜单中有三个默认关闭的清理选项, 勾选状态会被记住:
+在工具栏 **选项** 中可勾选随删除一并清理的数据, 三项默认关闭并会记住选择.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-zh-dark.png">
+  <img src="docs/assets/screenshots/options-zh.png" width="216" alt="选项菜单中的浏览器缓存, CC Switch 同步记录和 Usage Monitor 会话记录均未勾选">
+</picture>
 
 - **Antigravity App 浏览器缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个目录无法按会话过滤, 可能留有会话 ID; Antigravity App 会自动重建, 下次启动稍慢.
 - **CC Switch 同步记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
-- **Usage Monitor 会话记录**: 无本地副本留存时, 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App, CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 保留用量和费用历史. 退出 Antigravity 客户端和独立运行的 Usage Monitor 后点击 **刷新**, 可继续待处理的清理并补扫已删的 App 和 CLI 会话.
+- **Usage Monitor 会话记录**: 无本地副本留存时, 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App, CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 保留用量和费用历史. 同时清除 CLI 历史缓存中对应的标题. 退出 Antigravity 客户端和独立运行的 Usage Monitor 后点击 **刷新**, 可继续待处理的清理并补扫已删的 App 和 CLI 会话.
 
 会话删除提交后, 即使临时目录无法移除, 会话仍计为已删除并继续清理应用数据目录, CC Switch 和 Usage Monitor. 残留目录和未完成项会在结果中列出, 后续扫描时重试. 在 macOS 和 Linux 上, 移除临时目录时会重试当前用户拥有的只读目录 (含旧版本残留).
 
@@ -85,9 +115,14 @@ macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 退出后
 
 ## 用量插件
 
-在侧边栏的 **Usage Monitor** 页面可将 [Usage Monitor 最新正式版](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) 安装到 `~/.gemini/config/plugins/usage-monitor` 或卸载. 在 Antigravity 的 **Customizations → Installed** 中启用后即可查看缓存命中率和账号额度. 价格和 CLI 状态栏由插件自身管理 (若启用了 CLI 状态栏, 卸载前请先在插件内关闭).
+在侧边栏的 **Usage Monitor** 页面可将 [Usage Monitor 最新正式版](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) 安装到 `~/.gemini/config/plugins/usage-monitor` 或卸载. 在 Antigravity 的 **Customizations → Installed** 中启用后即可查看缓存命中率和账号额度. 如果启用了 CLI 状态栏或 `#usage` 钩子, 卸载前请先在 Usage Monitor 中关闭.
 
-安装时会为官方插件添加两个 Anti-Power 按钮, 可从面板顶栏打开当前本地会话, 或从 **控制中心 → 常规** 打开 **Usage Monitor** 页面. 插件通过内置 ZIP 更新时会重新应用按钮补丁. 若插件代码不再匹配, 安装或更新会跳过按钮, 不影响插件本身. 已有安装可点击 **更新跳转补丁** 并重启插件生效.
+安装时会为官方插件添加两个 Anti-Power 按钮, 可从面板顶栏打开当前本地会话, 或从 **控制中心 → 常规** 打开 **Usage Monitor** 页面. 插件通过内置 ZIP 更新时会重新应用按钮补丁. 若插件代码不再匹配, 安装或更新会跳过按钮, 不影响插件本身. 若 ZIP 更新后按钮消失, 点击 **更新跳转补丁** 并重启插件即可恢复.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitor-zh-dark.png">
+  <img src="docs/assets/screenshots/monitor-zh.png" alt="Usage Monitor 1.6.1 管理页中的更新跳转补丁按钮和已启用的 VS Code 状态栏监控">
+</picture>
 
 macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用挂载**, 使用顶栏或输入框中的用量胶囊.
 
@@ -97,22 +132,6 @@ VS Code 支持两种独立方式:
 - **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 和 1.14.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 启用, 更新或还原后重载对应窗口.
 
 如果之前用 v5.1–5.2 安装过 Anti-Power Usage, 可先在旧版中卸载它并还原 CLI 状态栏. 原账本保留在本机, Usage Monitor 不会导入.
-
-## 安装和运行
-
-在 [Releases](https://github.com/mikessslxxx/anti-power/releases) 下载对应平台的安装包:
-
-- **Windows**: `anti-power-windows.exe`
-- **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`)
-- **Linux**: `anti-power-linux.AppImage`
-
-从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
-
-```bash
-cd patcher
-npm install
-npm run tauri:dev
-```
 
 ## 旧版补丁
 

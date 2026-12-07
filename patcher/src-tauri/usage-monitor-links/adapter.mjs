@@ -80,7 +80,12 @@ async function patchStagedUpdate(root) {
     return (await readPatchFile(join(assets, name))).source;
   }));
   const updates = new Map();
-  for (const hook of JSON.parse(hookSource)) {
+  const modular = await lstat(join(panel, 'backend/api/router.mjs')).then(
+    stat => stat.isFile(),
+    error => { if (error.code === 'ENOENT') return false; throw error; }
+  );
+  for (const definition of JSON.parse(hookSource)) {
+    const hook = modular && definition.modular ? { ...definition, ...definition.modular } : definition;
     const file = resolve(panel, hook.path);
     const path = relative(panel, file);
     if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) {
@@ -90,6 +95,8 @@ async function patchStagedUpdate(root) {
     if (!edit) {
       try {
         const { source: before, mode } = await readPatchFile(file);
+        if (before.includes('/api/open-anti-power') || before.includes('anti-power/adapter.mjs') ||
+            (hook.code === '@panel' && before.includes('antipower://plugins'))) return false;
         edit = { file, before, after: before, mode };
       } catch (error) {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;

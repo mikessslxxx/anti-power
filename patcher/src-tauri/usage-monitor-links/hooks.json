@@ -17,11 +17,19 @@
   {
     "path": "backend/api-actions.mjs",
     "before": "case ['\"]telemetry['\"]\\s*:",
-    "code": "case 'open_anti_power': {\n      const { openTarget } = await import('../anti-power/adapter.mjs');\n      const id = opts?.endpointId;\n      const local = id === 'local' || Boolean(id && resolveEndpointContext(id).endpoint?.isLocalVsCode);\n      return openTarget(data, local);\n    }"
+    "code": "case 'open_anti_power': {\n      const { openTarget } = await import('../anti-power/adapter.mjs');\n      const id = opts?.endpointId;\n      const local = id === 'local' || Boolean(id && resolveEndpointContext(id).endpoint?.isLocalVsCode);\n      return openTarget(data, local);\n    }",
+    "modular": {
+      "path": "backend/api/router.mjs",
+      "code": "case 'open_anti_power': {\n      const { openTarget } = await import('../../anti-power/adapter.mjs');\n      const { resolveEndpointContext } = await import('../upstream/endpoints.mjs');\n      const id = opts?.endpointId;\n      const local = id === 'local' || Boolean(id && resolveEndpointContext(id).endpoint?.isLocalVsCode);\n      return openTarget(data, local);\n    }"
+    }
   },
   {
     "path": "backend/plugin-updater.mjs",
     "before": "await\\s+verifyPluginJsSyntax\\(extractedRoot\\)",
-    "code": "if (!await (await import('../anti-power/adapter.mjs')).prepareUpdate(extractedRoot)) console.warn('Anti-Power links skipped: incompatible plugin layout');"
+    "code": "if (!await (await import('../anti-power/adapter.mjs')).prepareUpdate(extractedRoot)) console.warn('Anti-Power links skipped: incompatible plugin layout');",
+    "modular": {
+      "path": "backend/updater/plugin-updater.mjs",
+      "code": "if (!await (await import('../../anti-power/adapter.mjs')).prepareUpdate(extractedRoot)) console.warn('Anti-Power links skipped: incompatible plugin layout');"
+    }
   }
 ]

@@ -197,7 +197,7 @@
         "refreshLinks": "更新跳转补丁",
         "linksRefreshed": "跳转补丁已更新，请重启 Usage Monitor 插件生效",
         "linksSkipped": "Usage Monitor 已安装，但代码与跳转补丁不匹配，已跳过 Anti-Power 按钮",
-        "uninstallConfirm": "卸载 Usage Monitor？Antigravity 数据目录中的设置和用量记录会保留",
+        "uninstallConfirm": "卸载 Usage Monitor？如已启用 CLI 状态栏或 #usage 钩子，请先在 Usage Monitor 中关闭；设置和用量记录会保留",
         "savedFolder": "已卸载，含源码或本地数据的原目录已保存在 {path}",
         "uninstalled": "Usage Monitor 已卸载",
         "foreignShort": "目录被占用",

@@ -197,7 +197,7 @@
         "refreshLinks": "Update navigation patch",
         "linksRefreshed": "Navigation patch updated. Restart the Usage Monitor plugin to load it.",
         "linksSkipped": "Usage Monitor was installed without the Anti-Power buttons because its code no longer matches the patch.",
-        "uninstallConfirm": "Uninstall Usage Monitor? Settings and usage history in Antigravity's data directory will be kept.",
+        "uninstallConfirm": "Uninstall Usage Monitor? If you enabled the CLI status line or #usage hook, turn them off in Usage Monitor first. Settings and usage history will be kept.",
         "savedFolder": "Uninstalled; local repo or plugin data was saved at {path}",
         "uninstalled": "Usage Monitor uninstalled",
         "foreignShort": "Folder in use",

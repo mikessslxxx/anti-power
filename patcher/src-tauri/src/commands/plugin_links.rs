@@ -12,6 +12,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const INSTALLING: &str = "installing.json";
 const LINK_DIR: &str = "anti-power";
 const PENDING: &str = "anti-power/refresh.json";
 type PatchAssets = [String; 3];
@@ -37,6 +38,26 @@ struct Hook {
     before: Option<String>,
     after: Option<String>,
     code: String,
+    modular: Option<HookLocation>,
+}
+
+#[derive(Deserialize)]
+struct HookLocation {
+    path: String,
+    code: String,
+}
+
+fn hooks(panel: &Path, manifest: &str) -> Result<Vec<Hook>> {
+    let mut hooks: Vec<Hook> = serde_json::from_str(manifest)?;
+    if checked_file(panel, "backend/api/router.mjs")?.is_some() {
+        for hook in &mut hooks {
+            if let Some(location) = hook.modular.take() {
+                hook.path = location.path;
+                hook.code = location.code;
+            }
+        }
+    }
+    Ok(hooks)
 }
 
 impl Hook {
@@ -84,47 +105,100 @@ impl Hook {
     }
 }
 
+// Hash stock hook targets for fresh installs and unpatched updates
+fn unpatched_hashes(panel: &Path) -> Result<Option<Vec<String>>> {
+    let mut hashes = Vec::new();
+    for hook in hooks(panel, ASSETS[0].1)? {
+        let path = PathBuf::from(&hook.path);
+        let Some(file) = checked_file(panel, &path)? else {
+            return Ok(None);
+        };
+        let before = fs::read_to_string(file)?;
+        if hook.try_position(&before)?.is_none() {
+            return Ok(None);
+        }
+        if before.contains("/api/open-anti-power")
+            || before.contains("anti-power/adapter.mjs")
+            || (hook.code == "@panel" && before.contains("antipower://plugins"))
+        {
+            return Ok(None);
+        }
+        hashes.push(source_hash(&before));
+    }
+    Ok(Some(hashes))
+}
+
 pub(super) fn apply(panel: &Path) -> Result<bool> {
-    let assets = panel.join(LINK_DIR);
-    match fs::symlink_metadata(&assets) {
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    if checked_path(panel, Path::new(LINK_DIR))?.is_some() {
+        return Ok(false);
     }
-    let mut updates: Vec<(PathBuf, String)> = Vec::new();
-    for hook in serde_json::from_str::<Vec<Hook>>(ASSETS[0].1)? {
-        let file = panel.join(&hook.path);
-        let entry = if let Some(existing) = updates.iter_mut().find(|(path, _)| *path == file) {
-            existing
-        } else {
-            let source = match fs::read_to_string(&file) {
-                Ok(source) => source,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    return Ok(false)
-                }
-                Err(error) => return Err(error.into()),
-            };
-            updates.push((file, source));
-            updates.last_mut().unwrap()
-        };
-        let Some(pos) = hook.try_position(&entry.1)? else {
-            return Ok(false);
-        };
-        entry.1.insert_str(pos, &hook.block(ASSETS[1].1));
-    }
-    for (file, source) in updates {
-        fs::write(file, source)?;
-    }
-    fs::create_dir(&assets)?;
+    let Some(hashes) = unpatched_hashes(panel)? else {
+        return Ok(false);
+    };
+    // Publish assets and a retry marker together before replacing any live files
+    let staged = tempfile::tempdir_in(panel)?;
     for (name, source) in ASSETS {
-        fs::write(assets.join(name), source)?;
+        fs::write(staged.path().join(name), source)?;
     }
+    fs::write(staged.path().join(INSTALLING), serde_json::to_vec(&hashes)?)?;
+    super::plugin_install::publish_directory(staged.path(), &panel.join(LINK_DIR))?;
+    resume_install(panel)?;
     Ok(true)
+}
+
+fn source_hash(source: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(source.as_bytes()))
+}
+
+fn resume_install(panel: &Path) -> Result<()> {
+    let dir = checked_path(panel, Path::new(LINK_DIR))?.ok_or("Missing Anti-Power patch")?;
+    let marker = checked_file(&dir, INSTALLING)?.ok_or("Missing install marker")?;
+    let hashes: Vec<String> = serde_json::from_slice(&fs::read(&marker)?)?;
+    let installed = installed_assets(panel)?.ok_or("Missing Anti-Power patch")?;
+    if installed
+        .iter()
+        .zip(ASSETS)
+        .any(|(source, (_, expected))| source != expected)
+    {
+        return Err(
+            "The interrupted installation contains different Anti-Power patch assets".into(),
+        );
+    }
+    let installed_hooks = hooks(panel, ASSETS[0].1)?;
+    if installed_hooks.len() != hashes.len() {
+        return Err("Incomplete Anti-Power install marker".into());
+    }
+    let mut edits = Vec::new();
+    for (hook, hash) in installed_hooks.into_iter().zip(hashes) {
+        let path = PathBuf::from(&hook.path);
+        let file = checked_file(panel, &path)?.ok_or("Missing Usage Monitor hook file")?;
+        let source = fs::read_to_string(file)?;
+        let anchor = hook.position(&source)?;
+        let block = hook.block(ASSETS[1].1);
+        if source_hash(&source) == hash {
+            let mut after = source.clone();
+            after.insert_str(anchor, &block);
+            edits.push(Edit {
+                path,
+                before: source,
+                after,
+            });
+        } else {
+            let mut original = source.clone();
+            if let Some(at) = hook.block_start(&source, anchor, &block) {
+                original.replace_range(at..at + block.len(), "");
+            }
+            if source_hash(&original) != hash {
+                return Err(format!("Usage Monitor changed at {}", path.display()).into());
+            }
+        }
+    }
+    // The host can reload the plugin as soon as its entry point changes
+    edits.sort_by_key(|edit| edit.path == Path::new("main.mjs"));
+    commit_edits(panel, &edits, None)?;
+    fs::remove_file(marker)?;
+    Ok(())
 }
 
 fn installed_assets(panel: &Path) -> Result<Option<PatchAssets>> {
@@ -139,15 +213,29 @@ fn installed_assets(panel: &Path) -> Result<Option<PatchAssets>> {
 }
 
 pub(super) fn needs_refresh(panel: &Path) -> bool {
-    checked_file(panel, Path::new(PENDING)).is_ok_and(|pending| pending.is_some())
+    checked_file(panel, &Path::new(LINK_DIR).join(INSTALLING)).is_ok_and(|p| p.is_some())
+        || checked_file(panel, Path::new(PENDING)).is_ok_and(|pending| pending.is_some())
         || installed_assets(panel).is_ok_and(|installed| {
-            installed.is_some_and(|installed| {
-                installed
-                    .iter()
-                    .zip(ASSETS)
-                    .any(|(old, (_, new))| old != new)
-            })
+            installed.map_or_else(
+                || {
+                    can_add_links(panel)
+                        && unpatched_hashes(panel).is_ok_and(|hashes| hashes.is_some())
+                },
+                |installed| {
+                    installed
+                        .iter()
+                        .zip(ASSETS)
+                        .any(|(old, (_, new))| old != new)
+                },
+            )
         })
+}
+
+fn can_add_links(panel: &Path) -> bool {
+    panel
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|root| checked_path(root, Path::new(".git")).is_ok_and(|git| git.is_none()))
 }
 
 struct Edit {
@@ -179,7 +267,17 @@ fn write_edit(panel: &Path, edit: &Edit, original: &str, updated: &str) -> Resul
 }
 
 pub(super) fn refresh(panel: &Path) -> Result<()> {
-    let mut installed = installed_assets(panel)?.ok_or("Anti-Power links are not installed")?;
+    if installed_assets(panel)?.is_none() {
+        return if can_add_links(panel) && apply(panel)? {
+            Ok(())
+        } else {
+            Err("Cannot add navigation links to this Usage Monitor installation".into())
+        };
+    }
+    if checked_file(panel, &Path::new(LINK_DIR).join(INSTALLING))?.is_some() {
+        resume_install(panel)?;
+    }
+    let mut installed = installed_assets(panel)?.ok_or("Missing Anti-Power patch")?;
     if let Some(path) = checked_file(panel, Path::new(PENDING))? {
         let pending = match serde_json::from_slice(&fs::read(path)?)? {
             PendingRefresh::Transaction(transaction) => transaction,
@@ -211,8 +309,8 @@ fn refresh_assets(
             return Err(format!("Existing Anti-Power patch asset was modified: {name}").into());
         }
     }
-    let prior_hooks: Vec<Hook> = serde_json::from_str(&previous[0])?;
-    let current: Vec<Hook> = serde_json::from_str(&target[0])?;
+    let prior_hooks = hooks(panel, &previous[0])?;
+    let current = hooks(panel, &target[0])?;
     if prior_hooks.len() != current.len() {
         return Err("Unexpected Anti-Power link hooks".into());
     }
@@ -274,6 +372,18 @@ fn refresh_assets(
         journal.as_file().sync_all()?;
         journal.persist_noclobber(panel.join(PENDING))?;
     }
+    commit_edits(panel, &edits, record_pending.then(|| panel.join(PENDING)))?;
+    if record_pending {
+        fs::remove_file(panel.join(PENDING))?;
+    }
+    Ok(())
+}
+
+fn commit_edits(
+    panel: &Path,
+    edits: &[Edit],
+    remove_after_rollback: Option<PathBuf>,
+) -> Result<()> {
     for (index, edit) in edits.iter().enumerate() {
         if let Err(error) = write_edit(panel, edit, &edit.before, &edit.after) {
             let mut rollback_error = None;
@@ -288,14 +398,11 @@ fn refresh_assets(
                 )
                 .into());
             }
-            if record_pending {
-                let _ = fs::remove_file(panel.join(PENDING));
+            if let Some(marker) = remove_after_rollback {
+                let _ = fs::remove_file(marker);
             }
             return Err(error);
         }
-    }
-    if record_pending {
-        fs::remove_file(panel.join(PENDING))?;
     }
     Ok(())
 }
@@ -327,6 +434,37 @@ pub(super) const STOCK_HOOK_FILES: [(&str, &str); 5] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumes_missing_buttons_after_an_interrupted_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let panel = temp.path().join("sidecars/panel");
+        for (file, source) in STOCK_HOOK_FILES {
+            let path = panel.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        let hashes = unpatched_hashes(&panel).unwrap().unwrap();
+        fs::create_dir(temp.path().join(".git")).unwrap();
+        assert!(!needs_refresh(&panel));
+        assert!(refresh(&panel).is_err());
+        fs::remove_dir(temp.path().join(".git")).unwrap();
+        assert!(needs_refresh(&panel));
+        refresh(&panel).unwrap();
+        let file = panel.join("main.mjs");
+        let expected = fs::read(&file).unwrap();
+        let marker = panel.join(LINK_DIR).join(INSTALLING);
+        fs::write(&marker, serde_json::to_vec(&hashes).unwrap()).unwrap();
+        fs::write(&file, "locally edited").unwrap();
+        assert!(refresh(&panel).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "locally edited");
+        assert!(needs_refresh(&panel));
+        fs::write(&file, STOCK_HOOK_FILES[2].1).unwrap();
+        refresh(&panel).unwrap();
+        assert!(!needs_refresh(&panel));
+        assert_eq!(fs::read(file).unwrap(), expected);
+        assert!(!marker.exists());
+    }
 
     #[test]
     fn completes_interrupted_refresh_from_an_earlier_release() {

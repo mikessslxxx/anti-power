@@ -4,6 +4,15 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.6.5 (2026-12-07)
+
+### Usage Monitor
+- Support 1.6.1 and retain compatibility with 1.5.9. Panel navigation buttons survive built-in ZIP updates and can be restored with **Update navigation patch**
+- Clear cached titles used by CLI history when cleaning deleted sessions, preserving usage and cost history
+- Remind to turn off any enabled CLI status line or `#usage` hook before uninstalling
+
+---
+
 ## v5.6.4 (2026-12-05)
 
 ### Session cleanup

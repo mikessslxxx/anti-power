@@ -44,7 +44,7 @@ Magpie cleanup uses the separate `antigravity-cli/` store (see README), sharing 
 
 Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.38.0, Antigravity CLI 1.5.24, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.38.0, Antigravity CLI 1.5.25, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 
@@ -81,5 +81,6 @@ Tests build synthetic stores in temporary directories. Never run cleanup against
 - Keep code and docs short.
 - Keep code comments in English, with one space after the comment marker and no trailing period.
 - Keep paired Chinese and English docs (`AGENTS*`, `README*`, `CHANGELOG*`) in sync, using English punctuation in both.
+- When a UI change outdates a README screenshot, refresh that view in both languages and themes with sample data; see the [screenshot workflow](docs/guides/release-guide.md#readme-截图).
 - Reuse the current `CHANGELOG.md` and `CHANGELOG_ZH.md` entries verbatim in `release-notes.md`; leave published entries as they are.
 - The frontend and Tauri read the app version from `patcher/package.json`; keep the crate version in `patcher/src-tauri/Cargo.toml` in sync.

@@ -20,6 +20,7 @@ const PLUGIN: &str = ".gemini/config/plugins/usage-monitor";
 const CACHE: &str = "trajectory_usage_cache.json";
 const BACKUP: &str = "trajectory_usage_cache.json.bak";
 const LEDGER: &str = "trajectory_store.sqlite";
+const DEEP_STATS: &str = ".deep_stats_cache.json";
 const EPOCH_KEY: &str = "ledger_epoch";
 const DELETED: &str = "已删除会话 / Deleted session";
 const STEP_PROMPTS: [&str; 3] = ["turnPrompt", "turnPromptClean", "userPrompt"];
@@ -78,6 +79,7 @@ fn clean_caches(
         let relative = root.strip_prefix(home)?;
         data_dirs.extend(PANEL_DATA_DIRS.map(|data| relative.join(data)));
     }
+    let mut deep_caches = Vec::new();
     let mut caches = BTreeMap::new();
     let mut errors = BTreeSet::new();
     for dir in data_dirs {
@@ -94,11 +96,21 @@ fn clean_caches(
             }
         }
     }
+    for root in &roots {
+        let brain = root.join("brain");
+        match checked_file(home, brain.join(DEEP_STATS).strip_prefix(home)?) {
+            Ok(Some(_)) => deep_caches.push(brain),
+            Ok(None) => {}
+            Err(error) => {
+                errors.insert(error.to_string());
+            }
+        }
+    }
     // A writer may still hold records it has never flushed to disk
     if (cleaned.is_some() || !caches.is_empty()) && writer_running()? {
         return Ok(CacheCleanup::Pending);
     }
-    if caches.is_empty() {
+    if caches.is_empty() && (cleaned.is_none() || deep_caches.is_empty()) {
         return cache_cleanup_result(errors, false);
     }
 
@@ -158,6 +170,7 @@ fn clean_caches(
         }
     }
 
+    let mut deep_targets = sources.deleted.clone();
     let mut checkpoint_pending = false;
     for (dir, files) in caches {
         let result = with_store_lock(&dir, |dir| {
@@ -173,6 +186,7 @@ fn clean_caches(
                             return Ok(CacheCleanup::Pending);
                         };
                         ledger_ids = ledger.ids;
+                        deep_targets.extend(ledger_ids.iter().cloned());
                         checkpoint_pending |= ledger.checkpoint_pending;
                         return Ok(CacheCleanup::Complete);
                     }
@@ -181,6 +195,7 @@ fn clean_caches(
                         &sources,
                         &ledger_ids,
                         name == CACHE && compatible,
+                        &mut deep_targets,
                         writer_running,
                     )
                 })();
@@ -202,6 +217,24 @@ fn clean_caches(
             }
         }
     }
+    deep_targets.retain(|id| valid_id(id) && !sources.live.contains(id));
+    if !deep_targets.is_empty() {
+        for brain in deep_caches {
+            let result = with_store_lock(&brain, |brain| {
+                let Some(path) = checked_file(brain, DEEP_STATS)? else {
+                    return Ok(CacheCleanup::Complete);
+                };
+                clean_deep_titles(&path, &deep_targets, &sources.selected, writer_running)
+            });
+            match result {
+                Ok(CacheCleanup::Pending) => return cache_cleanup_result(errors, true),
+                Ok(CacheCleanup::Complete) => {}
+                Err(error) => {
+                    errors.insert(format!("{}: {error}", brain.join(DEEP_STATS).display()));
+                }
+            }
+        }
+    }
     cache_cleanup_result(errors, checkpoint_pending)
 }
 
@@ -216,16 +249,105 @@ fn cache_cleanup_result(errors: BTreeSet<String>, pending: bool) -> Result<Cache
     })
 }
 
+// The CLI reads a qualified title first, then the shared lowercase UUID
+fn clean_deep_titles(
+    path: &Path,
+    targets: &BTreeSet<String>,
+    selected: &BTreeSet<String>,
+    writer_running: fn() -> Result<bool>,
+) -> Result<CacheCleanup> {
+    let bytes = fs::read(path)?;
+    let mut data: Value = parse_node_json(&bytes)?;
+    let entries = data["perConvo"]
+        .as_object()
+        .ok_or("Unknown deep stats format")?;
+    let mut local = HashSet::new();
+    let mut shared = HashSet::new();
+    let mut protected = HashSet::new();
+    let mut entry_keys = HashSet::new();
+    for (key, entry) in entries {
+        let (prefix, raw_id) = key.split_once(':').unwrap_or(("ide", key));
+        let id = raw_id.to_ascii_lowercase();
+        if !targets.contains(&id) {
+            continue;
+        }
+        entry_keys.insert(key.clone());
+        let source = match entry.get("appSource") {
+            None | Some(Value::Null) if entry.is_object() => prefix,
+            Some(Value::String(source)) if source.is_empty() => prefix,
+            Some(Value::String(source)) => source,
+            _ => "",
+        };
+        if matches!(source, "standalone" | "cli") || source == "ide" && selected.contains(&id) {
+            local.insert(key.clone());
+            shared.insert(id);
+        } else {
+            protected.insert(id);
+        }
+    }
+    let Some(titles) = data.get_mut("titleMap") else {
+        return Ok(CacheCleanup::Complete);
+    };
+    let titles = titles
+        .as_object_mut()
+        .ok_or("Invalid deep stats title map")?;
+    let mut changed = false;
+    for key in &local {
+        let id = key
+            .split_once(':')
+            .map_or(key.as_str(), |(_, id)| id)
+            .to_ascii_lowercase();
+        // Keep a shared fallback used by another source and mask only the local lookup
+        if key.contains(':')
+            && protected.contains(&id)
+            && titles.contains_key(&id)
+            && !titles.contains_key(key)
+        {
+            titles.insert(key.clone(), DELETED.into());
+            changed = true;
+        }
+    }
+    for (key, title) in titles.iter_mut() {
+        let id = key.to_ascii_lowercase();
+        let mask = if let Some((source, uuid)) = id.split_once(':') {
+            local.contains(key)
+                || (!entry_keys.contains(key)
+                    && targets.contains(uuid)
+                    && (matches!(source, "standalone" | "cli")
+                        || source == "ide" && selected.contains(uuid)))
+        } else {
+            (shared.contains(&id) || selected.contains(&id) && targets.contains(&id))
+                && !protected.contains(&id)
+        };
+        if mask && title.as_str() != Some(DELETED) {
+            *title = DELETED.into();
+            changed = true;
+        }
+    }
+    if changed {
+        if writer_running()? {
+            return Ok(CacheCleanup::Pending);
+        }
+        if fs::read(path)? != bytes {
+            return Err("Deep stats changed during cleanup".into());
+        }
+        replace_file(path, &serde_json::to_vec(&data)?)?;
+    }
+    Ok(CacheCleanup::Complete)
+}
+
 fn clean_json_cache(
     path: &Path,
     sources: &Sources,
     ledger_ids: &BTreeSet<String>,
     compatible: bool,
+    deep_targets: &mut BTreeSet<String>,
     writer_running: fn() -> Result<bool>,
 ) -> Result<CacheCleanup> {
     let bytes = fs::read(path)?;
     let mut records: Map<String, Value> = parse_node_json(&bytes)?;
-    let (changed, damaged) = clean_records(&mut records, sources, ledger_ids, compatible);
+    let (changed, damaged, matched) = clean_records(&mut records, sources, ledger_ids, compatible);
+    deep_targets.extend(matched);
     if changed {
         if writer_running()? {
             return Ok(CacheCleanup::Pending);
@@ -536,7 +658,7 @@ fn clean_records(
     sources: &Sources,
     ledger_ids: &BTreeSet<String>,
     compatible: bool,
-) -> (bool, Vec<String>) {
+) -> (bool, Vec<String>, Vec<String>) {
     let mut linked = HashSet::new();
     let mut seen = HashSet::new();
     for (id, row) in records.iter().filter(|(id, _)| valid_id(id)) {
@@ -604,6 +726,11 @@ fn clean_records(
             mask.push(key.clone());
         }
     }
+    let matched = mask
+        .iter()
+        .chain(&remove)
+        .map(|key| key.to_ascii_lowercase())
+        .collect();
     let mut changed = !remove.is_empty();
     for key in remove {
         records.remove(&key);
@@ -611,7 +738,7 @@ fn clean_records(
     for key in mask {
         changed |= redact(records.get_mut(&key).unwrap());
     }
-    (changed, damaged)
+    (changed, damaged, matched)
 }
 
 /// Migration archives and post-prune protection markers, as (lowercase ID, path)
@@ -787,6 +914,7 @@ pub(super) fn writer_running() -> Result<bool> {
                     Some("standalone.mjs" | "main.mjs" | "mcp-entry.mjs" | "bridge-daemon.mjs")
                 )
                 && (panel.join("backend/usage-aggregator.mjs").is_file()
+                    || panel.join("backend/usage/snapshots.mjs").is_file()
                     || panel.ends_with("usage-monitor/sidecars/panel"))
         }) {
             return Ok(true);
@@ -837,6 +965,90 @@ mod tests {
         let row = json!({"title":"private title", "swarmMeta":{"title":"private swarm","other":1},
             "diskMtimeMs":1200,"appSource":"cli","accountName":"test","steps":[step]});
         (row, archive)
+    }
+
+    #[test]
+    fn cli_history_redacts_deep_titles_without_a_plugin_ledger() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".gemini/antigravity-cli");
+        let brain = root.join("brain");
+        fs::create_dir_all(&brain).unwrap();
+        let other = home.join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join(format!("{LIVE}.pb")), [1]).unwrap();
+        let file = brain.join(DEEP_STATS);
+        let gone_key = format!("cli:{GONE}");
+        let live_key = format!("cli:{LIVE}");
+        let entry = json!({"entries":[{"inp":27, "out":3, "ts":"2026-12-01T10:00:00Z"}]});
+        let original = json!({"perConvo":{&gone_key:&entry, &live_key:&entry},
+            "titleMap":{&gone_key:"old title", GONE:"old fallback", &live_key:"keep"}, "schema":9});
+        fs::write(&file, original.to_string()).unwrap();
+        let group = Cleaned {
+            root: root.clone(),
+            ids: [GONE.into(), LIVE.into()].into(),
+        };
+        assert!(matches!(
+            clean(home, &group, &group.ids, || Ok(true)).unwrap(),
+            CacheCleanup::Pending
+        ));
+        assert_eq!(read_cache(&file), original);
+        assert!(matches!(
+            clean(home, &group, &group.ids, || Ok(false)).unwrap(),
+            CacheCleanup::Complete
+        ));
+        let mut expected = original;
+        expected["titleMap"][&gone_key] = DELETED.into();
+        expected["titleMap"][GONE] = DELETED.into();
+        assert_eq!(read_cache(&file), expected);
+        check_cli_history(home, &home.join("test-data"), 30);
+    }
+
+    fn check_cli_history(home: &Path, data: &Path, tokens: u64) {
+        if let Some(cli) = std::env::var_os("USAGE_MONITOR_TEST_CLI_USAGE") {
+            let output = std::process::Command::new("node")
+                .arg(cli)
+                .args(["history", "--range", "all", "--json"])
+                .env("ANTIGRAVITY_GEMINI_DIR", home.join(".gemini"))
+                .env("USAGE_MONITOR_DATA_DIR", data)
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let rows = report["history"].as_array().unwrap();
+            let gone = rows.iter().find(|r| r["cascadeId"] == GONE).unwrap();
+            assert_eq!(gone["title"], DELETED);
+            assert_eq!(gone["totalTokens"], tokens);
+        }
+    }
+
+    #[test]
+    fn deep_stats_shared_titles_respect_ide_selection_and_unknown_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join(DEEP_STATS);
+        let cli = format!("cli:{GONE}");
+        let ide = format!("ide:{GONE}");
+        let remote = format!("ssh:{LIVE}");
+        let data = json!({"perConvo":{&cli:{}, &ide:{}, &remote:{}},
+            "titleMap":{GONE:"shared", &ide:"IDE", LIVE:"remote"}});
+        fs::write(&file, data.to_string()).unwrap();
+        let targets = [GONE.into(), LIVE.into()].into();
+        clean_deep_titles(&file, &targets, &BTreeSet::new(), || Ok(false)).unwrap();
+        assert_eq!(
+            read_cache(&file)["titleMap"],
+            json!({GONE:"shared", &ide:"IDE", LIVE:"remote", &cli:DELETED})
+        );
+        clean_deep_titles(&file, &targets, &targets, || Ok(false)).unwrap();
+        assert_eq!(
+            read_cache(&file)["titleMap"],
+            json!({GONE:DELETED, &ide:DELETED, LIVE:"remote", &cli:DELETED})
+        );
     }
 
     #[cfg(unix)]
@@ -1250,6 +1462,14 @@ mod tests {
         )
         .unwrap();
 
+        let brain = cli.join("brain");
+        fs::create_dir_all(&brain).unwrap();
+        let key = format!("cli:{GONE}");
+        let deep_step = json!({"ts":"2026-12-01T10:00:00Z", "inp":40, "out":2});
+        let deep = json!({"perConvo":{&key:{"entries":[&deep_step,&deep_step]}},
+            "titleMap":{&key:"old CLI title"}});
+        fs::write(brain.join(DEEP_STATS), deep.to_string()).unwrap();
+
         assert!(matches!(
             sweep(home, || Ok(true)).unwrap(),
             CacheCleanup::Pending
@@ -1333,6 +1553,11 @@ mod tests {
         assert_eq!(after[GONE]["steps"][0], json!({"inputTokens":19}));
         assert!(after[GONE].get("remoteIncMeta").is_none());
         assert_eq!(after[LIVE], backup_row);
+
+        let after = read_cache(&brain.join(DEEP_STATS));
+        assert_eq!(after["titleMap"][&key], DELETED);
+        assert_eq!(after["perConvo"], deep["perConvo"]);
+        check_cli_history(home, &data, 84);
 
         // A SQLite orphan does not authorize masking an IDE record in the migration backup
         backup_row["appSource"] = "ide".into();
@@ -1438,7 +1663,14 @@ mod tests {
             external_complete: true,
             ..Sources::default()
         };
-        let cleaned = clean_json_cache(&path, &sources, &BTreeSet::new(), false, || Ok(false));
+        let cleaned = clean_json_cache(
+            &path,
+            &sources,
+            &BTreeSet::new(),
+            false,
+            &mut BTreeSet::new(),
+            || Ok(false),
+        );
         assert!(matches!(cleaned.unwrap(), CacheCleanup::Complete));
         let after = read_cache(&path);
         assert_eq!(after[GONE]["title"], DELETED);

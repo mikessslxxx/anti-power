@@ -44,7 +44,7 @@ Magpie 清理使用 README 所述独立 `antigravity-cli/` 存储, 共用 CLI �
 
 清理目标由存储根目录和 UUID 共同确定. 列表按 `trajectory_meta.source` 区分创建客户端, 跨库的仅索引记录按 UUID 匹配来源. 在每个根目录下, 一个会话可能出现在 `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (摘要, 全文索引, 父子关系), 摘要索引, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (Antigravity CLI 的输入历史) 和插件的 `sidecar_data/`. 存储目录之外, Antigravity App 在 `app_storage.json` 中保存窗口状态, CC Switch 在 `~/.cc-switch/cc-switch.db` 及其备份中保存同步进度. 清理和保留的范围见 README.
 
-最近在 macOS 上核对的版本是 Antigravity App 2.38.0, Antigravity CLI 1.5.24 和 VS Code 扩展 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
+最近在 macOS 上核对的版本是 Antigravity App 2.38.0, Antigravity CLI 1.5.25 和 VS Code 扩展 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
 
 ## 清理规则
 
@@ -81,5 +81,6 @@ cd src-tauri && cargo test && cargo clippy --all-targets
 - 代码和文档保持精简.
 - 代码注释用英文, 注释符号后一个空格, 末尾不加句号.
 - 成对的中英文文档 (`AGENTS*`, `README*`, `CHANGELOG*`) 内容保持同步, 统一使用英文标点.
+- 界面改动导致 README 配图过时时, 用示例数据更新对应视图的中英文和深浅色版本, 流程见 [README 截图](docs/guides/release-guide.md#readme-截图).
 - `release-notes.md` 复用 `CHANGELOG.md` 和 `CHANGELOG_ZH.md` 的当期条目 (正文逐字一致); 已发布版本的条目保持原样.
 - 前端和 Tauri 从 `patcher/package.json` 读取版本号, `patcher/src-tauri/Cargo.toml` 中的 crate 版本需同步.
