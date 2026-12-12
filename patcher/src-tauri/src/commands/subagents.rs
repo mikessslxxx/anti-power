@@ -1,4 +1,4 @@
-//! Subagent identity and navigation metadata within a session store
+//! Subagent and fork relationships within a session store
 
 use super::antigravity_clean::{next_field, varint};
 use super::antigravity_store::valid_id;
@@ -20,7 +20,9 @@ pub struct Subagent {
 pub(super) struct AgentMetadata {
     info: Subagent,
     nested: bool,
+    // Legacy fork markers also protect sessions that have no recorded source ID
     fork: bool,
+    fork_parent_id: Option<String>,
 }
 
 fn other_id(text: &str, id: &str) -> Option<String> {
@@ -71,13 +73,34 @@ impl AgentMetadata {
             match tag {
                 // Keep reading outer fields when embedded trajectory metadata is incomplete
                 138 => parsed = parsed.and(self.read_metadata(body, id)),
-                194 => self.fork |= std::str::from_utf8(body).is_ok_and(valid_id),
+                194 => {
+                    // CascadeTrajectorySummary.fork_parent_conversation_id (field 24)
+                    if let Ok(parent) = std::str::from_utf8(body) {
+                        self.fork |= valid_id(parent);
+                        self.fork_parent_id = other_id(parent, id);
+                    }
+                }
                 160 => self.nested |= number(raw) == Some(16),
                 176 => self.nested |= number(raw) == Some(22),
                 _ => {}
             }
         }
         parsed
+    }
+
+    // Side questions and workers can carry fork references too
+    fn standalone(&self) -> bool {
+        !self.nested && self.info.parent_id.is_none() && self.info.root_id.is_none()
+    }
+
+    pub(super) fn read_indexed_fork(&mut self, summary: &[u8], id: &str) {
+        if summary.is_empty() || self.fork_parent_id.is_some() || !self.standalone() {
+            return;
+        }
+        let mut fallback = Self::default();
+        if fallback.read_summary(summary, id).is_ok() && fallback.standalone() {
+            self.fork_parent_id = fallback.fork_parent_id;
+        }
     }
 
     fn read_metadata(&mut self, mut bytes: &[u8], id: &str) -> io::Result<()> {
@@ -162,7 +185,14 @@ impl AgentMetadata {
             )
             .ok()?;
         self.nested |= nested == Some(true);
+        if self.fork_parent_id.is_none() && self.standalone() && first.is_some() {
+            self.fork_parent_id = reference_parent(db, id);
+        }
         first.filter(|_| first == last)
+    }
+
+    pub(super) fn fork_parent_id(&self) -> Option<&str> {
+        self.fork_parent_id.as_deref().filter(|_| self.standalone())
     }
 
     pub(super) fn cascade_parent(&self) -> Option<&str> {
@@ -185,12 +215,67 @@ impl AgentMetadata {
     }
 }
 
+// A fork can have later references to its own trajectory after a rewind
+fn reference_parent(db: &Connection, id: &str) -> Option<String> {
+    let mut statement = db
+        .prepare("SELECT data FROM parent_references ORDER BY idx DESC")
+        .ok()?;
+    let mut rows = statement.query([]).ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let mut bytes = row.get_ref(0).ok()?.as_blob().ok()?;
+        let mut parent = None;
+        while !bytes.is_empty() {
+            let (tag, body, _) = next_field(&mut bytes)?;
+            if tag == 50 {
+                parent = other_id(std::str::from_utf8(body).ok()?, id);
+            }
+        }
+        if parent.is_some() {
+            return parent;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const CHILD: &str = "10000000-0000-4000-8000-000000000002";
     const ROOT: &str = "10000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn database_fork_fallback_skips_self_references_and_workers() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+             CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);",
+        ).unwrap();
+        db.execute("INSERT INTO trajectory_meta VALUES (?1, 4, 22)", [CHILD])
+            .unwrap();
+        let reference = |idx: i64, id: &str| {
+            let data = [&[24, 4, 32, 15, 40, 2, 50, 36], id.as_bytes()].concat();
+            db.execute(
+                "INSERT INTO parent_references VALUES (?1, ?2)",
+                rusqlite::params![idx, data],
+            )
+            .unwrap();
+        };
+        let read = || {
+            let mut meta = AgentMetadata::default();
+            meta.read_database(&db, CHILD);
+            meta
+        };
+        reference(2, CHILD);
+        assert_eq!(read().fork_parent_id(), None);
+        reference(0, ROOT);
+        assert_eq!(read().fork_parent_id(), Some(ROOT));
+        assert!(read().subagent().is_none());
+        db.execute("UPDATE trajectory_meta SET source = 16", [])
+            .unwrap();
+        assert_eq!(read().fork_parent_id(), None);
+        assert!(read().subagent().is_some());
+    }
 
     #[test]
     fn reads_agent_metadata_without_an_origin_row_or_table() {

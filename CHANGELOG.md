@@ -4,6 +4,20 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.6.6 (2026-12-12)
+
+### Session management
+- Export selected sessions as Markdown transcripts or ZIP backups, one file per session (duplicate names are numbered). Cancel mid-batch or review why individual sessions were skipped or failed
+- Label **Fork** sessions and navigate between a source session and its direct forks. If the source is missing, the fork still shows its source ID
+- Clear previous action results on **Refresh** while keeping notices that still need attention. Hover over the sidebar session count to see what it includes
+
+### Clients and plugin
+- Detect leftover `agy` processes on macOS when a window closes while VS Code stays open (listing only processes without an extension host or connected clients)
+- Show the VS Code extension version even when the extension ID uses different capitalization
+- Check session storage on macOS with Antigravity App 2.40.0, CLI 1.5.29, and the VS Code extension 1.14.0; verify compatibility with Usage Monitor 1.6.2
+
+---
+
 ## v5.6.5 (2026-12-07)
 
 ### Usage Monitor

@@ -42,7 +42,10 @@ fn vscode_version(home: &Path) -> Option<String> {
         let extensions: Vec<Value> =
             serde_json::from_reader(BufReader::new(File::open(path).ok()?)).ok()?;
         extensions.iter().find_map(|extension| {
-            if extension["identifier"]["id"] == VSCODE_EXTENSION_ID {
+            if extension["identifier"]["id"]
+                .as_str()?
+                .eq_ignore_ascii_case(VSCODE_EXTENSION_ID)
+            {
                 version(extension["version"].as_str()?)
             } else {
                 None
@@ -253,11 +256,11 @@ mod tests {
             dir.join("extensions.json"),
             r#"[
             {"identifier":{"id":"another.antigravity"},"version":"9.0.0"},
-            {"identifier":{"id":"google.google-antigravity"},"version":"1.13.0"}
+            {"identifier":{"id":"Google.google-antigravity"},"version":"1.14.0"}
         ]"#,
         )
         .unwrap();
-        assert_eq!(vscode_version(home.path()).as_deref(), Some("1.13.0"));
+        assert_eq!(vscode_version(home.path()).as_deref(), Some("1.14.0"));
     }
 
     #[test]

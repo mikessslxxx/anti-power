@@ -13,7 +13,7 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
 - `patcher/src-tauri/src/commands/`: Rust backend
   - `antigravity_store.rs`: store roots, ID validation, symlink-safe path resolution
   - `antigravity_scan.rs`: session listing and message loading
-  - `subagents.rs`: subagent identity and navigation metadata
+  - `subagents.rs`: subagent identity and fork navigation metadata
   - `session_export.rs`, `session_archive.rs`: Markdown exports and portable single-session ZIP backups
   - `deletion_preview.rs`: pre-deletion subagent and index preview
   - `antigravity_clean.rs`: session deletion, store transactions, and recovery
@@ -44,7 +44,7 @@ Magpie cleanup uses the separate `antigravity-cli/` store (see README), sharing 
 
 Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.38.0, Antigravity CLI 1.5.25, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.40.0, Antigravity CLI 1.5.29, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 

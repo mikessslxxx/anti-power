@@ -87,6 +87,7 @@ const session = (id, subagent = null) => ({
   providerId: 'antigravity',
   origin: 'antigravity',
   sourcePath: '/synthetic/conversations/' + id + '.db',
+  forkParentId: null,
   subagent,
   indexOnly: false,
   lastActiveAt: null,
@@ -181,6 +182,170 @@ test('a CLI profile link exposes only that profile’s copy, including when it i
   assert.deepEqual(state.filteredSessions, [wanted, other, posix]);
 });
 
+test('fork navigation distinguishes same-title sources without a separate filter', async t => {
+  const original = { ...session('source'), title: 'Draft' };
+  const other = { ...session('other'), title: 'Draft' };
+  const fork = { ...session('fork'), forkParentId: 'source' };
+  const scan = t.mock.fn(() => inventory([original, other]));
+  scan.mock.mockImplementationOnce(() => inventory([fork, other, original]));
+  const { state } = viewer(t, { scan_sessions: scan, load_session_messages: () => [] });
+  await settled();
+  assert.equal(state.originOptions.some(o => o.value === 'forks'), false);
+  state.searchQuery = fork.sessionId;
+  assert.deepEqual(state.filteredSessions, [fork]);
+  state.openSessionRow(state.filteredSessions[0]);
+  assert.equal(state.sessionOwner.session.sessionId, original.sessionId);
+  state.openSessionRow(state.sessionOwner.session);
+  assert.equal(state.selectedSession.sessionId, original.sessionId);
+  assert.deepEqual(state.sessionForks, [fork]);
+  assert.deepEqual(state.agentChildren, []);
+  state.openSessionRow(state.sessionForks[0]);
+  assert.equal(state.selectedSession.sessionId, fork.sessionId);
+  state.searchQuery = '';
+  state.filterOrigin = '';
+  await state.refreshSessions();
+  assert.equal(state.filterOrigin, '');
+  assert.equal(state.selectedSession, null);
+  assert.deepEqual(state.filteredSessions, [original, other]);
+});
+
+test('batch Markdown exports the checked copies in order, independent of the open transcript', async t => {
+  const app = { ...session('same'), title: 'Shared  title' };
+  const cli = { ...cliSession('same', 'work'), title: 'Shared title' };
+  const unchecked = session('open');
+  const first = Promise.withResolvers();
+  const transcript = content => [{ role: 'user', content, ts: 0 }];
+  const load = t.mock.fn(({ sourcePath }) => sourcePath === app.sourcePath
+    ? first.promise : transcript(sourcePath === cli.sourcePath ? 'CLI text' : 'Viewer text'));
+  const save = t.mock.fn(() => '/exports/result.md');
+  const { state } = viewer(t, {
+    scan_sessions: () => inventory([app, cli, unchecked]),
+    load_session_messages: load, export_session_markdown: save,
+  });
+  await settled();
+  for (const row of [app, cli]) state.toggleCheck(state.sessionKey(row));
+  const exporting = state.batchExport('md');
+  assert.equal(state.actionsBusy, true);
+  assert.equal(state.batchProgress.current, 1);
+  assert.equal(load.mock.callCount(), 1);
+  await state.batchExport('zip');
+  await state.deleteSessions([app], 'Never reached');
+  assert.equal(state.confirmationError, '');
+  await state.selectSession(unchecked);
+  state.searchQuery = 'open';
+  first.resolve(transcript('App text'));
+  await exporting;
+  assert.equal(state.actionsBusy, false);
+  assert.deepEqual(state.messages, transcript('Viewer text'));
+  assert.equal(state.batchResult.saved, 2);
+  const [[a], [b]] = callArgs(save);
+  assert.equal(a.title, 'Shared title');
+  assert.equal(b.title, a.title);
+  assert.match(a.markdown, /1970-01-01T00:00:00.000Z\n\nApp text\n$/);
+  assert.match(b.markdown, /CLI text\n$/);
+  assert.deepEqual(callArgs(load).at(-1), [{ providerId: 'agy', sourcePath: cli.sourcePath }]);
+  await state.refreshSessions();
+  assert.equal(state.batchResult, null);
+});
+
+test('batch Markdown skips empty sessions and indexes and continues after read and write failures', async t => {
+  const rows = ['index', 'empty', 'unreadable', 'bad', 'good'].map(id => session(id));
+  rows[0].indexOnly = true;
+  const load = t.mock.fn(({ sourcePath }) => {
+    if (sourcePath === rows[1].sourcePath) return [];
+    if (sourcePath === rows[2].sourcePath) throw new Error('Read failed');
+    return [{ role: 'assistant', content: 'Hello', ts: null }];
+  });
+  const save = t.mock.fn(({ title }) => {
+    if (title === 'bad') throw new Error('Write failed');
+    return '/exports/good.md';
+  });
+  const { state } = viewer(t, {
+    scan_sessions: () => inventory(rows), load_session_messages: load, export_session_markdown: save,
+  });
+  await settled();
+  state.toggleCheck(state.sessionKey(rows[0]));
+  assert.equal(state.canBatchExport, false);
+  await state.batchExport('md');
+  assert.equal(load.mock.callCount(), 0);
+  state.toggleAllChecked();
+  await state.batchExport('md');
+  assert.equal(load.mock.callCount(), 4);
+  assert.equal(save.mock.callCount(), 2);
+  assert.equal(state.batchResult.firstPath, '/exports/good.md');
+  assert.equal(state.batchResult.saved, 1);
+  assert.equal(state.batchResult.failed, 2);
+  assert.deepEqual(state.batchResult.issues.map(issue => issue.name), ['index', 'empty', 'unreadable', 'bad']);
+  assert.equal(state.checkedCount, rows.length);
+});
+
+test('batch ZIP uses the configured destination and exports only checked full sessions without reading messages', async t => {
+  const rows = [session('app'), { ...session('index'), indexOnly: true }, cliSession('cli', 'work')];
+  const configure = t.mock.fn(() => ({ path: '/custom', custom: true }));
+  const save = t.mock.fn(({ title }) => '/custom/' + title + '.zip');
+  const load = t.mock.fn();
+  const { state } = viewer(t, {
+    scan_sessions: () => inventory(rows), configure_export_directory: configure,
+    load_session_messages: load, export_session_archive: save,
+  });
+  await settled();
+  state.toggleAllChecked();
+  await state.batchExport('folder');
+  assert.deepEqual(callArgs(configure), [[{ restoreDefault: false }]]);
+  assert.equal(state.exportDirectory.path, '/custom');
+  assert.equal(save.mock.callCount(), 0);
+  await state.batchExport('zip');
+  assert.equal(load.mock.callCount(), 0);
+  assert.deepEqual(callArgs(save), [rows[0], rows[2]].map(row => [{
+    title: row.sessionId, providerId: row.providerId, sourcePath: row.sourcePath,
+  }]));
+  assert.equal(state.batchResult.saved, 2);
+  assert.equal(state.batchResult.issues.length, 1);
+  assert.equal(state.batchResult.firstPath, '/custom/app.zip');
+});
+
+test('cancelling a batch finishes the active archive and resumes queued navigation', async t => {
+  const rows = [session('one'), session('two')];
+  const pending = Promise.withResolvers();
+  const save = t.mock.fn(() => pending.promise);
+  const scan = t.mock.fn(() => inventory(rows));
+  const { state } = viewer(t, { scan_sessions: scan, export_session_archive: save, load_session_messages: () => [] });
+  await settled();
+  state.toggleAllChecked();
+  const exporting = state.batchExport('zip');
+  state.openSession(target('two'));
+  assert.equal(scan.mock.callCount(), 1);
+  state.batchProgress.cancelled = true;
+  pending.resolve('/exports/one.zip');
+  await exporting;
+  await settled();
+  assert.equal(save.mock.callCount(), 1);
+  assert.equal(state.batchResult.saved, 1);
+  assert.equal(state.batchResult.remaining, 1);
+  assert.equal(state.selectedSession.sessionId, 'two');
+  assert.equal(state.actionsBusy, false);
+});
+
+test('single export still uses the displayed transcript and supports folder changes', async t => {
+  const row = session('single');
+  const load = t.mock.fn(() => [{ role: 'user', content: 'Displayed', ts: null }]);
+  const save = t.mock.fn(() => '/default/single.md');
+  const configure = t.mock.fn(() => ({ path: '/default', custom: false }));
+  const { state } = viewer(t, {
+    scan_sessions: () => inventory([row]), load_session_messages: load,
+    export_session_markdown: save, configure_export_directory: configure,
+  });
+  await settled();
+  await state.selectSession(row);
+  await state.exportSession('downloads');
+  assert.deepEqual(callArgs(configure), [[{ restoreDefault: true }]]);
+  await state.exportSession('md');
+  assert.equal(load.mock.callCount(), 1);
+  assert.match(callArgs(save)[0][0].markdown, /Displayed/);
+  assert.equal(state.exportPath, '/default/single.md');
+  assert.equal(state.batchResult, null);
+});
+
 test('a failed scan for a link queued during a native action waits for manual refresh', async t => {
   const hub = { pid: 42, startedAtMicros: 1000, generation: 1 };
   const confirm = Promise.withResolvers();
@@ -198,11 +363,59 @@ test('a failed scan for a link queued during a native action waits for manual re
   await stopping;
   assert.equal(scan.mock.callCount(), 2);
   assert.equal(state.scanError, 'Synthetic scan error');
+  assert.equal(state.hubFeedback.error, false);
   assert.equal(state.selectedSession, null);
 
   await state.refreshSessions();
+  assert.equal(state.hubFeedback, null);
   assert.equal(scan.mock.callCount(), 3);
   assert.equal(state.selectedSession.sessionId, 'linked');
+});
+
+test('manual refresh clears past actions but keeps current scan notices', async t => {
+  const hub = { pid: 42, startedAtMicros: 1000, generation: 1 };
+  const notices = {
+    orphanHubs: [hub], orphanHubStopSupported: true, magpieStoreAvailable: true,
+    warnings: ['Pending recovery'], ccSwitchVerificationPending: true, usageMonitorCleanupPending: true,
+  };
+  const preview = t.mock.fn(() => null);
+  preview.mock.mockImplementationOnce(() => ({ store: '/synthetic', ids: ['probe'] }));
+  const { state } = viewer(t, {
+    scan_sessions: () => inventory([], notices),
+    preview_magpie_probes: preview, delete_magpie_probes: () => noPendingCleanup,
+    stop_orphan_hub: () => 'connected',
+  });
+  await settled();
+  await state.cleanMagpieProbes();
+  await state.cleanMagpieProbes();
+  await state.stopOrphanHub(hub);
+  assert.equal(state.deleteResult.deleted, 1);
+  assert.equal(state.magpieFeedback.error, false);
+  assert.equal(state.hubFeedback.error, true);
+
+  await state.refreshSessions();
+  assert.equal(state.deleteResult, null);
+  assert.equal(state.magpieFeedback, null);
+  assert.equal(state.hubFeedback, null);
+  assert.deepEqual(state.scanWarnings, notices.warnings);
+  assert.deepEqual(state.orphanHubs, [hub]);
+  assert.equal(state.ccSwitchVerificationPending, true);
+  assert.equal(state.usageMonitorCleanupPending, true);
+});
+
+test('a new scan error replaces a stale confirmation error on manual refresh', async t => {
+  const scan = t.mock.fn(() => { throw new Error('Scan failed'); });
+  scan.mock.mockImplementationOnce(() => inventory());
+  const { state } = viewer(t, {
+    scan_sessions: scan,
+    preview_session_deletion: () => { throw new Error('Preview failed'); },
+  });
+  await settled();
+  await state.deleteSessions([session('one')], 'Confirm');
+  assert.equal(state.confirmationError, 'Preview failed');
+  await state.refreshSessions();
+  assert.equal(state.confirmationError, '');
+  assert.equal(state.scanError, 'Scan failed');
 });
 
 test('switching sessions ignores a late transcript error from the previous selection', async t => {

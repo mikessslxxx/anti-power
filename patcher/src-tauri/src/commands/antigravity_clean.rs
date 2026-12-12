@@ -1877,8 +1877,7 @@ fn filtered_index(bytes: &[u8], ids: &BTreeSet<String>, desktop: bool) -> Result
     let mut rest = bytes;
     while !rest.is_empty() {
         let (tag, body, raw) = next_field(&mut rest).ok_or_else(invalid)?;
-        let key = summary_entry_id(tag, body, desktop).map_err(|()| invalid())?;
-        if let Some(id) = key {
+        if let Some((id, _)) = summary_entry(tag, body, desktop).map_err(|()| invalid())? {
             if folded.contains(&id.to_ascii_lowercase()) {
                 continue;
             }
@@ -1901,9 +1900,10 @@ pub(super) fn session_index_subset(
     let folded = folded_ids(ids);
     while !bytes.is_empty() {
         let (tag, body, raw) = next_field(&mut bytes).ok_or("Malformed summary index")?;
-        let key = summary_entry_id(tag, body, desktop).map_err(|_| "Malformed summary entry")?;
-        match key {
-            Some(id) if folded.contains(&id.to_ascii_lowercase()) => subset.extend_from_slice(raw),
+        match summary_entry(tag, body, desktop).map_err(|_| "Malformed summary entry")? {
+            Some((id, _)) if folded.contains(&id.to_ascii_lowercase()) => {
+                subset.extend_from_slice(raw)
+            }
             None if mentions_any(raw, ids) => {
                 return Err(
                     "A selected conversation is referenced in an unsupported summary field".into(),
@@ -1917,33 +1917,48 @@ pub(super) fn session_index_subset(
 
 /// Decode the summary index without treating malformed entries as an empty store
 pub(super) fn indexed_ids(bytes: &[u8], desktop: bool, orphan_sweep: bool) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
+    Ok(indexed_entries(bytes, desktop, orphan_sweep)?
+        .into_iter()
+        .map(|(id, _)| id.to_owned())
+        .collect())
+}
+
+pub(super) fn indexed_entries(
+    bytes: &[u8],
+    desktop: bool,
+    orphan_sweep: bool,
+) -> Result<Vec<(&str, &[u8])>> {
+    let mut entries = Vec::new();
     let mut rest = bytes;
     while !rest.is_empty() {
         let (tag, body, _) = next_field(&mut rest).ok_or("Malformed summary index")?;
-        if let Some(id) =
-            summary_entry_id(tag, body, desktop).map_err(|_| "Malformed summary entry")?
+        if let Some(entry) =
+            summary_entry(tag, body, desktop).map_err(|_| "Malformed summary entry")?
         {
-            ids.push(id.to_owned());
+            entries.push(entry);
         } else if orphan_sweep && tag & 7 == 2 {
             return Err("Unknown field in the summary index".into());
         }
     }
-    Ok(ids)
+    Ok(entries)
 }
 
-fn summary_entry_id(tag: u64, body: &[u8], desktop: bool) -> std::result::Result<Option<&str>, ()> {
-    // The Antigravity App also indexes some conversation IDs in a UUID-to-timestamp map
+fn summary_entry(
+    tag: u64,
+    body: &[u8],
+    desktop: bool,
+) -> std::result::Result<Option<(&str, &[u8])>, ()> {
+    // The App's UUID-to-timestamp map has a varint value with an empty body
     match tag {
-        10 => map_key(body, 18).map(Some).ok_or(()),
-        18 if desktop => Ok(map_key(body, 16)),
+        10 => map_entry(body, 18).map(Some).ok_or(()),
+        18 if desktop => Ok(map_entry(body, 16)),
         _ => Ok(None),
     }
 }
 
-fn map_key(mut entry: &[u8], value_tag: u64) -> Option<&str> {
+fn map_entry(mut entry: &[u8], value_tag: u64) -> Option<(&str, &[u8])> {
     let mut key = None;
-    let mut value = false;
+    let mut value = None;
     while !entry.is_empty() {
         let (tag, body, _) = next_field(&mut entry)?;
         if tag == 10 && key.is_none() {
@@ -1952,13 +1967,13 @@ fn map_key(mut entry: &[u8], value_tag: u64) -> Option<&str> {
                 return None;
             }
             key = Some(id);
-        } else if tag == value_tag && !value {
-            value = true;
+        } else if tag == value_tag && value.is_none() {
+            value = Some(body);
         } else {
             return None;
         }
     }
-    key.filter(|_| value)
+    key.zip(value)
 }
 
 pub(super) fn next_field<'a>(rest: &mut &'a [u8]) -> Option<(u64, &'a [u8], &'a [u8])> {

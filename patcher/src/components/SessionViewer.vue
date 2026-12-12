@@ -69,7 +69,36 @@
     </div>
 
     <div ref="feedbackStack" class="sv-feedback-stack" role="region" :aria-label="$t('sessionViewer.feedbackLabel')" tabindex="0">
-      <!-- Action results come before standing scan notices, newest action first -->
+      <!-- Action results come before standing scan notices -->
+      <div v-if="folderError" ref="folderBanner" class="sv-feedback sv-error" role="alert">
+        {{ $t('sessionViewer.exportFolderFailed', { error: folderError }) }}
+      </div>
+      <div
+        v-if="batchResult"
+        ref="batchBanner"
+        class="sv-feedback"
+        :class="batchResult.failed ? 'sv-error' : batchResult.issues.length || batchResult.remaining ? 'sv-notice' : 'sv-success'"
+      >
+        <div class="sv-feedback-row">
+          <span role="status">
+            {{ $t('sessionViewer.batchExportResult', {
+              saved: batchResult.saved, skipped: batchResult.issues.length - batchResult.failed, failed: batchResult.failed,
+            }) }}
+            <span v-if="batchResult.remaining"> · {{ $t('sessionViewer.batchRemaining', { count: batchResult.remaining }) }}</span>
+          </span>
+          <button v-if="batchResult.firstPath" class="sv-btn" :title="batchResult.firstPath" @click="reveal(batchResult.firstPath)">
+            {{ $t('sessionViewer.revealFile') }}
+          </button>
+        </div>
+        <details v-if="batchResult.issues.length">
+          <summary>{{ $t('sessionViewer.batchExportIssues') }}</summary>
+          <ul>
+            <li v-for="issue in batchResult.issues" :key="issue.sourcePath" :title="issue.sourcePath">
+              {{ issue.name }} · {{ issue.reason }}
+            </li>
+          </ul>
+        </details>
+      </div>
       <div v-if="confirmationError" ref="confirmBanner" class="sv-feedback sv-error" role="alert">
         {{ $t('sessionViewer.confirmFailed', { error: confirmationError }) }}
       </div>
@@ -125,13 +154,13 @@
         </ul>
       </div>
       <div v-if="orphanHubs.length" ref="orphanHubsBanner" class="sv-feedback sv-notice">
-        <div v-for="hub in orphanHubs" :key="hub.pid" class="sv-hub-row">
+        <div v-for="hub in orphanHubs" :key="hub.pid" class="sv-feedback-row">
           <span role="status">{{ $t('sessionViewer.orphanHubFound', { pid: hub.pid }) }}</span>
           <button v-if="orphanHubStopSupported" class="sv-btn" :disabled="actionsBusy" @click="stopOrphanHub(hub)">
             {{ $t('sessionViewer.stopOrphanHub') }}
           </button>
         </div>
-        <div v-if="!orphanHubStopSupported" class="sv-hub-row" role="status">
+        <div v-if="!orphanHubStopSupported" class="sv-feedback-row" role="status">
           {{ $t('sessionViewer.orphanHubStopUnavailable') }}
         </div>
       </div>
@@ -198,6 +227,9 @@
                         {{ $t('sessionViewer.providersShort.' + family.root.origin) }}
                       </span>
                       <span v-if="family.root.indexOnly" class="sv-index-only">{{ indexLabel(family.root) }}</span>
+                      <span v-if="family.root.forkParentId" class="sv-agent-tag sv-tone-3" :title="$t('sessionViewer.forkHint')">
+                        {{ $t('sessionViewer.fork') }}
+                      </span>
                       <span v-if="family.root.subagent" :class="agentTagClass(family.root.subagent)" :title="agentTitle(family.root.subagent)">
                         {{ agentLabel(family.root.subagent) }}
                       </span>
@@ -275,11 +307,33 @@
           </section>
         </div>
         <Transition name="sv-slide">
-          <div v-if="checkedCount" class="sv-batch-bar">
-            <span class="sv-batch-count">{{ $t('sessionViewer.selectedCount', { count: checkedCount }) }}</span>
-            <button class="sv-danger-btn solid" :disabled="actionsBusy" @click="batchDelete">
-              {{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.batchDelete') }}
-            </button>
+          <div v-if="checkedCount || batchProgress" class="sv-batch-bar">
+            <template v-if="batchProgress">
+              <span class="sv-batch-count" role="status">
+                {{ $t('sessionViewer.exporting') }} {{ batchProgress.current }}/{{ batchProgress.total }}
+              </span>
+              <button
+                v-if="batchProgress.current < batchProgress.total"
+                class="sv-btn"
+                :disabled="batchProgress.cancelled"
+                @click="batchProgress.cancelled = true"
+              >
+                {{ $t('sessionViewer.cancel') }}
+              </button>
+            </template>
+            <template v-else>
+              <span class="sv-batch-count">{{ $t('sessionViewer.selectedCount', { count: checkedCount }) }}</span>
+              <SessionExportMenu
+                batch
+                :disabled="actionsBusy"
+                :directory="exportDirectory"
+                :index-only="!canBatchExport"
+                @choose="batchExport"
+              />
+              <button class="sv-danger-btn solid" :disabled="actionsBusy" :aria-label="$t('sessionViewer.batchDelete')" @click="batchDelete">
+                {{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteShort') }}
+              </button>
+            </template>
           </div>
         </Transition>
       </div>
@@ -291,47 +345,49 @@
         </div>
         <template v-else>
           <div class="sv-msg-header">
-            <nav v-if="selectedSession.subagent" class="sv-crumbs" :aria-label="$t('sessionViewer.subagent')">
-              <template v-if="agentOwner">
+            <nav
+              v-if="selectedSession.subagent || selectedSession.forkParentId"
+              class="sv-crumbs"
+              :aria-label="$t(selectedSession.forkParentId ? 'sessionViewer.fork' : 'sessionViewer.subagent')"
+            >
+              <template v-if="sessionOwner">
                 <button
-                  v-if="agentOwner.session"
+                  v-if="sessionOwner.session"
                   class="sv-crumb"
+                  :class="{ 'sv-fork-source': selectedSession.forkParentId }"
                   :disabled="deletionPending"
-                  :title="agentOwner.id"
-                  @click="openSessionRow(agentOwner.session)"
+                  :title="sessionName(sessionOwner.session) + ' · ' + sessionOwner.id"
+                  @click="openSessionRow(sessionOwner.session)"
                 >
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5 2.75 7.25 6.5 11M3 7.25h6.5a3.75 3.75 0 0 1 3.75 3.75v1.5" /></svg>
-                  <span class="sv-crumb-label">{{ agentOwner.label }}</span>
-                  <span class="sv-crumb-name">{{ sessionName(agentOwner.session) }}</span>
+                  <span class="sv-crumb-label">{{ sessionOwner.label }}</span>
+                  <span class="sv-crumb-name">{{ sessionName(sessionOwner.session) }}</span>
                 </button>
-                <span v-else class="sv-crumb static" :title="agentOwner.id">
-                  <span class="sv-crumb-label">{{ agentOwner.label }}</span>
-                  <span class="sv-crumb-name mono">{{ agentOwner.id }}</span>
+                <span v-else class="sv-crumb static" :title="sessionOwner.id">
+                  <span class="sv-crumb-label">{{ sessionOwner.label }}</span>
+                  <span class="sv-crumb-name mono">{{ sessionOwner.id }}</span>
                 </span>
                 <svg class="sv-crumb-sep" viewBox="0 0 12 12" aria-hidden="true"><path d="m4.5 2.5 3.5 3.5-3.5 3.5" /></svg>
               </template>
-              <span :class="agentTagClass(selectedSession.subagent)" :title="agentTitle(selectedSession.subagent)">
-                {{ agentLabel(selectedSession.subagent) }}
-              </span>
-              <span class="sv-crumb-hint">{{ agentTitle(selectedSession.subagent) }}</span>
+              <template v-if="selectedSession.subagent">
+                <span :class="agentTagClass(selectedSession.subagent)" :title="agentTitle(selectedSession.subagent)">
+                  {{ agentLabel(selectedSession.subagent) }}
+                </span>
+                <span class="sv-crumb-hint">{{ agentTitle(selectedSession.subagent) }}</span>
+              </template>
+              <span v-else class="sv-agent-tag sv-tone-3" :title="$t('sessionViewer.forkHint')">{{ $t('sessionViewer.fork') }}</span>
             </nav>
             <div class="sv-msg-title-row">
               <h2 class="sv-msg-session-title">{{ sessionName(selectedSession) }}</h2>
               <div class="sv-session-actions">
-                <span v-if="!selectedSession.indexOnly" class="sv-export-btn">
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7.5m-3-3 3 3 3-3M2.5 10v3.5h11V10" /></svg>
-                  <span class="sv-btn-label" aria-hidden="true">{{ $t(isExporting && exportKey === selectedKey ? 'sessionViewer.exporting' : 'sessionViewer.exportSession') }}</span>
-                  <svg class="sv-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5" /></svg>
-                  <select :disabled="actionsBusy || isExporting || choosingDirectory" :aria-label="$t('sessionViewer.exportSession')" @change="exportSession">
-                    <option value="" disabled selected>{{ $t('sessionViewer.exportSession') }}</option>
-                    <option value="md" :disabled="!messages.length">{{ $t('sessionViewer.exportMarkdown') }}</option>
-                    <option value="zip">{{ $t('sessionViewer.exportArchive') }}</option>
-                    <optgroup :label="exportDirectory ? $t('sessionViewer.exportDestination', { path: exportDirectory.path }) : $t('sessionViewer.exportFolder')">
-                      <option value="folder">{{ $t('sessionViewer.chooseExportFolder') }}</option>
-                      <option v-if="exportDirectory?.custom" value="downloads">{{ $t('sessionViewer.useDownloads') }}</option>
-                    </optgroup>
-                  </select>
-                </span>
+                <SessionExportMenu
+                  v-if="!selectedSession.indexOnly"
+                  :disabled="actionsBusy"
+                  :no-messages="!messages.length"
+                  :directory="exportDirectory"
+                  :exporting="isExporting && exportKey === selectedKey"
+                  @choose="exportSession"
+                />
                 <button
                   class="sv-danger-btn"
                   :title="$t('sessionViewer.deleteSession')"
@@ -373,6 +429,21 @@
               <span v-if="messages.length" class="sv-meta-item">
                 {{ $t('sessionViewer.messageCount', { count: messages.length }) }}
               </span>
+            </div>
+            <div v-if="sessionForks.length" class="sv-agent-strip">
+              <span class="sv-agent-strip-label">{{ $t('sessionViewer.forkCount', { count: sessionForks.length }) }}</span>
+              <button
+                v-for="fork in sessionForks"
+                :key="sessionKey(fork)"
+                class="sv-agent-chip"
+                :disabled="deletionPending"
+                :title="sessionName(fork) + ' · ' + fork.sessionId"
+                @click="openSessionRow(fork)"
+              >
+                <span class="sv-agent-dot sv-tone-3"></span>
+                <span class="sv-agent-chip-name">{{ sessionName(fork) }}</span>
+                <span v-if="fork.lastActiveAt" class="sv-agent-chip-time">{{ formatRelativeTime(fork.lastActiveAt) }}</span>
+              </button>
             </div>
             <div v-if="agentChildren.length" class="sv-agent-strip">
               <span class="sv-agent-strip-label">{{ $t('sessionViewer.subagentCount', { count: agentChildren.length }) }}</span>
@@ -437,6 +508,7 @@ import type { SessionTarget } from '../navigation';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
 import SessionMessages from './SessionMessages.vue';
+import SessionExportMenu from './SessionExportMenu.vue';
 import { agentTone, buildSessionTree, type Family } from '../sessionTree';
 
 const { t } = useI18n();
@@ -456,6 +528,7 @@ interface Subagent {
 interface SessionMeta {
   providerId: 'antigravity' | 'agy';
   origin: Provider | 'unknown';
+  forkParentId: string | null;
   subagent: Subagent | null;
   sessionId: string;
   title: string | null;
@@ -602,6 +675,16 @@ const ccSwitchVerificationPending = ref(false);
 const usageMonitorCleanupPending = ref(false);
 const messageError = ref('');
 const isExporting = ref(false);
+interface BatchExportResult {
+  saved: number;
+  firstPath: string;
+  failed: number;
+  remaining: number;
+  issues: { name: string; sourcePath: string; reason: string }[];
+}
+const batchProgress = ref<{ current: number; total: number; cancelled: boolean } | null>(null);
+const batchResult = ref<BatchExportResult | null>(null);
+const folderError = ref('');
 interface ExportDirectory { path: string; custom: boolean }
 const exportDirectory = ref<ExportDirectory | null>(null);
 const choosingDirectory = ref(false);
@@ -611,6 +694,8 @@ const exportError = ref('');
 const confirmationError = ref('');
 const deleteResult = ref<DeleteResult | null>(null);
 const feedbackStack = ref<HTMLElement | null>(null);
+const batchBanner = ref<HTMLElement | null>(null);
+const folderBanner = ref<HTMLElement | null>(null);
 const confirmBanner = ref<HTMLElement | null>(null);
 const hubFeedbackBanner = ref<HTMLElement | null>(null);
 const orphanHubsBanner = ref<HTMLElement | null>(null);
@@ -654,6 +739,8 @@ watch(() => props.active, async active => {
   revealPendingBanner();
 });
 for (const [source, banner] of [
+  [batchResult, batchBanner],
+  [folderError, folderBanner],
   [confirmationError, confirmBanner],
   [hubFeedback, hubFeedbackBanner],
   [magpieFeedback, magpieBanner],
@@ -704,8 +791,11 @@ function rowClass(session: SessionMeta) {
 
 const sessionTree = computed(() => buildSessionTree(sessions.value));
 const agentChildren = computed(() => selectedSession.value ? sessionTree.value.childrenOf(selectedSession.value) : []);
-const agentOwner = computed(() => {
+const sessionForks = computed(() => selectedSession.value ? sessionTree.value.forksOf(selectedSession.value) : []);
+const sessionOwner = computed(() => {
   const selected = selectedSession.value;
+  const source = selected && sessionTree.value.forkParentOf(selected);
+  if (source) return { ...source, label: t('sessionViewer.forkedFrom') };
   const owner = selected && sessionTree.value.ownerOf(selected);
   return owner && { ...owner, label: t(owner.isParent ? 'sessionViewer.parentSession' : 'sessionViewer.rootSession') };
 });
@@ -722,7 +812,8 @@ const completeCopy = computed(() => {
   return copies.length === 1 ? copies[0] : null;
 });
 const checkedCount = computed(() => checkedSessions.value.size);
-const actionsBusy = computed(() => isScanning.value || deletionPending.value || isStoppingHub.value);
+const actionsBusy = computed(() => isScanning.value || deletionPending.value || isStoppingHub.value
+  || isExporting.value || choosingDirectory.value || !!batchProgress.value);
 
 function matchesTarget(row: SessionMeta, target: SessionTarget) {
   if (row.sessionId.toLowerCase() !== target.id) return false;
@@ -758,6 +849,8 @@ const filteredSessions = computed(() => {
 });
 
 const matchedSessions = computed(() => new Set(filteredSessions.value));
+const checkedRows = computed(() => filteredSessions.value.filter(row => checkedSessions.value.has(sessionKey(row))));
+const canBatchExport = computed(() => checkedRows.value.some(row => !row.indexOnly));
 const searching = computed(() => Boolean(searchQuery.value.trim()));
 const treeRows = computed(() => {
   if (!searching.value) return filteredSessions.value;
@@ -884,6 +977,13 @@ function errorMessage(error: unknown): string {
 
 async function refreshSessions() {
   if (actionsBusy.value) return;
+  // Automatic scans after an action must leave its result visible
+  batchResult.value = null;
+  folderError.value = '';
+  confirmationError.value = '';
+  hubFeedback.value = null;
+  magpieFeedback.value = null;
+  deleteResult.value = null;
   const previousWarnings = scanWarnings.value;
   const previousHubs = orphanHubs.value;
   const ccSwitchWasPending = ccSwitchVerificationPending.value;
@@ -1005,6 +1105,10 @@ async function stopOrphanHub(hub: OrphanHub) {
   }
 }
 
+function loadMessages({ providerId, sourcePath }: SessionMeta) {
+  return invoke<SessionMessage[]>('load_session_messages', { providerId, sourcePath });
+}
+
 async function selectSession(session: SessionMeta | null) {
   // Only the most recent detail request can update the pane
   const request = ++detailRequest;
@@ -1015,10 +1119,7 @@ async function selectSession(session: SessionMeta | null) {
   if (!session) return;
 
   try {
-    const loaded = await invoke<SessionMessage[]>('load_session_messages', {
-      providerId: session.providerId,
-      sourcePath: session.sourcePath,
-    });
+    const loaded = await loadMessages(session);
     if (request === detailRequest) messages.value = loaded;
   } catch (error) {
     if (request === detailRequest) messageError.value = errorMessage(error);
@@ -1037,13 +1138,13 @@ function openSessionRow(session: SessionMeta) {
   void selectSession(session);
 }
 
-function transcriptMarkdown(session: SessionMeta, title: string) {
+function transcriptMarkdown(session: SessionMeta, title: string, transcript: SessionMessage[]) {
   const sections = [
     '# ' + title,
     t('sessionViewer.providers.' + session.origin) + ' · ' + t('sessionViewer.sessionId', { id: session.sessionId }),
   ];
   if (session.subagent) sections.push(agentLabel(session.subagent));
-  for (const message of messages.value) {
+  for (const message of transcript) {
     const date = message.ts === null ? null : new Date(message.ts);
     const time = date && Number.isFinite(date.getTime()) ? ' · ' + date.toISOString() : '';
     sections.push('## ' + t('sessionViewer.roles.' + message.role) + time, message.content);
@@ -1051,46 +1152,97 @@ function transcriptMarkdown(session: SessionMeta, title: string) {
   return sections.join('\n\n') + '\n';
 }
 
-async function exportSession(event: Event) {
-  const select = event.currentTarget as HTMLSelectElement;
-  const format = select.value;
-  select.value = '';
-  const session = selectedSession.value;
-  if (!session || session.indexOnly || actionsBusy.value || isExporting.value || choosingDirectory.value) return;
-  const key = sessionKey(session);
-  if (format === 'folder' || format === 'downloads') {
-    choosingDirectory.value = true;
-    exportError.value = '';
-    try {
-      const dir = await invoke<ExportDirectory | null>('configure_export_directory', { restoreDefault: format === 'downloads' });
-      if (dir) {
-        exportDirectory.value = dir;
-        exportPath.value = '';
-      }
-    } catch (error) {
-      exportKey.value = key;
+async function chooseExportDirectory(restoreDefault: boolean) {
+  choosingDirectory.value = true;
+  folderError.value = '';
+  try {
+    const dir = await invoke<ExportDirectory | null>('configure_export_directory', { restoreDefault });
+    if (dir && !disposed) {
+      exportDirectory.value = dir;
       exportPath.value = '';
-      exportError.value = t('sessionViewer.exportFolderFailed', { error: errorMessage(error) });
-    } finally {
-      choosingDirectory.value = false;
+      exportError.value = '';
+      batchResult.value = null;
     }
-    return;
+  } catch (error) {
+    if (!disposed) folderError.value = errorMessage(error);
+  } finally {
+    choosingDirectory.value = false;
+    scanPendingSession();
   }
+}
+
+function saveSession(session: SessionMeta, format: 'md' | 'zip', transcript: SessionMessage[]) {
+  const title = session.title?.replace(/\s+/g, ' ').trim() || session.sessionId;
+  return format === 'zip'
+    ? invoke<string>('export_session_archive', { title, providerId: session.providerId, sourcePath: session.sourcePath })
+    : invoke<string>('export_session_markdown', { title, markdown: transcriptMarkdown(session, title, transcript) });
+}
+
+async function exportSession(format: string) {
+  const session = selectedSession.value;
+  if (!session || session.indexOnly || actionsBusy.value) return;
+  if (format === 'folder' || format === 'downloads') return chooseExportDirectory(format === 'downloads');
   if (format !== 'zip' && (format !== 'md' || !messages.value.length)) return;
-  exportKey.value = key;
+  exportKey.value = sessionKey(session);
   isExporting.value = true;
+  folderError.value = '';
   exportPath.value = '';
   exportError.value = '';
   try {
-    const title = session.title?.replace(/\s+/g, ' ').trim() || session.sessionId;
-    const path = format === 'zip'
-      ? await invoke<string>('export_session_archive', { title, providerId: session.providerId, sourcePath: session.sourcePath })
-      : await invoke<string>('export_session_markdown', { title, markdown: transcriptMarkdown(session, title) });
-    exportPath.value = path;
+    exportPath.value = await saveSession(session, format, messages.value);
   } catch (error) {
     exportError.value = t('sessionViewer.exportFailed', { error: errorMessage(error) });
   } finally {
     isExporting.value = false;
+    scanPendingSession();
+  }
+}
+
+async function batchExport(format: string) {
+  if (disposed || actionsBusy.value || !checkedCount.value) return;
+  if (format === 'folder' || format === 'downloads') return chooseExportDirectory(format === 'downloads');
+  if ((format !== 'md' && format !== 'zip') || !canBatchExport.value) return;
+
+  // Snapshot the selection and load at most one transcript at a time
+  const targets = checkedRows.value;
+  const result: BatchExportResult = { saved: 0, firstPath: '', failed: 0, remaining: 0, issues: [] };
+  batchProgress.value = { current: 0, total: targets.length, cancelled: false };
+  batchResult.value = null;
+  folderError.value = '';
+  try {
+    for (const session of targets) {
+      if (disposed) return;
+      if (batchProgress.value.cancelled) {
+        result.remaining = targets.length - batchProgress.value.current;
+        break;
+      }
+      batchProgress.value.current++;
+      const issue = (reason: string) => result.issues.push({
+        name: sessionName(session), sourcePath: session.sourcePath, reason,
+      });
+      if (session.indexOnly) {
+        issue(t('sessionViewer.exportIndexOnly'));
+        continue;
+      }
+      try {
+        const transcript = format === 'md' ? await loadMessages(session) : [];
+        if (disposed) return;
+        if (format === 'md' && !transcript.length) {
+          issue(t('sessionViewer.noMessages'));
+          continue;
+        }
+        const path = await saveSession(session, format, transcript);
+        result.firstPath ||= path;
+        result.saved++;
+      } catch (error) {
+        result.failed++;
+        issue(t('sessionViewer.exportFailed', { error: errorMessage(error) }));
+      }
+    }
+    if (!disposed) batchResult.value = result;
+  } finally {
+    batchProgress.value = null;
+    scanPendingSession();
   }
 }
 
@@ -1165,7 +1317,7 @@ function deleteSelectedSession() {
 }
 
 function batchDelete() {
-  const selected = filteredSessions.value.filter(session => checkedSessions.value.has(sessionKey(session)));
+  const selected = checkedRows.value;
   if (!selected.length) return;
   void deleteSessions(selected, t('sessionViewer.batchDeleteConfirmMessage', { count: selected.length }));
 }
@@ -1618,30 +1770,35 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   margin: 4px 0 0;
 }
 
-.sv-feedback:has(.sv-hub-row > .sv-btn) {
+.sv-feedback summary {
+  cursor: pointer;
+  margin-top: 4px;
+}
+
+.sv-feedback:has(.sv-feedback-row > .sv-btn) {
   padding-block: 6px;
 }
 
-.sv-hub-row {
+.sv-feedback-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 12px;
 }
 
-.sv-hub-row > span {
+.sv-feedback-row > span {
   flex: 1 1 16rem;
   min-width: 0;
 }
 
-.sv-hub-row > .sv-btn {
+.sv-feedback-row > .sv-btn {
   flex-shrink: 0;
   height: 26px;
   margin-inline-start: auto;
   padding-inline: 10px;
 }
 
-.sv-hub-row + .sv-hub-row {
+.sv-feedback-row + .sv-feedback-row {
   margin-top: 6px;
 }
 
@@ -1678,6 +1835,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 /* Session list */
 .sv-list-pane {
+  container-type: inline-size;
   width: 38%;
   max-width: 330px;
   min-width: 230px;
@@ -2082,9 +2240,15 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 .sv-batch-count {
+  margin-inline-end: auto;
   font-size: 12px;
   font-weight: 600;
   color: var(--ag-text-strong);
+}
+
+.sv-batch-bar .sv-export-btn,
+.sv-batch-bar .sv-danger-btn {
+  padding-inline: 9px;
 }
 
 .sv-slide-enter-active,
@@ -2114,7 +2278,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.sv-export-btn svg,
 .sv-danger-btn svg {
   width: 13px;
   height: 13px;
@@ -2246,6 +2409,10 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   cursor: default;
 }
 
+.sv-crumb.sv-fork-source {
+  max-width: none;
+}
+
 .sv-crumb svg {
   width: 12px;
   height: 12px;
@@ -2374,34 +2541,6 @@ button.sv-crumb:hover:not(:disabled) {
   position: relative;
   box-shadow: inset 0 0 0 1px var(--ag-border-hover);
   color: var(--ag-accent);
-}
-
-.sv-export-btn .sv-caret {
-  width: 10px;
-  height: 10px;
-}
-
-.sv-export-btn select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: inherit;
-}
-
-.sv-export-btn:hover:not(:has(select:disabled)) {
-  background: var(--ag-accent-subtle);
-}
-
-.sv-export-btn:has(select:focus-visible) {
-  outline: 2px solid var(--ag-accent);
-  outline-offset: 2px;
-}
-
-.sv-export-btn:has(select:disabled) {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .sv-export-result {

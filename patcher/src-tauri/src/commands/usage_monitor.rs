@@ -1001,14 +1001,15 @@ mod tests {
         expected["titleMap"][&gone_key] = DELETED.into();
         expected["titleMap"][GONE] = DELETED.into();
         assert_eq!(read_cache(&file), expected);
-        check_cli_history(home, &home.join("test-data"), 30);
+        check_cli_history(home, &home.join("test-data"), &[], 30);
     }
 
-    fn check_cli_history(home: &Path, data: &Path, tokens: u64) {
+    fn check_cli_history(home: &Path, data: &Path, extra_args: &[&str], tokens: u64) {
         if let Some(cli) = std::env::var_os("USAGE_MONITOR_TEST_CLI_USAGE") {
             let output = std::process::Command::new("node")
                 .arg(cli)
                 .args(["history", "--range", "all", "--json"])
+                .args(extra_args)
                 .env("ANTIGRAVITY_GEMINI_DIR", home.join(".gemini"))
                 .env("USAGE_MONITOR_DATA_DIR", data)
                 .env("HOME", home)
@@ -1557,7 +1558,7 @@ mod tests {
         let after = read_cache(&brain.join(DEEP_STATS));
         assert_eq!(after["titleMap"][&key], DELETED);
         assert_eq!(after["perConvo"], deep["perConvo"]);
-        check_cli_history(home, &data, 84);
+        check_cli_history(home, &data, &["--include-deleted"], 84);
 
         // A SQLite orphan does not authorize masking an IDE record in the migration backup
         backup_row["appSource"] = "ide".into();

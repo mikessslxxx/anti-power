@@ -98,7 +98,9 @@ mod macos {
             .processes()
             .values()
             .filter(|process| process.name() == "agy" && process.parent() == Some(Pid::from_u32(1)))
-            .filter_map(|process| inspect(&exe, process.pid().as_u32()).map(|hub| hub.identity))
+            .filter_map(|process| inspect(&exe, process.pid().as_u32()))
+            .filter(|hub| hub.is_leftover(connected_to_hub))
+            .map(|hub| hub.identity)
             .collect();
         hubs.sort_unstable_by_key(|hub| hub.pid);
         hubs
@@ -123,8 +125,7 @@ mod macos {
         let Some(pid) = process_id(expected.pid) else {
             return Ok(StopOutcome::Changed);
         };
-        if !process_missing(hub.host) || orphan_start_time(pid) != Some(expected.started_at_micros)
-        {
+        if orphan_start_time(pid) != Some(expected.started_at_micros) {
             return Ok(StopOutcome::Changed);
         }
         // Darwin checks the token's PID generation while delivering the signal
@@ -168,8 +169,16 @@ mod macos {
     struct VerifiedHub {
         identity: OrphanHub,
         token: AuditToken,
-        host: libc::pid_t,
+        vscode_pid: libc::pid_t,
         port: u16,
+    }
+
+    impl VerifiedHub {
+        fn is_leftover(&self, connected: impl FnOnce(u32, u16) -> Option<bool>) -> bool {
+            // VSCODE_PID belongs to the app, which can outlive the window's extension host
+            process_missing(self.vscode_pid)
+                || connected(self.identity.pid, self.port) == Some(false)
+        }
     }
 
     fn inspect(exe: &Path, pid: u32) -> Option<VerifiedHub> {
@@ -190,8 +199,8 @@ mod macos {
         if process.exe()? != exe {
             return None;
         }
-        let (host, port) = extension_launch(exe, process.cmd(), process.environ())?;
-        if !process_missing(host)
+        let (vscode_pid, port) = extension_launch(exe, process.cmd(), process.environ())?;
+        if vscode_pid == native_pid
             || audit_token(native_pid)? != token
             || orphan_start_time(native_pid)? != started_at_micros
         {
@@ -204,7 +213,7 @@ mod macos {
                 generation: token[7],
             },
             token,
-            host,
+            vscode_pid,
             port,
         })
     }
@@ -355,6 +364,26 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_reparented_hub_needs_verified_idle_sockets_while_vscode_is_running() {
+            let hub = VerifiedHub {
+                identity: OrphanHub {
+                    pid: 42,
+                    started_at_micros: 1000,
+                    generation: 1,
+                },
+                token: [0; 8],
+                vscode_pid: std::process::id() as libc::pid_t,
+                port: 12345,
+            };
+            assert!(hub.is_leftover(|pid, port| {
+                assert_eq!((pid, port), (42, 12345));
+                Some(false)
+            }));
+            assert!(!hub.is_leftover(|_, _| Some(true)));
+            assert!(!hub.is_leftover(|_, _| None));
+        }
 
         #[test]
         fn only_matches_the_known_vscode_hub_launch() {

@@ -4,6 +4,7 @@ export interface TreeRow {
   providerId: string;
   indexOnly: boolean;
   lastActiveAt: number | null;
+  forkParentId: string | null;
   subagent: { parentId: string | null; rootId: string | null } | null;
 }
 
@@ -31,6 +32,18 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
   }
   const owner = new Map<T, T>();
   const children = new Map<T, T[]>();
+  // Fork links are for navigation only and never join subagent families
+  const forks = new Map<T, T[]>();
+  function addChild(links: Map<T, T[]>, parent: T, child: T) {
+    const siblings = links.get(parent);
+    if (siblings) siblings.push(child);
+    else links.set(parent, [child]);
+  }
+  function forkParentOf(row: T) {
+    const id = row.forkParentId;
+    if (!id || id.toLowerCase() === row.sessionId.toLowerCase()) return null;
+    return { id, session: byId.get(idKey(row, id)) };
+  }
   const roots = new Map<T, T>();
   const rootOf = (row: T): T => {
     let root = row;
@@ -43,6 +56,8 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
     return root;
   };
   for (const row of rows) {
+    const source = forkParentOf(row)?.session;
+    if (source) addChild(forks, source, row);
     const agent = row.subagent;
     if (!agent) continue;
     for (const id of [agent.parentId, agent.rootId]) {
@@ -53,9 +68,7 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
       if (root !== row) {
         owner.set(row, found);
         roots.set(row, root);
-        const siblings = children.get(found);
-        if (siblings) siblings.push(row);
-        else children.set(found, [row]);
+        addChild(children, found, row);
         break;
       }
     }
@@ -70,6 +83,7 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
   }
 
   const childrenOf = (row: T): readonly T[] => children.get(row) ?? [];
+  const forksOf = (row: T): readonly T[] => forks.get(row) ?? [];
 
   function families(matches: ReadonlySet<T>): Family<T>[] {
     const visible = new Set<T>();
@@ -103,7 +117,7 @@ export function buildSessionTree<T extends TreeRow>(rows: T[]) {
     return [...byRoot.values()];
   }
 
-  return { ownerOf, childrenOf, families };
+  return { ownerOf, childrenOf, forkParentOf, forksOf, families };
 }
 
 // Stable tone index for an agent name

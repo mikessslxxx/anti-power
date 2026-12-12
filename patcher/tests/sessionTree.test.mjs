@@ -3,11 +3,29 @@ import test from 'node:test';
 import { agentTone, buildSessionTree } from '../src/sessionTree.ts';
 
 const row = (id, subagent = null, dir = '/s/conversations') => ({
-  sessionId: id, sourcePath: `${dir}/${id}.db`, providerId: 'antigravity', indexOnly: false, subagent, lastActiveAt: null,
+  sessionId: id, sourcePath: `${dir}/${id}.db`, providerId: 'antigravity', indexOnly: false, subagent, forkParentId: null, lastActiveAt: null,
 });
 const agent = (parentId, rootId = null) => ({ parentId, rootId });
 const shape = families => families.map(f => [f.root.sessionId, f.members.map(m => `${m.row.sessionId}:${m.depth}`)]);
 const buildFamilies = rows => buildSessionTree(rows).families(new Set(rows));
+
+test('forks link to their immediate sources without joining the source family', () => {
+  const original = row('original');
+  const other = row('original', null, '/other/conversations');
+  const fork = { ...row('fork'), forkParentId: 'ORIGINAL' };
+  const next = { ...row('next'), forkParentId: 'fork' };
+  const worker = row('worker', agent('fork'));
+  const rows = [next, fork, worker, original, other];
+  const tree = buildSessionTree(rows);
+  assert.equal(tree.forkParentOf(fork).session, original);
+  assert.deepEqual(tree.forksOf(original), [fork]);
+  assert.deepEqual(tree.forksOf(fork), [next]);
+  assert.deepEqual(tree.forksOf(other), []);
+  assert.deepEqual(tree.childrenOf(original), []);
+  assert.deepEqual(shape(tree.families(new Set([fork, worker, original]))), [['fork', ['worker:1']], ['original', []]]);
+  assert.deepEqual(buildSessionTree([fork, other]).forkParentOf(fork), { id: 'ORIGINAL', session: undefined });
+  assert.equal(tree.forkParentOf({ ...fork, forkParentId: 'FORK' }), null);
+});
 
 test('subagents nest under the nearest listed ancestor at the most recent member', () => {
   const rows = [

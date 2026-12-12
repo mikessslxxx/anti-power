@@ -24,6 +24,13 @@
     },
     "sessionViewer": {
         "batchDelete": "删除选中会话",
+        "deleteShort": "删除",
+        "batchExport": "导出选中会话",
+        "exportShort": "导出",
+        "batchExportResult": "已导出 {saved} 条，跳过 {skipped} 条，失败 {failed} 条",
+        "batchRemaining": "已取消，剩余 {count} 条",
+        "batchExportIssues": "查看跳过或失败原因",
+        "exportIndexOnly": "仅索引会话无法导出",
         "batchDeleteConfirmMessage": "要永久删除选中的 {count} 条会话吗？此操作无法撤销！",
         "cancel": "取消",
         "cleanMagpieFailed": "无法清理 Magpie 模型探测会话：{error}",
@@ -66,6 +73,10 @@
         "filterAll": "全部",
         "filterLabel": "筛选会话",
         "subagents": "子代理",
+        "fork": "分支",
+        "forkedFrom": "派生自",
+        "forkCount": "{count} 个分支",
+        "forkHint": "独立会话，删除或备份时需单独选择",
         "subagentCount": "{count} 个子代理",
         "subagent": "子代理",
         "namedSubagent": "子代理 · {name}",
@@ -94,7 +105,7 @@
         "orphanIndexesDeleted": "另已清理 {count} 条历史残留索引",
         "skippedMatching": "以下关联索引含有会话数据或无法核实，本次保留：\n{records}",
         "orphanScanFailed": "索引扫描不完整，仅清理已核实的匹配记录，跳过历史残留索引\n{error}",
-        "orphanHubFound": "检测到 VS Code 退出后留下的 Antigravity 后台进程（PID {pid}）",
+        "orphanHubFound": "检测到 VS Code 扩展留下的 Antigravity 后台进程（PID {pid}）",
         "orphanHubStopUnavailable": "当前 macOS 版本不支持通过 Anti-Power 停止后台进程",
         "orphanHubConfirm": "停止 Antigravity 后台进程（PID {pid}）？该进程中仍在运行的任务可能中断",
         "stopOrphanHub": "停止后台进程",
@@ -213,6 +224,7 @@
     "nav": {
         "label": "主导航",
         "sessions": "会话管理",
+        "sessionTotalHint": "筛选前的会话总数，包含仅索引会话",
         "monitor": "Usage Monitor"
     }
 }

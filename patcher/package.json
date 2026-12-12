@@ -3,7 +3,7 @@
   "description": "Local session manager for the Antigravity App, CLI, and VS Code extension",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "5.6.5",
+  "version": "5.6.6",
   "type": "module",
   "scripts": {
     "dev": "vite",

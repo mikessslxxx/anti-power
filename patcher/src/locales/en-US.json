@@ -24,6 +24,13 @@
     },
     "sessionViewer": {
         "batchDelete": "Delete selected",
+        "deleteShort": "Delete",
+        "batchExport": "Export selected sessions",
+        "exportShort": "Export",
+        "batchExportResult": "{saved} exported, {skipped} skipped, {failed} failed",
+        "batchRemaining": "Cancelled, {count} left",
+        "batchExportIssues": "Skipped or failed details",
+        "exportIndexOnly": "Index-only sessions cannot be exported",
         "batchDeleteConfirmMessage": "Permanently delete {count} selected session? This cannot be undone. | Permanently delete {count} selected sessions? This cannot be undone.",
         "cancel": "Cancel",
         "cleanMagpieFailed": "Could not clean Magpie model probes: {error}",
@@ -66,6 +73,10 @@
         "filterAll": "All",
         "filterLabel": "Filter sessions",
         "subagents": "Subagents",
+        "fork": "Fork",
+        "forkedFrom": "Forked from",
+        "forkCount": "{count} fork | {count} forks",
+        "forkHint": "Independent session; select separately to delete or back up",
         "subagentCount": "{count} subagent | {count} subagents",
         "subagent": "Subagent",
         "namedSubagent": "Subagent · {name}",
@@ -94,7 +105,7 @@
         "orphanIndexesDeleted": "Also cleared {count} leftover index entry | Also cleared {count} leftover index entries",
         "skippedMatching": "Kept these related indexes because they contain session data or could not be verified:\n{records}",
         "orphanScanFailed": "Index scan incomplete: only verified matches will be cleared; leftover indexes are skipped.\n{error}",
-        "orphanHubFound": "Antigravity background process left after VS Code quit (PID {pid})",
+        "orphanHubFound": "Antigravity background process left by the VS Code extension (PID {pid})",
         "orphanHubStopUnavailable": "This macOS version does not support stopping background processes from Anti-Power.",
         "orphanHubConfirm": "Stop the Antigravity background process (PID {pid})? Tasks still running in this process may be interrupted.",
         "stopOrphanHub": "Stop background process",
@@ -213,6 +224,7 @@
     "nav": {
         "label": "Main navigation",
         "sessions": "Sessions",
+        "sessionTotalHint": "Total before filtering, including index-only sessions",
         "monitor": "Usage Monitor"
     }
 }

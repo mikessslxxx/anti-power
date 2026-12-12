@@ -1,5 +1,5 @@
 use super::antigravity_clean::{
-    index_name, indexed_ids, read_store, HISTORY, RECENTS, STAGE_PREFIX,
+    index_name, indexed_entries, indexed_ids, read_store, HISTORY, RECENTS, STAGE_PREFIX,
 };
 use super::antigravity_store::{
     checked_file, checked_path, conversation_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
@@ -106,8 +106,8 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
         read_metadata(path, &mut candidates)
     });
     read_source(root, index_name(provider_id), &mut warnings, |path| {
-        for id in indexed_ids(&fs::read(path)?, provider_id == DESKTOP, false)? {
-            candidates.indexed(&id);
+        for (id, summary) in indexed_entries(&fs::read(path)?, provider_id == DESKTOP, false)? {
+            candidates.indexed(id).agent.read_indexed_fork(summary, id);
         }
         Ok(())
     });
@@ -132,6 +132,7 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
         sessions.push(SessionMeta {
             provider_id: provider_id.to_owned(),
             origin,
+            fork_parent_id: candidate.agent.fork_parent_id().map(str::to_owned),
             subagent: candidate.agent.subagent(),
             session_id: id,
             title: candidate.title,
@@ -1429,11 +1430,54 @@ mod tests {
         );
         assert!(rows[1].subagent.as_ref().unwrap().with_parent);
         assert!(rows[2].subagent.is_none());
+        // A parent column alone is not an explicit fork link
+        assert!(rows.iter().all(|row| row.fork_parent_id.is_none()));
         assert_eq!(
             rows[3].subagent.as_ref().unwrap().parent_id.as_deref(),
             Some(MISSING)
         );
         assert!(rows[3].subagent.as_ref().unwrap().with_parent);
+    }
+
+    #[test]
+    fn fork_links_survive_missing_sources_and_summary_index_fallbacks() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity");
+        let db = create_index(&root);
+        db.execute_batch("ALTER TABLE conversation_summaries ADD COLUMN raw_summary BLOB")
+            .unwrap();
+        let marker = |id: &str| [&[194, 1, 36], id.as_bytes()].concat();
+        for (id, summary) in [
+            (FORK, marker(PARENT)),
+            (AGENT, [marker(PARENT), vec![176, 1, 22]].concat()),
+            (MISSING, marker(MISSING)),
+        ] {
+            db.execute(
+                "INSERT INTO conversation_summaries (conversation_id,raw_summary) VALUES (?1,?2)",
+                params![id, summary],
+            )
+            .unwrap();
+        }
+        // The protobuf index is the only record for ORPHAN and has a stale entry for FORK
+        let mut index = Vec::new();
+        for id in [ORPHAN, FORK] {
+            index.extend([10, 79, 10, 36]);
+            index.extend(id.as_bytes());
+            index.extend([18, 39]);
+            index.extend(marker(MISSING));
+        }
+        fs::write(root.join(index_name(DESKTOP)), index).unwrap();
+        let rows = scan(home.path(), DESKTOP).unwrap();
+        let row = |id| rows.iter().find(|row| row.session_id == id).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            serde_json::to_value(row(FORK)).unwrap()["forkParentId"],
+            PARENT
+        );
+        assert_eq!(row(ORPHAN).fork_parent_id.as_deref(), Some(MISSING));
+        assert!(row(ORPHAN).index_only && row(ORPHAN).subagent.is_none());
+        assert!(row(AGENT).fork_parent_id.is_none());
+        assert!(row(MISSING).fork_parent_id.is_none());
     }
 
     #[test]

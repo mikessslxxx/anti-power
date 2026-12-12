@@ -31,6 +31,7 @@ pub struct SessionMeta {
     /// Physical store used for message loading and cleanup
     pub provider_id: String,
     pub origin: SessionOrigin,
+    pub fork_parent_id: Option<String>,
     pub subagent: Option<Subagent>,
     pub session_id: String,
     pub title: Option<String>,

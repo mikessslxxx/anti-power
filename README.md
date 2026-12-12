@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.38.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.25-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.40.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.29-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity for VS Code 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.1-green.svg" alt="Usage Monitor 1.6.1"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.2-green.svg" alt="Usage Monitor 1.6.2"></a>
 </p>
 
 <p align="center">
@@ -32,12 +32,13 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 - Lists sessions from the Antigravity App and VS Code extension (both in `~/.gemini/antigravity`) and the Antigravity CLI (`~/.gemini/antigravity-cli`), plus CC Switch profiles under `~/.cc-switch/agy/<profile>/antigravity-cli`
 - Searches by title, project, or session ID, filters by source (with detected client versions), and views messages
 - Filters subagent sessions, opens their parent or root session in the same store, and views or exports their final report
-- Exports a session via **Export session** as a Markdown transcript or a ZIP backup with attachments (saved to Downloads by default, or a remembered custom folder)
+- Labels **Fork** sessions, links them to their source in the same store (or shows the source ID if missing), and lists direct forks on the source
+- Exports one or more sessions as Markdown transcripts or ZIP backups with attachments (saved to Downloads by default, or a remembered custom folder)
 - Deletes single or multiple sessions and reports the outcome for each
 - Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
 - Previews and clears empty model probe sessions in Magpie's separate store
 
-Verified on macOS with Antigravity App 2.38.0, Antigravity CLI 1.5.25, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Session storage checked on macOS with Antigravity App 2.40.0, Antigravity CLI 1.5.29, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Installation
 
@@ -56,6 +57,8 @@ npm run tauri:dev
 ```
 
 ## Export and migration
+
+For batch export, check sessions and choose a format under **Export** at the bottom of the list. Each session saves to its own file (duplicate names are numbered); index-only records are skipped, and Markdown also skips empty sessions. Failures do not stop the rest; expand the result for reasons, or click **Cancel** to stop after the current session.
 
 Markdown includes full user and assistant messages with timestamps. ZIP preserves session IDs and bundles database snapshots, annotations, summary indexes, session caches, and `brain/<id>/` attachments for the session and its nested agents; export forks separately, and check `manifest.json` for skipped symlinks.
 
@@ -103,7 +106,9 @@ After session deletion commits, the session counts as deleted even if a temporar
 
 Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. When blocked, Anti-Power reports the blocking process names and PIDs. Deletion cannot be undone.
 
-On macOS, opening session management or clicking **Refresh** checks for Antigravity background processes left after VS Code quits. On supported macOS versions, select **Stop background process** and confirm; Anti-Power verifies the process identity and connections before requesting shutdown.
+Click **Refresh** to clear previous action banners and keep only issues from the new scan.
+
+On macOS, opening session management or clicking **Refresh** checks for `agy` processes left by the VS Code extension; if VS Code stays open after a window closes, only processes that have lost their extension host and have no connected clients are listed. On supported macOS versions, selecting **Stop background process** and confirming rechecks the process identity and requests shutdown only if no clients are connected (tasks still running in that process may be interrupted).
 
 If cleanup is interrupted, quit any running Antigravity clients and reopen Anti-Power or refresh the session list: Anti-Power finalizes committed deletions and restores uncommitted ones, or shows a notice above the list if recovery fails.
 

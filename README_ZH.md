@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.38.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.25-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.40.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.29-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.1-green.svg" alt="Usage Monitor 1.6.1"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.2-green.svg" alt="Usage Monitor 1.6.2"></a>
 </p>
 
 <p align="center">
@@ -32,12 +32,13 @@
 - 列出 Antigravity App 和 VS Code 扩展 (共用 `~/.gemini/antigravity`) 以及 Antigravity CLI (`~/.gemini/antigravity-cli`) 的会话, 也识别 CC Switch 的 `~/.cc-switch/agy/<profile>/antigravity-cli`
 - 按标题, 项目或会话 ID 搜索, 按来源 (显示检测到的客户端版本) 筛选并查看消息
 - 筛选子代理会话, 打开同存储中的父会话或根会话, 查看或导出最终答复
-- 通过 **导出会话** 将对话正文存为 Markdown, 或将原始会话及附件备份为 ZIP (默认存至下载目录, 可自选并记住导出目录)
+- 标出 **分支** 会话, 可跳转到同存储中的原会话 (缺失时显示来源 ID), 也可在原会话查看直接分支
+- 单条或批量导出 Markdown 正文或 ZIP 备份 (默认存至下载目录, 可自选并记住导出目录)
 - 单条或批量删除, 逐条显示结果
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 
-已在 macOS 上用 Antigravity App 2.38.0, Antigravity CLI 1.5.25 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+会话存储已在 macOS 上用 Antigravity App 2.40.0, Antigravity CLI 1.5.29 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 安装和运行
 
@@ -57,7 +58,9 @@ npm run tauri:dev
 
 ## 导出与迁移
 
-Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 包含所选会话及子会话的数据库快照, 注解, 摘要索引, 相关缓存和 `brain/<id>/` 附件; 独立 fork 需单独导出, `manifest.json` 会列出跳过的符号链接.
+批量导出时勾选会话, 在列表底部点击 **导出** 并选择格式. 每条会话单独保存 (同名自动编号), 跳过仅索引会话, Markdown 还会跳过无消息会话. 单条失败不影响其余导出, 可在结果中查看原因, 点击 **取消** 会在当前条完成后停止.
+
+Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 包含所选会话及子会话的数据库快照, 注解, 摘要索引, 相关缓存和 `brain/<id>/` 附件; 分支会话需单独导出, `manifest.json` 会列出跳过的符号链接.
 
 在新机器上恢复时先退出相关客户端, 将包内的 `antigravity/` 或 `antigravity-cli/` 放入 `~/.gemini/` 下的空目标目录 (CLI 配置档亦可放入 `~/.cc-switch/agy/<profile>/`); 覆盖已有存储会替换其摘要库. 工作区文件和原机绝对路径需另行处理.
 
@@ -103,7 +106,9 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 
 删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
 
-macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 退出后留下的 Antigravity 后台进程. 在支持的 macOS 版本上点击 **停止后台进程** 并确认后, Anti-Power 会核对进程身份与连接状态并请求其退出.
+点击 **刷新** 会清除上次操作的结果提示, 仅保留新扫描中仍需处理的事项.
+
+macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 扩展留下的 `agy` 后台进程; 关闭窗口后若 VS Code 仍在运行, 仅列出已脱离扩展宿主且无客户端连接的进程. 在支持的 macOS 版本上, 点击 **停止后台进程** 并确认后, Anti-Power 会复核进程身份并确认仍无客户端连接再请求退出 (仍在运行的任务可能中断).
 
 如果清理中途退出, 关闭上述客户端后重新打开 Anti-Power 或刷新列表: 已提交的清理会继续收尾, 尚未提交的清理会还原; 无法恢复时列表上方会给出提示.
 

@@ -26,7 +26,7 @@ const view = defineModel<View>({ required: true });
             <path d="M7 7.5h6M7 10h3.5" />
           </svg>
           <span class="nav-label">{{ $t('nav.sessions') }}</span>
-          <span v-if="sessionCount !== null" class="nav-badge">{{ sessionCount }}</span>
+          <span v-if="sessionCount !== null" class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ sessionCount }}</span>
         </button>
       </li>
       <li>
