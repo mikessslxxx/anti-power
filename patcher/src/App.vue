@@ -8,6 +8,7 @@ import TitleBar from "./components/TitleBar.vue";
 import SideNav from "./components/SideNav.vue";
 import AboutModal from "./components/AboutModal.vue";
 import UsageMonitorPage from "./components/UsageMonitorPage.vue";
+import TaskLogGuard, { type GuardStatus } from "./components/TaskLogGuard.vue";
 import SessionViewer from "./components/SessionViewer.vue";
 import FlowBackground from "./components/FlowBackground.vue";
 
@@ -16,13 +17,19 @@ const view = ref<View>("sessions");
 const showAbout = ref(false);
 const sessionCount = ref<number | null>(null);
 const monitorVersion = ref<string | null | undefined>(undefined);
+const guardStatus = ref<GuardStatus>();
 const viewer = ref<InstanceType<typeof SessionViewer> | null>(null);
 let unlisten: UnlistenFn | undefined;
 let disposed = false;
 
 function switchView(next: View) {
   view.value = next;
-  if (next === "monitor") viewer.value?.cancelPendingSession();
+  if (next !== "sessions") viewer.value?.cancelPendingSession();
+}
+
+function findLogSession(id: string) {
+  switchView("sessions");
+  viewer.value?.openSession({ kind: "session", id, provider: null, profile: null });
 }
 
 function navigate(urls: string[]) {
@@ -73,6 +80,7 @@ onUnmounted(() => {
         @update:model-value="switchView"
         :session-count="sessionCount"
         :monitor-version="monitorVersion"
+        :guard-status="guardStatus"
         @open-about="showAbout = true"
       />
       <main class="app-container">
@@ -86,6 +94,12 @@ onUnmounted(() => {
           v-show="view === 'monitor'"
           :active="view === 'monitor'"
           @installed="monitorVersion = $event"
+        />
+        <TaskLogGuard
+          v-show="view === 'guard'"
+          :active="view === 'guard'"
+          @status="guardStatus = $event"
+          @find="findLogSession"
         />
       </main>
     </div>

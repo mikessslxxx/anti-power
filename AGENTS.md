@@ -6,7 +6,7 @@ English | [中文](AGENTS_ZH.md)
 
 Anti-Power is a desktop tool (Tauri + Vue) that lists, exports, and cleans local sessions for the Antigravity App, VS Code extension, and CLI (`agy`). It also clears empty model probe sessions from Magpie's separate agy store. The earlier IDE patches (Markdown copy, LaTeX, Mermaid) were removed after v4.0.0.
 
-Anti-Power installs or uninstalls the official upstream Usage Monitor release.
+Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; gentle mode installs rules only, and strict mode adds a command hook.
 
 ## Layout
 
@@ -26,10 +26,11 @@ Anti-Power installs or uninstalls the official upstream Usage Monitor release.
   - `usage_ledger.rs`: folding removed sessions into Anti-Power Usage's deleted totals
   - `client_versions.rs`: installed App, CLI, and VS Code extension versions for the session source selector
   - `plugin_install.rs`: download, install, and uninstall Usage Monitor, plus macOS overlay launchers
+  - `log_guard.rs`, `task_logs.rs`: manage the bundled `anti-power-log-guard` plugin and compare task log metadata
   - `plugin_links.rs`: patch Anti-Power navigation links into Usage Monitor
   - `vscode_quota_patch.rs`: patch session metrics and quota onto the verified VS Code extension status bar item
   - `sessions.rs`: session Tauri commands and request/response types
-- `patcher/src/`: Vue frontend; `components/SessionViewer.vue` (tree via `sessionTree.ts`) and `components/UsageMonitorPage.vue` are the main views, `components/SessionMessages.vue` renders a conversation (Markdown via `markdown.ts`, local links via `fileLink.ts`)
+- `patcher/src/`: Vue frontend; in `components/`, `SessionViewer.vue` (`sessionTree.ts`), `SessionMessages.vue` (`markdown.ts`, `fileLink.ts`), and `UsageMonitorPage.vue` / `TaskLogGuard.vue` (shared `PluginPage.vue`)
 - `patcher/src/locales/`: `zh-CN` and `en-US` strings
 - `.github/workflows/release.yml`: installer builds for Windows, macOS, and Linux
 

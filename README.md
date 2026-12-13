@@ -16,7 +16,7 @@
   English | <a href="README_ZH.md">中文</a>
 </p>
 
-Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Code extension** in one place: expand a session to read subagent findings, export Markdown transcripts or ZIP backups, clean up leftover index entries, or install Usage Monitor from the sidebar.
+Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Code extension** in one place: expand a session to read subagent findings, export Markdown transcripts or ZIP backups, clean up leftover index entries, or manage Usage Monitor and Task log guard in the sidebar.
 
 [Download the latest release](https://github.com/mikessslxxx/anti-power/releases/latest) · [Installation](#installation) · [What gets cleaned](#what-gets-cleaned)
 
@@ -25,7 +25,7 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
   <img src="docs/assets/screenshots/sessions-en.png" alt="The selected Scheduler subagent in the pulse-rss session tree, with its HTTP 429 diagnosis and the Export session control">
 </picture>
 
-*Anti-Power v5.6.5 · macOS · pulse-rss example sessions*
+*Anti-Power v5.7.0-beta.1 · macOS · pulse-rss example sessions*
 
 ## Features
 
@@ -37,6 +37,7 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 - Deletes single or multiple sessions and reports the outcome for each
 - Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
 - Previews and clears empty model probe sessions in Magpie's separate store
+- Finds large task logs and their sessions with [Task log guard](#task-log-guard)
 
 Session storage checked on macOS with Antigravity App 2.40.0, Antigravity CLI 1.5.29, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
@@ -118,7 +119,22 @@ When Magpie's separate agy store exists, **Clean Magpie model probes** appears i
 
 Uses `antigravity-cli/` under `AGY_BRIDGE_GEMINI_DIR` (absolute path) when set, or `magpie-agy-bridge/agy-home/antigravity-cli/` under `XDG_STATE_HOME` or `~/.local/state` otherwise.
 
-## Usage plugin
+## Task log guard
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/guard-en-dark.png">
+  <img src="docs/assets/screenshots/guard-en.png" alt="Task log guard with read-only checks and two optional protection modes">
+</picture>
+
+Even with `head -n`, one long line can inflate a background task log. Further output can trigger [repeated full rewrites](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). Open **Task log guard** in the sidebar to check for large logs.
+
+- **Read-only** (default): opening the page or clicking **Refresh** compares log sizes and modification times two seconds apart across App, CLI, and CC Switch profiles. Logs reaching 5 MiB are listed, changed logs first; use **Find session** and cancel excessive output in the original client. Requires no plugin and does not measure SSD writes.
+- **Gentle protection** (recommended): installs [rules](patcher/src-tauri/anti-power-log-guard/rules/AGENTS.md) suggesting narrower searches and bounded previews. No command interception or Node.js required.
+- **Strict protection**: after confirmation, adds a [PreToolUse hook](https://antigravity.google/docs/hooks/) that runs Node.js before each `run_command` call to block high-output searches and streams such as `tail -f`. May block valid commands or miss risky ones, and cannot stop running tasks or limit database writes.
+
+Switching to gentle removes the hook, and uninstalling restores read-only mode. Anti-Power preserves unknown or modified files in `~/.gemini/config/plugins/anti-power-log-guard`. After changes, restart the client and check **Customizations → Installed** or `/hooks` in the CLI.
+
+## Usage Monitor
 
 Use the **Usage Monitor** page in the sidebar to install the latest official [Usage Monitor release](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) into `~/.gemini/config/plugins/usage-monitor`, or uninstall it. Enable the plugin in Antigravity under **Customizations → Installed** to view cache hit rates and account quotas. Before uninstalling, turn off the CLI status line and the `#usage` hook in Usage Monitor if you enabled them.
 
@@ -126,7 +142,7 @@ Installation adds two Anti-Power buttons to the official plugin. The panel heade
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitor-en-dark.png">
-  <img src="docs/assets/screenshots/monitor-en.png" alt="Usage Monitor 1.6.1 with the Update navigation patch button and VS Code status bar monitoring enabled">
+  <img src="docs/assets/screenshots/monitor-en.png" alt="Usage Monitor 1.6.2 with the Update navigation patch button and VS Code status bar monitoring enabled">
 </picture>
 
 On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to use the top bar or composer overlay.

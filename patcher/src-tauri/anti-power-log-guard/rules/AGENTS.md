@@ -1,0 +1,4 @@
+- Avoid unattended background searches and continuous output. Prefer quiet builds and tests.
+- Scope searches to relevant files. Skip dependencies, build output, and minified data unless needed. Prefer counts or filenames.
+- For previews, try `rg --max-columns 300 --max-columns-preview --max-filesize 2M -m 20 'pattern' src`. On macOS and Linux, `| head -c 65536` caps stdout at 64 KiB. `head -n` can pass a huge JSON line.
+- State preview limits. Preserve complete input and exit status for checks and edits. Never silently narrow an exhaustive search.

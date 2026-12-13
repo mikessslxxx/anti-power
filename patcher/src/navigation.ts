@@ -1,4 +1,4 @@
-export type View = 'sessions' | 'monitor';
+export type View = 'sessions' | 'monitor' | 'guard';
 
 export interface SessionTarget {
   kind: 'session';

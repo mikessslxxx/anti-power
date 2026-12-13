@@ -136,7 +136,7 @@ jobs:
           name: ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           files: |
             release-files/anti-power-windows.exe
             release-files/anti-power-macos-universal.dmg

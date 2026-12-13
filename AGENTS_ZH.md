@@ -6,7 +6,7 @@
 
 Anti-Power 是一个桌面工具 (Tauri + Vue), 用来查看, 导出和清理 Antigravity App, VS Code 扩展和 Antigravity CLI (`agy`) 的本地会话, 也可清理 Magpie 独立 agy 存储中的空模型探测会话. 早期的 IDE 补丁 (Markdown 复制, LaTeX, Mermaid) 在 v4.0.0 之后已移除.
 
-Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
+Anti-Power 管理 Usage Monitor 和任务日志防护. 日志检测保持只读; 温和模式只安装规则, 严格模式额外安装命令钩子.
 
 ## 目录
 
@@ -26,10 +26,11 @@ Anti-Power 可安装或卸载上游 Usage Monitor 正式版.
   - `usage_ledger.rs`: 将已删除会话折入 Anti-Power Usage 的匿名合计
   - `client_versions.rs`: 读取本机 App, CLI 和 VS Code 扩展版本, 供会话来源选择器显示
   - `plugin_install.rs`: 下载, 安装和卸载 Usage Monitor, 以及 macOS 挂载启动器
+  - `log_guard.rs`, `task_logs.rs`: 管理内置的 `anti-power-log-guard` 插件, 比较任务日志元数据
   - `plugin_links.rs`: 为 Usage Monitor 注入 Anti-Power 跳转按钮
   - `vscode_quota_patch.rs`: 为已验证的 VS Code 扩展状态栏注入会话指标与额度补丁
   - `sessions.rs`: 会话 Tauri 命令及请求/响应类型
-- `patcher/src/`: Vue 前端, 主视图是 `components/SessionViewer.vue` (会话树见 `sessionTree.ts`) 和 `components/UsageMonitorPage.vue`, 会话内容由 `components/SessionMessages.vue` 渲染 (Markdown 见 `markdown.ts`, 本地链接见 `fileLink.ts`)
+- `patcher/src/`: Vue 前端; `components/` 下包含 `SessionViewer.vue` (`sessionTree.ts`), `SessionMessages.vue` (`markdown.ts`, `fileLink.ts`), 以及共用 `PluginPage.vue` 的 `UsageMonitorPage.vue` 和 `TaskLogGuard.vue`
 - `patcher/src/locales/`: `zh-CN` 和 `en-US` 文案
 - `.github/workflows/release.yml`: Windows, macOS, Linux 安装包构建
 

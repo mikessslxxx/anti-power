@@ -4,6 +4,14 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.0-beta.1 (2026-12-13)
+
+### Plugins
+- Use **用量监控** for Usage Monitor in the Chinese interface
+- Add **Task log guard** to find large logs and their sessions, read-only by default, with optional gentle rules or a strict command hook
+
+---
+
 ## v5.6.6 (2026-12-12)
 
 ### Session management

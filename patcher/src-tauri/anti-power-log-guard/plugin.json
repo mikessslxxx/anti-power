@@ -1,0 +1,7 @@
+{
+  "name": "anti-power-log-guard",
+  "displayName": "Anti-Power Task Log Guard",
+  "logo": "logo.svg",
+  "version": "1.0.0",
+  "description": "Guide agents to keep background command output small. Strict mode adds a pre-execution check that requires Node.js."
+}

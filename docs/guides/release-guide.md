@@ -19,7 +19,7 @@
 1. **准备示例**: 使用只读 Demo 或独立示例存储 (虚构项目和 `/Users/demo` 等路径), 拍摄前确保画面无真实对话, 路径或账号信息. 会话主图展开父会话并选中子代理, 同屏展示层级与排查结论.
 2. **取景**: 主图优先用 macOS 原生窗口截图 (`⌘⇧4` 后按空格点窗口, 保留圆角与透明阴影), 菜单和插件页可截局部. 同一视图的中英文与深浅色保持相同选中项和取景范围.
 3. **导出与脱敏**: 原图留在仓库外; 按源色域转 sRGB, 保留透明通道, 从像素重编码为 PNG 以去除 EXIF/XMP/文本等元数据.
-4. **命名与接入**: 放入 `docs/assets/screenshots/`, 按 `<view>-{zh,en}[-dark].png` 命名 (`sessions`, `options`, `monitor`), 沿用两份 README 的 `<picture>` 结构并更新对应语言 `alt`.
+4. **命名与接入**: 放入 `docs/assets/screenshots/`, 按 `<view>-{zh,en}[-dark].png` 命名 (`sessions`, `options`, `monitor`, `guard`), 沿用两份 README 的 `<picture>` 结构并更新对应语言 `alt`.
 5. **暂存前核对**: 暂存后预览中英文 README 的明暗配色与可读性, 并用 `pngcheck` 检查暂存副本 (应仅含 `IHDR`, `sRGB`, `IDAT`, `IEND` 块, 若见 EXIF 或文本块则重新从像素导出):
 
 ```bash
@@ -59,3 +59,4 @@ npm run tauri:build
 - **Major**: 不兼容的重大变更
 - **Minor**: 新增功能
 - **Patch**: 问题修复
+- **预发布**: 用 `vX.Y.Z-beta.1` 或 `vX.Y.Z-rc.1` 等标签, 版本号保留后缀. 工作流自动标记为 Pre-release, 应用内仅检查正式版更新.

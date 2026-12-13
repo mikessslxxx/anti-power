@@ -71,16 +71,15 @@ onBeforeUnmount(() => {
   updateRequest.value = undefined;
 });
 
-function compareVersions(a: string, b: string): number {
-  const partsA = a.split('.').map(Number);
-  const partsB = b.split('.').map(Number);
-  for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
-    const numA = partsA[i] || 0;
-    const numB = partsB[i] || 0;
-    if (numA > numB) return 1;
-    if (numA < numB) return -1;
+function hasNewerRelease(latest: string, current: string): boolean {
+  const [version, prerelease] = current.split('-', 2);
+  const available = latest.split('.').map(Number);
+  const installed = version.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (available[i] !== installed[i]) return available[i] > installed[i];
   }
-  return 0;
+  // GitHub's latest release is stable
+  return !!prerelease;
 }
 
 async function checkUpdate() {
@@ -98,7 +97,7 @@ async function checkUpdate() {
       if (updateRequest.value !== controller) return;
       const latestVersion = data.tag_name?.replace('v', '') || data.name;
       updateInfo.value = {
-        hasUpdate: compareVersions(latestVersion, props.version) > 0,
+        hasUpdate: hasNewerRelease(latestVersion, props.version),
         latestVersion
       };
     } else if (updateRequest.value === controller) {

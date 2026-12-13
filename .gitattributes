@@ -4,3 +4,4 @@
 *.rs text eol=lf
 *.ts text eol=lf
 *.vue text eol=lf
+patcher/src-tauri/anti-power-log-guard/** text eol=lf

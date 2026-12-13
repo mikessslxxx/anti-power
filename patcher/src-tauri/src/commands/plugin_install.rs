@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const PLUGINS: &str = ".gemini/config/plugins";
+pub(super) const PLUGINS: &str = ".gemini/config/plugins";
 const NAME: &str = "usage-monitor";
 const RELEASE: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest/download/usage-monitor.zip";
 const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
@@ -97,7 +97,7 @@ fn supports_vscode_overlay(home: &Path) -> bool {
     })
 }
 
-fn plugins_dir(home: &Path) -> Result<PathBuf> {
+pub(super) fn plugins_dir(home: &Path) -> Result<PathBuf> {
     let mut relative = PathBuf::new();
     for name in Path::new(PLUGINS) {
         relative.push(name);
