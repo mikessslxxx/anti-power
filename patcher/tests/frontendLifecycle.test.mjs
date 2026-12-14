@@ -39,7 +39,7 @@ function mount(t, file, { props, commands = {}, ask, modules, globals, render } 
   const imports = {
     vue: Vue,
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: Vue.ref('en-US') }) },
-    '@tauri-apps/api/core': { invoke: async (name, args) => {
+    '@tauri-apps/api/core': { Channel: class {}, invoke: async (name, args) => {
       assert.ok(Object.hasOwn(commands, name), 'Unexpected command ' + name);
       return commands[name](args);
     } },
@@ -96,7 +96,7 @@ const noPendingCleanup = {
   warnings: [], ccSwitchVerificationPending: false, usageMonitorCleanupPending: false, cockpitCleanupPending: false,
 };
 const inventory = (sessions = [], overrides) => ({
-  sessions, magpieStoreAvailable: false, rpcCacheAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
+  sessions, externalApps: [], magpieStoreAvailable: false, rpcCacheAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
   ...noPendingCleanup, ...overrides,
 });
 const target = id => ({ kind: 'session', provider: 'antigravity', profile: null, id });
@@ -244,7 +244,7 @@ test('a deep link received during a scan gets a fresh snapshot, using the newest
   assert.deepEqual(callArgs(load), [[{ providerId: 'antigravity', sourcePath: newest.sourcePath }]]);
 });
 
-test('a cancelled deep link stays cancelled when a scan completes', async t => {
+test('a canceled deep link stays canceled when a scan completes', async t => {
   const scan = Promise.withResolvers();
   const { state } = viewer(t, { scan_sessions: () => scan.promise });
   state.openSession(target('linked'));
@@ -404,7 +404,7 @@ test('batch ZIP uses the configured destination and exports only checked full se
   assert.equal(state.batchResult.firstPath, '/custom/app.zip');
 });
 
-test('cancelling a batch finishes the active archive and resumes queued navigation', async t => {
+test('canceling a batch finishes the active archive and resumes queued navigation', async t => {
   const rows = [session('one'), session('two')];
   const pending = Promise.withResolvers();
   const save = t.mock.fn(() => pending.promise);
@@ -415,7 +415,7 @@ test('cancelling a batch finishes the active archive and resumes queued navigati
   const exporting = state.batchExport('zip');
   state.openSession(target('two'));
   assert.equal(scan.mock.callCount(), 1);
-  state.batchProgress.cancelled = true;
+  state.batchProgress.canceled = true;
   pending.resolve('/exports/one.zip');
   await exporting;
   await settled();
@@ -628,7 +628,7 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
       '../package.json': { version: '1.0.0' },
       '@tauri-apps/api/event': { listen: async (_name, callback) => { receive = callback; return stop; } },
     },
-    render: state => { state.viewer = { openSession, cancelPendingSession }; },
+    render: state => { state.viewer = { openSession, cancelPendingSession, showSource: noop }; },
   });
   const id = '12345678-0000-0000-0000-000000000001';
   const url = 'antipower://session/antigravity/' + id;
@@ -712,33 +712,62 @@ test('a resize subscription resolving after unmount is immediately removed', asy
   assert.equal(isMaximized.mock.callCount(), 0);
 });
 
-test('About offers the matching stable release to prerelease users', async t => {
-  for (const [version, expected] of [
-    ['5.6.6', true], ['5.7.0-beta.1', true], ['5.7.0-rc.1', true],
-    ['5.7.0', false], ['5.7.1-beta.1', false], ['5.10.0', false],
-  ]) {
-    const { state } = mount(t, 'components/AboutModal.vue', {
-      props: { version, githubUrl: 'https://example.invalid' },
-      globals: { fetch: async () => ({ ok: true, json: async () => ({ tag_name: 'v5.7.0' }) }) },
-    });
-    await state.checkUpdate();
-    assert.equal(state.updateInfo.hasUpdate, expected, version);
-  }
+function about(t, commands) {
+  return mount(t, 'components/AboutModal.vue', {
+    props: { open: false, version: '5.7.0', githubUrl: 'https://example.invalid' },
+    commands,
+  });
+}
+
+test('the update download survives closing About and waits for an explicit install', async t => {
+  const pending = Promise.withResolvers();
+  const check = t.mock.fn(() => pending.promise);
+  const install = t.mock.fn();
+  const { state, inputs } = about(t, { check_update: check, install_update: install });
+  await settled();
+  inputs.open = true;
+  await settled();
+  const { manual, progress } = check.mock.calls[0].arguments[0];
+  assert.equal(manual, false);
+  progress.onmessage(52);
+  assert.deepEqual(state.update, { status: 'downloading', percent: 52 });
+  inputs.open = false;
+  await state.checkUpdate(true);
+  assert.equal(check.mock.callCount(), 1);
+  pending.resolve({ status: 'ready', version: '5.8.0' });
+  await settled();
+  progress.onmessage(100);
+  assert.equal(state.ready, true);
+  assert.equal(install.mock.callCount(), 0);
+  inputs.open = inputs.busy = true;
+  await settled();
+  await state.install(true);
+  assert.equal(install.mock.callCount(), 0);
+  inputs.busy = false;
+  await settled();
+  await state.install(true);
+  await state.install(false);
+  assert.deepEqual(callArgs(install), [[{ restart: true }]]);
 });
 
-test('closing About aborts its update check and ignores a late response', async t => {
-  const response = Promise.withResolvers();
-  let signal;
-  const { state, unmount } = mount(t, 'components/AboutModal.vue', {
-    props: { version: '1.0.0', githubUrl: 'https://example.invalid' },
-    globals: { fetch: (_url, options) => { signal = options.signal; return response.promise; } },
+test('a rejected package cannot be installed and a retry can update without restarting', async t => {
+  const check = t.mock.fn(() => ({ status: 'ready', version: '5.8.0' }));
+  check.mock.mockImplementationOnce(({ progress }) => {
+    progress.onmessage(null);
+    throw new Error('Invalid signature');
   });
-  const checking = state.checkUpdate();
-  unmount();
-  assert.equal(signal.aborted, true);
-  response.resolve({ ok: true, json: async () => ({ tag_name: 'v2.0.0' }) });
-  await checking;
-  assert.equal(state.updateInfo, null);
+  const install = t.mock.fn(() => { throw new Error('Read-only volume'); });
+  const { state } = about(t, { check_update: check, install_update: install });
+  await settled();
+  assert.equal(state.update.status, 'downloadFailed');
+  await state.install(true);
+  assert.equal(install.mock.callCount(), 0);
+  await state.checkUpdate(true);
+  assert.equal(check.mock.calls[1].arguments[0].manual, true);
+  await state.install(false);
+  assert.deepEqual(callArgs(install), [[{ restart: false }]]);
+  assert.equal(state.update.status, 'installFailed');
+  assert.equal(state.installing, false);
 });
 
 test('the modal opens and closes through the native dialog lifecycle', t => {
@@ -913,7 +942,7 @@ test('a failed Usage Monitor change rereads status while keeping the action erro
   assert.equal(state.busy, false);
 });
 
-test('source tabs separate bridge sessions and never submit full external copies for deletion', async t => {
+test('sidebar sources separate bridge sessions and never submit full external copies for deletion', async t => {
   const rows = [
     session('shared'),
     ...['t3code', 'magpie'].map(providerId => ({
@@ -928,7 +957,7 @@ test('source tabs separate bridge sessions and never submit full external copies
   const ask = t.mock.fn(async () => false);
   const load = t.mock.fn(() => [{ role: 'assistant', content: 'Bridge reply' }]);
   const { state } = viewer(t, {
-    scan_sessions: () => inventory(rows, { rpcCacheAvailable: true }),
+    scan_sessions: () => inventory(rows, { externalApps: ['t3code', 'magpie'], rpcCacheAvailable: true }),
     load_session_messages: load,
     preview_session_deletion: preview,
   }, ask);
@@ -936,17 +965,22 @@ test('source tabs separate bridge sessions and never submit full external copies
   assert.equal(state.cleanOptions.cockpit, false);
   assert.equal(state.cleanOptions.rpcCache, false);
   assert.equal(state.rpcCacheAvailable, true);
+  assert.deepEqual(state.externalSources, [{ id: 't3code', count: 2 }, { id: 'magpie', count: 1 }]);
   for (const id of ['t3code', 'magpie']) {
-    state.filterOrigin = id;
+    state.showSource(id);
     const row = state.filteredSessions[0];
     assert.equal(row.providerId, id);
-    assert.equal(state.originOptions.find(o => o.value === id).count, id === 't3code' ? 2 : 1);
+    assert.equal(state.externalSource, id);
+    assert.equal(state.originOptions.some(o => o.value === id), false);
+    assert.equal(state.checkedCount, 0);
+    state.toggleAllChecked();
     await state.selectSession(row);
     assert.equal(load.mock.calls.at(-1).arguments[0].providerId, id);
     state.deleteSelectedSession();
     assert.equal(preview.mock.callCount(), 0);
   }
-  state.filterOrigin = '';
+  state.showSource('sessions');
+  assert.equal(state.checkedCount, 0);
   state.toggleAllChecked();
   assert.equal(state.checkedCount, 4);
   assert.equal(state.canBatchExport, true);
@@ -959,21 +993,51 @@ test('source tabs separate bridge sessions and never submit full external copies
   assert.match(ask.mock.calls[0].arguments[0], /confirmCockpit/);
 });
 
-test('an empty Magpie store still has a source filter', async t => {
-  const { state } = viewer(t, { scan_sessions: () => inventory([], { magpieStoreAvailable: true }) });
+test('refresh discovers installed apps before their first session and keeps an empty source open', async t => {
+  const scan = t.mock.fn(() => inventory([], { externalApps: ['magpie'] }));
+  scan.mock.mockImplementationOnce(() => inventory());
+  const { state } = viewer(t, { scan_sessions: scan });
   await settled();
-  assert.equal(state.originOptions.find(o => o.value === 'magpie').count, 0);
+  assert.deepEqual(state.externalSources, []);
+  await state.refreshSessions();
+  assert.deepEqual(state.externalSources, [{ id: 'magpie', count: 0 }]);
+  assert.equal(state.magpieStoreAvailable, false);
+  state.showSource('magpie');
+  await state.refreshSessions();
+  assert.equal(state.externalSource, 'magpie');
+});
+
+test('a sidebar choice supersedes a pending deep link and clears its search', async t => {
+  const result = inventory([session('app'), { ...session('other'), providerId: 't3code' }], {
+    externalApps: ['t3code'],
+  });
+  const next = Promise.withResolvers();
+  const scan = t.mock.fn(() => next.promise);
+  scan.mock.mockImplementationOnce(() => result);
+  const { state } = viewer(t, { scan_sessions: scan, load_session_messages: () => [] });
+  await settled();
+  state.searchQuery = 'app';
+  state.openSession(target('app'));
+  state.showSource('t3code');
+  next.resolve(result);
+  await settled();
+  assert.equal(state.searchQuery, '');
+  assert.equal(state.selectedSession, null);
+  assert.deepEqual(state.filteredSessions.map(row => row.sessionId), ['other']);
 });
 
 test('refresh clears a missing bridge filter and updates the pending Cockpit notice', async t => {
   const scan = t.mock.fn(() => inventory());
-  scan.mock.mockImplementationOnce(() => inventory([{ ...session('demo'), providerId: 'magpie' }], { cockpitCleanupPending: true }));
+  scan.mock.mockImplementationOnce(() => inventory([{ ...session('demo'), providerId: 'magpie' }], {
+    externalApps: ['magpie'], magpieStoreAvailable: true, cockpitCleanupPending: true,
+  }));
   const { state } = viewer(t, { scan_sessions: scan });
   await settled();
   assert.equal(state.cockpitCleanupPending, true);
-  state.filterOrigin = 'magpie';
+  state.showSource('magpie');
   await state.refreshSessions();
   assert.equal(state.filterOrigin, '');
   assert.equal(state.cockpitCleanupPending, false);
-  assert.equal(state.originOptions.some(o => o.value === 'magpie'), false);
+  assert.deepEqual(state.externalSources, []);
+  assert.equal(state.magpieStoreAvailable, false);
 });

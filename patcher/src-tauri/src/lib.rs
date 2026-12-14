@@ -3,6 +3,7 @@
 //! Browse and clean local Antigravity sessions, and install the usage plugin
 
 mod commands;
+mod updates;
 
 use commands::{
     client_versions, configure_export_directory, delete_magpie_probes, delete_sessions,
@@ -26,10 +27,12 @@ fn focus_main(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(updates::Updates::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             focus_main(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |_| focus_main(&handle));
@@ -56,6 +59,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            updates::check_update,
+            updates::install_update,
             client_versions,
             scan_sessions,
             scan_task_logs,
@@ -81,25 +86,29 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, _event| {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. }
+                if code.is_none() || code == Some(0) =>
+            {
+                updates::on_exit(app, api);
+            }
             #[cfg(target_os = "macos")]
-            match _event {
-                tauri::RunEvent::WindowEvent {
-                    label,
-                    event: tauri::WindowEvent::CloseRequested { api, .. },
-                    ..
-                } if label == "main" => {
-                    if let Some(window) = _app.get_webview_window(&label) {
-                        if window.hide().is_ok() {
-                            api.prevent_close();
-                        }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main" => {
+                if let Some(window) = app.get_webview_window(&label) {
+                    if window.hide().is_ok() {
+                        api.prevent_close();
                     }
                 }
-                tauri::RunEvent::Reopen {
-                    has_visible_windows: false,
-                    ..
-                } => focus_main(_app),
-                _ => {}
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => focus_main(app),
+            _ => {}
         });
 }

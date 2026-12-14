@@ -25,6 +25,13 @@
     }
   },
   "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNBM0RGREUzRDNBQkVGMDUKUldRRjc2dlQ0LzA5T3JFbEQwWGNHZkZGSDBHMEwyNlZlUmsrZWJBY2hPV1VBRXhRVEpYT2tSM0UK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/mikessslxxx/anti-power/releases/latest/download/latest.json"
+      ]
+    },
     "deep-link": { "desktop": { "schemes": ["antipower"] } }
   },
   "bundle": {

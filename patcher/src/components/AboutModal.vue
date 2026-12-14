@@ -1,261 +1,211 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { Channel, invoke } from '@tauri-apps/api/core';
+import AppModal from './AppModal.vue';
+
+const props = defineProps<{
+  open: boolean;
+  busy?: boolean;
+  version: string;
+  githubUrl: string;
+}>();
+defineEmits<{ close: [] }>();
+
+type Check = { status: 'idle' | 'current' } | { status: 'manual' | 'ready'; version: string };
+type Status = Check | { status: 'checking' | 'installing' | 'checkFailed' | 'downloadFailed' | 'installFailed' }
+  | { status: 'downloading'; percent: number | null };
+
+const update = ref<Status>({ status: 'idle' });
+const ready = computed(() => update.value.status === 'ready');
+const installing = computed(() => update.value.status === 'installing');
+const failed = computed(() => update.value.status.endsWith('Failed'));
+defineExpose({ ready, installing });
+
+let timer: ReturnType<typeof setInterval>;
+onMounted(() => {
+  void checkUpdate(false);
+  timer = setInterval(() => checkUpdate(false), 6 * 60 * 60 * 1000);
+});
+onUnmounted(() => clearInterval(timer));
+
+async function openUrl(url: string) {
+  const opener = await import('@tauri-apps/plugin-opener');
+  await opener.openUrl(url);
+}
+
+// Keep the download alive when the user closes About
+async function checkUpdate(manual: boolean) {
+  if (ready.value || installing.value || ['checking', 'downloading'].includes(update.value.status)) return;
+  update.value = { status: 'checking' };
+  const progress = new Channel<number | null>();
+  progress.onmessage = percent => {
+    if (update.value.status === 'checking' || update.value.status === 'downloading') {
+      update.value = { status: 'downloading', percent };
+    }
+  };
+  try {
+    update.value = await invoke<Check>('check_update', { manual, progress });
+  } catch {
+    update.value = { status: update.value.status === 'checking' ? 'checkFailed' : 'downloadFailed' };
+  }
+}
+
+async function install(restart: boolean) {
+  if (props.busy || !ready.value) return;
+  update.value = { status: 'installing' };
+  try {
+    await invoke('install_update', { restart });
+  } catch {
+    update.value = { status: 'installFailed' };
+  }
+}
+</script>
+
 <template>
-  <AppModal :title="$t('aboutModal.title')" @close="$emit('close')">
-    <div class="about-content">
-      <div class="about-logo">
-        <img src="../assets/logo.png" alt="logo" class="about-icon" />
-      </div>
-
-      <h3 class="modal-product-name">Anti-Power</h3>
-      <p class="about-version">{{ $t('app.version', { version }) }}</p>
-
-      <p class="about-desc">
-        {{ $t('aboutModal.desc') }}
-      </p>
-
-      <div class="about-actions">
-        <button
-          class="about-btn"
-          @click="checkUpdate"
-          :disabled="!!updateRequest"
-        >
-          {{ updateRequest ? $t('aboutModal.checking') : $t('aboutModal.checkUpdate') }}
-        </button>
-        <button class="about-btn" @click="openGitHub(githubUrl)">
-          {{ $t('aboutModal.repo') }}
-        </button>
-      </div>
-
-      <div v-if="updateInfo" ref="updateNotice" class="update-info" role="status">
-        <template v-if="updateInfo.hasUpdate">
-          <p class="update-available">
-            {{ $t('aboutModal.newVersion', { version: updateInfo.latestVersion }) }}
-          </p>
-          <button class="primary-btn update-btn" @click="openGitHub(githubUrl + '/releases/latest')">
-            {{ $t('aboutModal.download') }}
-          </button>
-        </template>
-        <template v-else-if="updateInfo.error">
-          <p class="update-error">{{ $t(updateInfo.error) }}</p>
-        </template>
-        <template v-else>
-          <p class="update-latest">{{ $t('aboutModal.latest') }}</p>
-        </template>
+  <AppModal v-if="open" :title="$t('aboutModal.title')" :locked="installing" @close="$emit('close')">
+    <div class="product">
+      <img src="../assets/logo.png" alt="" width="54" height="54" />
+      <div>
+        <h3>Anti-Power</h3>
+        <span>{{ $t('app.version', { version }) }}</span>
       </div>
     </div>
+    <p class="description">{{ $t('aboutModal.desc') }}</p>
+
+    <section class="updates" :class="{ ready, failed }" role="status">
+      <div class="status-line">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path v-if="failed" d="M10 5.5v5m0 3h.01M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Z" />
+          <path v-else-if="ready || update.status === 'current'" d="m6.5 10 2.5 2.5L14 7.5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Z" />
+          <path v-else d="M10 2.5V12m-4-4 4 4 4-4M3 12v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" />
+        </svg>
+        <strong v-if="update.status === 'ready' || update.status === 'manual'">
+          {{ $t('aboutModal.' + update.status + 'Version', { version: update.version }) }}
+        </strong>
+        <strong v-else>{{ $t('aboutModal.' + update.status) }}</strong>
+        <span v-if="update.status === 'downloading' && update.percent !== null">{{ update.percent }}%</span>
+      </div>
+      <progress v-if="update.status === 'downloading'" max="100" :value="update.percent ?? undefined" :aria-label="$t('aboutModal.downloading')" />
+      <template v-if="ready">
+        <p>{{ $t(busy ? 'aboutModal.busy' : 'aboutModal.onQuit') }}</p>
+        <div class="actions">
+          <button :disabled="busy" @click="install(false)">{{ $t('aboutModal.quit') }}</button>
+          <button class="primary" :disabled="busy" @click="install(true)">{{ $t('aboutModal.restart') }}</button>
+        </div>
+      </template>
+      <div v-else-if="!installing && update.status !== 'checking' && update.status !== 'downloading'" class="actions">
+        <button v-if="failed || update.status === 'manual'" @click="openUrl(githubUrl + '/releases/latest')">
+          {{ $t('aboutModal.download') }}
+        </button>
+        <button @click="checkUpdate(true)">{{ $t('aboutModal.checkUpdate') }}</button>
+      </div>
+    </section>
 
     <template #footer>
-      <p class="about-copyright">{{ $t('aboutModal.copyright') }}</p>
+      <div class="footer">
+        <span>{{ $t('aboutModal.copyright') }}</span>
+        <button :disabled="installing" @click="openUrl(githubUrl)">{{ $t('aboutModal.repo') }} ↗</button>
+      </div>
     </template>
   </AppModal>
 </template>
 
-<script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue';
-import AppModal from './AppModal.vue';
-import { useI18n } from 'vue-i18n';
-const { t } = useI18n();
-
-const props = defineProps<{
-  version: string;
-  githubUrl: string;
-}>();
-
-defineEmits(['close']);
-
-const updateNotice = ref<HTMLElement | null>(null);
-const updateInfo = ref<{ hasUpdate: boolean; latestVersion?: string; error?: string } | null>(null);
-const updateRequest = shallowRef<AbortController>();
-
-onBeforeUnmount(() => {
-  updateRequest.value?.abort();
-  updateRequest.value = undefined;
-});
-
-function hasNewerRelease(latest: string, current: string): boolean {
-  const [version, prerelease] = current.split('-', 2);
-  const available = latest.split('.').map(Number);
-  const installed = version.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (available[i] !== installed[i]) return available[i] > installed[i];
-  }
-  // GitHub's latest release is stable
-  return !!prerelease;
-}
-
-async function checkUpdate() {
-  if (updateRequest.value) return;
-  const controller = new AbortController();
-  updateRequest.value = controller;
-  updateInfo.value = null;
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
-  try {
-    const res = await fetch(`https://api.github.com/repos/mikessslxxx/anti-power/releases/latest`, {
-      signal: controller.signal
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (updateRequest.value !== controller) return;
-      const latestVersion = data.tag_name?.replace('v', '') || data.name;
-      updateInfo.value = {
-        hasUpdate: hasNewerRelease(latestVersion, props.version),
-        latestVersion
-      };
-    } else if (updateRequest.value === controller) {
-      updateInfo.value = { hasUpdate: false, error: 'aboutModal.checkFailed' };
-    }
-  } catch (e) {
-    if (updateRequest.value !== controller) return;
-    console.error(t('aboutModal.error.checkUpdate'), e);
-    updateInfo.value = { hasUpdate: false, error: 'aboutModal.networkError' };
-  } finally {
-    clearTimeout(timeoutId);
-    if (updateRequest.value === controller) {
-      updateRequest.value = undefined;
-      await nextTick();
-      updateNotice.value?.scrollIntoView({ block: 'nearest' });
-    }
-  }
-}
-
-async function openGitHub(url: string) {
-  const { openUrl } = await import('@tauri-apps/plugin-opener');
-  await openUrl(url);
-}
-</script>
-
 <style scoped>
-.about-content {
+.product, .status-line, .actions, .footer {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 100%;
-  text-align: center;
-}
-
-.about-logo {
-  width: 80px;
-  height: 80px;
-  margin: 0 auto 18px;
-  border-radius: 18px;
-  overflow: hidden;
-  box-shadow: var(--ag-shadow-lg), 0 0 0 1px rgba(255, 255, 255, 0.05);
-  transition: transform var(--transition-normal);
-}
-
-.about-logo:hover {
-  transform: scale(1.05);
-}
-
-.about-icon {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.about-version {
-  color: var(--ag-text-tertiary);
-  font-size: 12px;
-  font-weight: 500;
-  margin: 0 0 16px;
-}
-
-.about-desc {
-  font-size: 12px;
-  color: var(--ag-text-secondary);
-  line-height: 1.6;
-  margin: 0 0 18px;
-}
-
-.about-actions {
-  display: flex;
+  align-items: center;
   gap: 8px;
-  justify-content: center;
 }
 
-.about-btn {
-  padding: 9px 16px;
-  background: var(--ag-surface-2);
-  border: 1px solid var(--ag-border);
-  border-radius: var(--radius-md);
-  color: var(--ag-text-secondary);
+.product {
+  gap: 14px;
+  padding-top: 6px;
   font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.about-btn:hover:not(:disabled) {
-  background: var(--ag-surface-3);
-  border-color: var(--ag-border-hover);
-  color: var(--ag-text);
-  transform: translateY(-1px);
-}
-
-.about-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.update-info {
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid var(--ag-border);
-}
-
-.update-available {
-  color: var(--ag-success);
-  font-size: 13px;
-  font-weight: 500;
-  margin: 0 0 12px;
-}
-
-.update-error {
-  color: var(--ag-error);
-  font-size: 13px;
-}
-
-.update-latest {
   color: var(--ag-text-tertiary);
+}
+
+.product img {
+  border-radius: 13px;
+  box-shadow: var(--ag-shadow-md);
+}
+
+.product h3 {
+  font-size: 19px;
+  font-weight: 650;
+  color: var(--ag-text-strong);
+}
+
+.description, .updates p {
   font-size: 12px;
-  margin: 0;
+  color: var(--ag-text-secondary);
 }
 
-.primary-btn {
-  padding: 10px 20px;
-  background: var(--ag-accent-gradient);
-  border: none;
-  border-radius: var(--radius-md);
-  color: white;
+.description { margin: 12px 0 16px; }
+
+.updates {
+  padding: 14px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-lg);
+  background: var(--ag-surface-2);
+}
+
+.status-line {
   font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  position: relative;
+  color: var(--ag-text-strong);
 }
 
-.primary-btn::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 50%;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.15), transparent);
-  pointer-events: none;
-  border-radius: inherit;
+.status-line strong { flex: 1; font-weight: 600; }
+.ready .status-line { color: var(--ag-success); }
+.failed .status-line { color: var(--ag-error); }
+.updates p { margin-top: 5px; }
+
+.status-line svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.primary-btn:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.1);
-  box-shadow: var(--ag-shadow-accent-lg);
+progress {
+  display: block;
+  margin-top: 10px;
+  width: 100%;
+  height: 6px;
+  accent-color: var(--ag-accent);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
 }
 
-.about-copyright {
-  text-align: center;
-  font-size: 10px;
-  color: var(--ag-text-muted);
-  margin: 0;
-  letter-spacing: 0.01em;
+progress[value] { appearance: none; background: var(--ag-border); }
+progress[value]::-webkit-progress-bar { background: transparent; }
+progress[value]::-webkit-progress-value { background: var(--ag-accent); border-radius: var(--radius-pill); }
+
+.actions { margin-top: 12px; }
+button { cursor: pointer; font-size: 12px; font-weight: 550; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
+
+.actions button {
+  flex: 1;
+  padding: 7px;
+  border-radius: var(--radius-md);
+  background: var(--ag-surface);
+  color: var(--ag-text-strong);
+  box-shadow: var(--ag-shadow-sm), inset 0 0 0 1px var(--ag-border);
 }
+
+.actions button:hover:not(:disabled) { background: var(--ag-surface-3); }
+.actions .primary { background: var(--ag-accent-solid); color: white; }
+.actions .primary:hover:not(:disabled) { background: var(--ag-accent-solid-hover); }
+
+.footer {
+  justify-content: space-between;
+  color: var(--ag-text-tertiary);
+  font-size: 11px;
+}
+
+.footer button { color: var(--ag-accent); }
+.footer button:hover { text-decoration: underline; }
 </style>

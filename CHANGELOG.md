@@ -4,6 +4,18 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.0-beta.3 (2026-12-14)
+
+### App updates
+- Install this beta manually. Anti-Power will download future stable releases in the background, verify the signature and version, and install them on quit
+- Open **About** to track the download and choose **Update and quit** or **Update and restart**
+
+### Interface
+- Move T3 Code and Magpie to the sidebar and show only installed apps
+- Keep session filters on one line in narrow windows and clear searches with one click
+
+---
+
 ## v5.7.0-beta.2 (2026-12-14)
 
 ### Session management

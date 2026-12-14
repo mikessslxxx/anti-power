@@ -21,6 +21,7 @@ const { t, locale } = useI18n();
 
 const status = ref<GuardStatus>();
 const busy = ref(false);
+defineExpose({ busy });
 const error = ref('');
 const removed = ref(false);
 const available = computed(() => !!status.value && status.value !== 'conflict');

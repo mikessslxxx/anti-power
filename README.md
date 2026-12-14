@@ -22,10 +22,10 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sessions-en-dark.png">
-  <img src="docs/assets/screenshots/sessions-en.png" alt="The selected Scheduler subagent in the pulse-rss session tree, with its HTTP 429 diagnosis and the Export session control">
+  <img src="docs/assets/screenshots/sessions-en.png" alt="T3 Code and Magpie in the sidebar and the Scheduler subagent's HTTP 429 diagnosis in pulse-rss">
 </picture>
 
-*Anti-Power v5.7.0-beta.1 · macOS · pulse-rss example sessions*
+*Anti-Power v5.7.0-beta.3 · macOS · pulse-rss example sessions*
 
 ## Features
 
@@ -36,7 +36,7 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 - Exports one or more sessions as Markdown transcripts or ZIP backups with attachments (saved to Downloads by default, or a remembered custom folder)
 - Deletes single or multiple sessions and reports the outcome for each
 - Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
-- Reads and exports Antigravity sessions from T3 Code and Magpie, with a separate filter for each; full sessions stay read-only
+- Reads and exports Antigravity sessions from T3 Code and Magpie in the sidebar; full sessions stay read-only
 - Previews and clears empty model probe sessions in Magpie's separate store
 - Finds large task logs and their sessions with [Task log guard](#task-log-guard)
 
@@ -49,6 +49,8 @@ Download an installer from [Releases](https://github.com/mikessslxxx/anti-power/
 - **Windows**: `anti-power-windows.exe`
 - **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc signed; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
+
+Install beta releases manually. Anti-Power checks for stable releases at startup and every six hours. It downloads updates in the background, verifies the signature and version, and installs on quit. Hiding or minimizing the window keeps the app running. Open **About** to track the download and choose **Update and quit** or **Update and restart**.
 
 Running from source requires Node.js 22.12+ and Rust 1.95+:
 
@@ -120,13 +122,13 @@ If cleanup is interrupted, quit any running Antigravity clients and reopen Anti-
 
 ### T3 Code and Magpie sessions
 
-Filter by **T3 Code** or **Magpie** to read summaries and transcripts in each store. Markdown export requires a readable transcript, and a ZIP backup needs the original `.db` or `.pb`; matching IDs in different profiles stay separate.
+Anti-Power detects installed **T3 Code** and **Magpie** apps at startup and on **Refresh**, listing them in the sidebar even before their first session; **All** includes both. Markdown export requires a readable transcript, and a ZIP backup needs the original `.db` or `.pb`; matching IDs in different profiles stay separate.
 
 T3 Code reads `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (an absolute `T3CODE_HOME` inside your home directory can replace `~/.t3`). Quit T3 Code before clearing selected index-only rows or matching indexes shown in the deletion preview; cleanup preserves unrelated T3 Code indexes, full sessions, subagent trees with local data, and plugin events and logs.
 
 ### Magpie model probes
 
-When Magpie's separate agy store exists, **Clean Magpie model probes** appears in the **Options** menu (the confirmation shows the store and count). Quit Magpie and Antigravity clients to recheck and permanently delete `magpie-agy-models-*` sessions with zero steps and no input, along with their index entries, while keeping regular sessions.
+When Anti-Power detects Magpie and its separate agy store, **Clean Magpie model probes** appears in the **Options** menu (the confirmation shows the store and count). Quit Magpie and Antigravity clients to recheck and permanently delete `magpie-agy-models-*` sessions with zero steps and no input, along with their index entries, while keeping regular sessions.
 
 Uses `antigravity-cli/` under `AGY_BRIDGE_GEMINI_DIR` (absolute path) when set, or `magpie-agy-bridge/agy-home/antigravity-cli/` under `XDG_STATE_HOME` or `~/.local/state` otherwise.
 

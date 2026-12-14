@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId } from 'vue';
 
-defineProps<{ title: string }>();
+defineProps<{ title: string; locked?: boolean }>();
 defineEmits<{ close: [] }>();
 const titleId = useId();
 const dialog = ref<HTMLDialogElement | null>(null);
@@ -11,11 +11,11 @@ onBeforeUnmount(() => dialog.value?.close());
 </script>
 
 <template>
-  <dialog ref="dialog" class="modal-overlay" :aria-labelledby="titleId" @cancel.prevent="$emit('close')" @click.self="$emit('close')">
+  <dialog ref="dialog" class="modal-overlay" :aria-labelledby="titleId" @cancel.prevent="!locked && $emit('close')" @click.self="!locked && $emit('close')">
     <div class="modal">
       <div class="modal-header">
         <h2 :id="titleId" class="modal-title">{{ title }}</h2>
-        <button class="close-btn" autofocus :aria-label="$t('titleBar.close')" @click="$emit('close')">×</button>
+        <button class="close-btn" autofocus :disabled="locked" :aria-label="$t('titleBar.close')" @click="$emit('close')">×</button>
       </div>
       <div class="modal-body"><slot /></div>
       <div class="modal-footer"><slot name="footer" /></div>
@@ -57,8 +57,8 @@ onBeforeUnmount(() => dialog.value?.close());
   border-radius: var(--radius-2xl);
   display: flex;
   flex-direction: column;
-  width: min(360px, calc(100% - 24px));
-  height: min(396px, calc(100% - 24px));
+  width: min(396px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
   box-shadow: var(--ag-shadow-xl);
   animation: slideUp 0.35s cubic-bezier(0.16, 1, 0.3, 1);
   position: relative;
@@ -119,14 +119,6 @@ onBeforeUnmount(() => dialog.value?.close());
   min-height: 0;
   overflow-y: auto;
   padding: 12px 20px;
-}
-
-.modal-body :deep(.modal-product-name) {
-  margin: 0 0 4px;
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--ag-text-strong);
 }
 
 .modal-footer {

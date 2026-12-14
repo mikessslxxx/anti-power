@@ -25,15 +25,16 @@ Anti-Power 管理 Usage Monitor 和任务日志防护. 日志检测保持只读;
   - `usage_monitor.rs`: Usage Monitor 迁移附件保护与会话记录清理
   - `cleanup_extras.rs`: Antigravity App 窗口状态, 浏览器缓存和用量账本清理
   - `usage_ledger.rs`: 将已删除会话折入 Anti-Power Usage 的匿名合计
-  - `client_versions.rs`: 读取本机 App, CLI 和 VS Code 扩展版本, 供会话来源选择器显示
+  - `client_versions.rs`: 读取 App, CLI 和 VS Code 扩展版本, 检测 T3 Code 和 Magpie 是否已安装
   - `plugin_install.rs`: 下载, 安装和卸载 Usage Monitor, 以及 macOS 挂载启动器
   - `log_guard.rs`, `task_logs.rs`: 管理内置的 `anti-power-log-guard` 插件, 比较任务日志元数据
   - `plugin_links.rs`: 为 Usage Monitor 注入 Anti-Power 跳转按钮
   - `vscode_quota_patch.rs`: 为已验证的 VS Code 扩展状态栏注入会话指标与额度补丁
   - `sessions.rs`: 会话 Tauri 命令及请求/响应类型
+- `patcher/src-tauri/src/updates.rs`: 下载已签名的正式版更新, 退出时或按需安装
 - `patcher/src/`: Vue 前端; `components/` 下包含 `SessionViewer.vue` (`sessionTree.ts`), `SessionMessages.vue` (`markdown.ts`, `fileLink.ts`), 以及共用 `PluginPage.vue` 的 `UsageMonitorPage.vue` 和 `TaskLogGuard.vue`
 - `patcher/src/locales/`: `zh-CN` 和 `en-US` 文案
-- `.github/workflows/release.yml`: Windows, macOS, Linux 安装包构建
+- `.github/workflows/release.yml`: 构建并签名安装包, 通过 `.github/scripts/prepare-release.py` 生成 `latest.json`
 
 ## 会话存储
 

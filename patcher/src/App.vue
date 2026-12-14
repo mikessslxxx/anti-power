@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { parseNavigation, type View } from "./navigation";
+import { parseNavigation, type SessionSource, type View } from "./navigation";
 import { version } from "../package.json";
 import TitleBar from "./components/TitleBar.vue";
 import SideNav from "./components/SideNav.vue";
@@ -15,16 +15,23 @@ import FlowBackground from "./components/FlowBackground.vue";
 const GITHUB_URL = "https://github.com/mikessslxxx/anti-power";
 const view = ref<View>("sessions");
 const showAbout = ref(false);
-const sessionCount = ref<number | null>(null);
 const monitorVersion = ref<string | null | undefined>(undefined);
 const guardStatus = ref<GuardStatus>();
 const viewer = ref<InstanceType<typeof SessionViewer> | null>(null);
+const monitor = ref<InstanceType<typeof UsageMonitorPage> | null>(null);
+const guard = ref<InstanceType<typeof TaskLogGuard> | null>(null);
+const about = ref<InstanceType<typeof AboutModal> | null>(null);
 let unlisten: UnlistenFn | undefined;
 let disposed = false;
 
-function switchView(next: View) {
-  view.value = next;
-  if (next !== "sessions") viewer.value?.cancelPendingSession();
+function switchView(next: View | SessionSource) {
+  if (next === "monitor" || next === "guard") {
+    view.value = next;
+    viewer.value?.cancelPendingSession();
+  } else {
+    view.value = "sessions";
+    viewer.value?.showSource(next);
+  }
 }
 
 function findLogSession(id: string) {
@@ -33,6 +40,7 @@ function findLogSession(id: string) {
 }
 
 function navigate(urls: string[]) {
+  if (about.value?.installing) return false;
   for (let i = urls.length - 1; i >= 0; i--) {
     const target = parseNavigation(urls[i]);
     if (!target) continue;
@@ -76,11 +84,14 @@ onUnmounted(() => {
 
     <div class="app-body">
       <SideNav
-        :model-value="view"
+        :model-value="view === 'sessions' ? viewer?.externalSource ?? view : view"
         @update:model-value="switchView"
-        :session-count="sessionCount"
+        :session-count="viewer?.sessionCount"
+        :sources="viewer?.externalSources ?? []"
+        :deletion-pending="viewer?.deletionPending"
         :monitor-version="monitorVersion"
         :guard-status="guardStatus"
+        :update-ready="about?.ready"
         @open-about="showAbout = true"
       />
       <main class="app-container">
@@ -88,14 +99,15 @@ onUnmounted(() => {
           v-show="view === 'sessions'"
           ref="viewer"
           :active="view === 'sessions'"
-          @count="sessionCount = $event"
         />
         <UsageMonitorPage
+          ref="monitor"
           v-show="view === 'monitor'"
           :active="view === 'monitor'"
           @installed="monitorVersion = $event"
         />
         <TaskLogGuard
+          ref="guard"
           v-show="view === 'guard'"
           :active="view === 'guard'"
           @status="guardStatus = $event"
@@ -105,7 +117,9 @@ onUnmounted(() => {
     </div>
 
     <AboutModal
-      v-if="showAbout"
+      ref="about"
+      :open="showAbout"
+      :busy="viewer?.actionsBusy || monitor?.changing || guard?.busy"
       :version="version"
       :githubUrl="GITHUB_URL"
       @close="showAbout = false"

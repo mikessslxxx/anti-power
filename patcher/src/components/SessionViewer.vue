@@ -1,18 +1,21 @@
 <template>
   <section class="sv-panel" aria-labelledby="sv-title">
     <header class="sv-header">
-      <h1 id="sv-title" class="sv-title">{{ $t('sessionViewer.title') }}</h1>
+      <h1 id="sv-title" class="sv-title">{{ externalSource ? sourceLabel(externalSource) : $t('sessionViewer.title') }}</h1>
       <div class="sv-header-tools">
         <div class="sv-search">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></svg>
           <input
+            ref="searchInput"
             v-model="searchQuery"
             type="search"
             :placeholder="$t('sessionViewer.searchPlaceholder')"
             :aria-label="$t('sessionViewer.searchLabel')"
             :disabled="deletionPending"
             @input="editFilters"
+            @keydown.esc="clearSearch"
           />
+          <button v-if="searchQuery" class="sv-clear-search" :disabled="deletionPending" :aria-label="$t('sessionViewer.clearSearch')" @click="clearSearch">×</button>
         </div>
         <div ref="menuRoot" class="sv-menu" @keydown.esc="closeMenu(true)">
           <button ref="menuButton" class="sv-btn" :aria-expanded="menuOpen" aria-controls="sv-options-menu" @click="menuOpen = !menuOpen">
@@ -61,7 +64,7 @@
       </div>
     </header>
 
-    <div class="sv-tabs" role="radiogroup" :aria-label="$t('sessionViewer.filterLabel')">
+    <div v-if="!externalSource" class="sv-tabs" role="radiogroup" :aria-label="$t('sessionViewer.filterLabel')">
       <label
         v-for="option in originOptions"
         :key="option.value"
@@ -197,8 +200,8 @@
           {{ $t('sessionViewer.scanning') }}
         </div>
         <div v-else-if="!filteredSessions.length" class="sv-empty">
-          <template v-if="filterOrigin === 'magpie' && magpieStoreAvailable && !sessions.some(row => row.providerId === 'magpie')">
-            {{ $t('sessionViewer.emptyMagpie') }}
+          <template v-if="externalSource && !scanError && !sessions.some(row => row.providerId === externalSource)">
+            {{ $t('sessionViewer.emptySource', { name: sourceLabel(externalSource) }) }}
           </template>
           <template v-else-if="!scanError || sessions.length">
             {{ $t(sessions.length ? 'sessionViewer.noMatches' : 'sessionViewer.noSessions') }}
@@ -329,8 +332,8 @@
               <button
                 v-if="batchProgress.current < batchProgress.total"
                 class="sv-btn"
-                :disabled="batchProgress.cancelled"
-                @click="batchProgress.cancelled = true"
+                :disabled="batchProgress.canceled"
+                @click="batchProgress.canceled = true"
               >
                 {{ $t('sessionViewer.cancel') }}
               </button>
@@ -354,7 +357,11 @@
 
       <div class="sv-card sv-msg-pane" :aria-busy="isLoadingMessages">
         <div v-if="!selectedSession" class="sv-empty-msg">
-          <svg class="sv-empty-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 17 16h-6l-4.5 3.5V16H7a2.5 2.5 0 0 1-2.5-2.5z" /><path d="M8.5 8.75h7M8.5 11.75h4.5" /></svg>
+          <svg class="sv-empty-icon" viewBox="0 0 64 56" aria-hidden="true">
+            <path d="M23 15V11a5 5 0 0 1 5-5h24a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5v7l-8-7h-2" />
+            <path d="M7 21a5 5 0 0 1 5-5h25a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H22l-9 7v-7h-1a5 5 0 0 1-5-5Z" />
+            <path d="M16 26h17m-17 7h10" />
+          </svg>
           {{ $t('sessionViewer.selectToView') }}
         </div>
         <template v-else>
@@ -520,7 +527,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import type { SessionTarget } from '../navigation';
+import type { ExternalApp, SessionSource, SessionTarget } from '../navigation';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
 import SessionMessages from './SessionMessages.vue';
@@ -529,7 +536,6 @@ import { agentTone, buildSessionTree, type Family } from '../sessionTree';
 
 const { t } = useI18n();
 const props = defineProps<{ active: boolean }>();
-const emit = defineEmits<{ count: [total: number] }>();
 
 interface Subagent {
   name: string | null;
@@ -542,7 +548,7 @@ interface Subagent {
  * Metadata for a local session before its messages are loaded
  */
 interface SessionMeta {
-  providerId: 'antigravity' | 'agy' | 't3code' | 'magpie';
+  providerId: 'antigravity' | 'agy' | ExternalApp;
   origin: Provider | 'unknown';
   forkParentId: string | null;
   subagent: Subagent | null;
@@ -613,8 +619,7 @@ function loadCleanOptions(): CleanOptions {
 }
 
 const clientIds = ['antigravity', 'agy', 'vscode'] as const;
-const externalIds = ['t3code', 'magpie'] as const;
-type Provider = typeof clientIds[number] | typeof externalIds[number];
+type Provider = typeof clientIds[number] | ExternalApp;
 const versions = ref<Partial<Record<Provider, string | null>>>({});
 function sourceLabel(provider: Provider) {
   const name = t('sessionViewer.providers.' + provider);
@@ -631,11 +636,9 @@ async function refreshVersions() {
 const originOptions = computed(() => {
   const counts = new Map<string, number>();
   for (const session of searchedSessions.value) counts.set(session.origin, (counts.get(session.origin) ?? 0) + 1);
-  const bridges = externalIds.filter(id => (id === 'magpie' && magpieStoreAvailable.value)
-    || sessions.value.some(row => row.providerId === id));
   return [
     { value: '', label: t('sessionViewer.filterAll'), title: t('sessionViewer.filterAll'), version: null, count: searchedSessions.value.length },
-    ...[...clientIds, ...bridges].map(provider => ({
+    ...clientIds.map(provider => ({
       value: provider,
       label: t('sessionViewer.providersShort.' + provider),
       title: sourceLabel(provider),
@@ -679,7 +682,14 @@ const messages = ref<SessionMessage[]>([]);
 const selectedSession = ref<SessionMeta | null>(null);
 const checkedSessions = ref(new Set<string>());
 const filterOrigin = ref('');
+const externalApps = ref<ExternalApp[]>([]);
+const externalSource = computed(() => externalApps.value.find(id => id === filterOrigin.value));
+const externalSources = computed(() => externalApps.value.map(id => ({
+  id, count: sessions.value.filter(row => row.providerId === id).length,
+})));
+const sessionCount = computed(() => sessions.value.length);
 const searchQuery = ref('');
+const searchInput = ref<HTMLInputElement | null>(null);
 const linkedSession = ref<SessionTarget | null>(null);
 const hideIndexOnly = ref(localStorage.getItem(HIDE_INDEX_ONLY_KEY) === 'true');
 const isScanning = ref(false);
@@ -709,7 +719,7 @@ interface BatchExportResult {
   remaining: number;
   issues: { name: string; sourcePath: string; reason: string }[];
 }
-const batchProgress = ref<{ current: number; total: number; cancelled: boolean } | null>(null);
+const batchProgress = ref<{ current: number; total: number; canceled: boolean } | null>(null);
 const batchResult = ref<BatchExportResult | null>(null);
 const folderError = ref('');
 interface ExportDirectory { path: string; custom: boolean }
@@ -780,7 +790,6 @@ const cleanOptions = ref(loadCleanOptions());
 watch(cleanOptions, options => {
   localStorage.setItem(CLEAN_OPTIONS_KEY, JSON.stringify(options));
 }, { deep: true });
-watch(sessions, rows => emit('count', rows.length));
 watch(hideIndexOnly, hide => {
   localStorage.setItem(HIDE_INDEX_ONLY_KEY, String(hide));
 });
@@ -972,6 +981,20 @@ function editFilters() {
   linkedSession.value = null;
 }
 
+function clearSearch() {
+  editFilters();
+  searchQuery.value = '';
+  searchInput.value?.focus();
+}
+
+function showSource(source: SessionSource) {
+  if (deletionPending.value || source === (externalSource.value ?? 'sessions')) return;
+  editFilters();
+  closeMenu();
+  searchQuery.value = '';
+  filterOrigin.value = source === 'sessions' ? '' : source;
+}
+
 function scanPendingSession() {
   if (linkNeedsScan && !actionsBusy.value) void scanSessions();
 }
@@ -982,7 +1005,7 @@ function openSession(target: SessionTarget) {
   scanPendingSession();
 }
 
-defineExpose({ openSession, cancelPendingSession });
+defineExpose({ openSession, cancelPendingSession, showSource, sessionCount, externalSources, externalSource, deletionPending, actionsBusy });
 onMounted(() => {
   document.addEventListener('pointerdown', closeMenuOutside);
   void scanSessions();
@@ -1048,17 +1071,19 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
   try {
     const result = await invoke<RecoveryStatus & {
       sessions: SessionMeta[];
+      externalApps: ExternalApp[];
       magpieStoreAvailable: boolean;
       rpcCacheAvailable: boolean;
       orphanHubs: OrphanHub[];
       orphanHubStopSupported: boolean;
     }>('scan_sessions', { sweepUsageMonitor });
     if (disposed) return;
+    externalApps.value = result.externalApps;
     magpieStoreAvailable.value = result.magpieStoreAvailable;
     // Filter T3 Code and Magpie by store regardless of the recorded client
     sessions.value = result.sessions.map(row =>
       row.providerId === 'magpie' || row.providerId === 't3code' ? { ...row, origin: row.providerId } : row);
-    if (!originOptions.value.some(option => option.value === filterOrigin.value)) {
+    if (!externalSource.value && !originOptions.value.some(option => option.value === filterOrigin.value)) {
       filterOrigin.value = '';
     }
     rpcCacheAvailable.value = result.rpcCacheAvailable;
@@ -1243,13 +1268,13 @@ async function batchExport(format: string) {
   // Snapshot the selection and load at most one transcript at a time
   const targets = checkedRows.value;
   const result: BatchExportResult = { saved: 0, firstPath: '', failed: 0, remaining: 0, issues: [] };
-  batchProgress.value = { current: 0, total: targets.length, cancelled: false };
+  batchProgress.value = { current: 0, total: targets.length, canceled: false };
   batchResult.value = null;
   folderError.value = '';
   try {
     for (const session of targets) {
       if (disposed) return;
-      if (batchProgress.value.cancelled) {
+      if (batchProgress.value.canceled) {
         result.remaining = targets.length - batchProgress.value.current;
         break;
       }
@@ -1512,6 +1537,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 <style scoped>
 .sv-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1580,7 +1606,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 .sv-tabs {
   display: flex;
   align-self: flex-start;
-  flex-wrap: wrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 2px;
   flex-shrink: 0;
   max-width: 100%;
@@ -1600,7 +1627,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   border-radius: var(--radius-pill);
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--ag-text-tertiary);
+  color: var(--ag-text-secondary);
   white-space: nowrap;
   cursor: pointer;
   transition: color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
@@ -1628,14 +1655,22 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   outline-offset: 1px;
 }
 
+.sv-tab:has(.sv-tab-version) {
+  min-width: 0;
+}
+
 .sv-tab-version {
+  max-width: 9ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--ag-font-mono);
   font-size: 10px;
   font-weight: 400;
-  color: var(--ag-text-muted);
+  color: var(--ag-text-tertiary);
 }
 
 .sv-tab-count {
+  flex-shrink: 0;
   min-width: 18px;
   padding: 0 5px;
   border-radius: var(--radius-pill);
@@ -1644,7 +1679,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   font-weight: 600;
   line-height: 16px;
   text-align: center;
-  color: var(--ag-text-muted);
+  color: var(--ag-text-secondary);
 }
 
 .sv-tab.active .sv-tab-count {
@@ -1756,6 +1791,23 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 .sv-search input:focus {
   box-shadow: inset 0 0 0 1px var(--ag-border-active), var(--ag-ring);
 }
+
+.sv-search input::-webkit-search-cancel-button { display: none; }
+.sv-search input:not(:placeholder-shown) { padding-right: 32px; }
+.sv-search:focus-within svg { color: var(--ag-accent); }
+
+.sv-clear-search {
+  position: absolute;
+  right: 7px;
+  width: 18px;
+  border-radius: 50%;
+  line-height: 18px;
+  background: var(--ag-surface-3);
+  color: var(--ag-text-secondary);
+  cursor: pointer;
+}
+
+.sv-clear-search:hover { color: var(--ag-accent); background: var(--ag-accent-subtle); }
 
 .sv-btn {
   display: inline-flex;
@@ -2217,6 +2269,15 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   color: var(--ag-text-strong);
 }
 
+@container (max-width: 290px) {
+  .sv-child .sv-item-head {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    row-gap: 2px;
+  }
+  .sv-child-title { order: 1; flex-basis: 100%; }
+}
+
 /* Agent tags and tones */
 .sv-agent-tag {
   flex-shrink: 1;
@@ -2390,7 +2451,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 /* Keep room for the transcript in short windows */
 @media (max-height: 600px) {
   .sv-msg-header {
-    max-height: 45%;
+    max-height: 50%;
     overflow-y: auto;
   }
 }
@@ -2409,13 +2470,17 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   font-size: 13px;
 }
 
-.sv-empty-icon {
-  width: 36px;
-  height: 36px;
-  stroke-width: 1.2 !important;
-  color: var(--ag-text-muted);
-  opacity: 0.7;
+.sv-panel .sv-empty-icon {
+  width: 60px;
+  height: 52px;
+  stroke-width: 1.8;
+  color: var(--ag-accent);
+  opacity: 0.75;
 }
+
+.sv-empty-icon path:first-child { fill: var(--ag-accent-subtle); stroke: var(--ag-text-muted); }
+.sv-empty-icon path:nth-child(2) { fill: var(--ag-surface); }
+.sv-empty-msg:has(.sv-empty-icon) { color: var(--ag-text-tertiary); }
 
 .sv-error-text {
   color: var(--ag-error);
@@ -2667,13 +2732,26 @@ button.sv-crumb:hover:not(:disabled) {
   user-select: text;
 }
 
-@media (max-width: 960px) {
-  .sv-search { width: 150px; }
+@container (max-width: 800px) {
+  .sv-tab { padding-inline: 9px; gap: 5px; }
+  .sv-search { width: 176px; }
 }
 
-@media (max-width: 760px) {
-  .sv-msg-ids { flex-wrap: wrap; }
-  .sv-session-id { white-space: normal; overflow-wrap: anywhere; flex-shrink: 1; }
+@container (max-width: 740px) {
+  .sv-tabs:has(.sv-tab:nth-child(6)) .sv-tab-version { display: none; }
+}
+
+@container (max-width: 660px) {
+  .sv-tab { padding-inline: 8px; gap: 4px; }
+  .sv-tab-version { display: none; }
+}
+
+@container (max-width: 480px) {
+  .sv-msg-ids { flex-wrap: wrap; gap: 2px 8px; }
+  .sv-session-id { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .sv-msg-header { padding: 10px 14px; gap: 4px; }
+  .sv-msg-meta { gap: 4px 8px; }
+  .sv-meta-item { font-size: 11px; }
 }
 
 @media (max-width: 620px) {

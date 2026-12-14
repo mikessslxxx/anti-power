@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import type { View } from '../navigation';
+import type { ExternalApp, SessionSource, View } from '../navigation';
 import type { GuardStatus } from './TaskLogGuard.vue';
 
 defineProps<{
-  sessionCount: number | null;
+  sessionCount?: number;
+  sources: { id: ExternalApp; count: number }[];
+  deletionPending?: boolean;
+  updateReady?: boolean;
   // undefined while the status is unknown, null when not installed
   monitorVersion: string | null | undefined;
   guardStatus: GuardStatus | undefined;
 }>();
 defineEmits<{ openAbout: [] }>();
-const view = defineModel<View>({ required: true });
+const view = defineModel<View | SessionSource>({ required: true });
 </script>
 
 <template>
@@ -21,6 +24,7 @@ const view = defineModel<View>({ required: true });
           :class="{ active: view === 'sessions' }"
           :aria-current="view === 'sessions' ? 'page' : undefined"
           :title="$t('nav.sessions')"
+          :disabled="deletionPending && view !== 'sessions'"
           @click="view = 'sessions'"
         >
           <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -28,8 +32,30 @@ const view = defineModel<View>({ required: true });
             <path d="M7 7.5h6M7 10h3.5" />
           </svg>
           <span class="nav-label">{{ $t('nav.sessions') }}</span>
-          <span v-if="sessionCount !== null" class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ sessionCount }}</span>
+          <span v-if="sessionCount !== undefined" class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ sessionCount }}</span>
         </button>
+        <ul v-if="sources.length" class="nav-sources">
+          <li v-for="{ id, count } in sources" :key="id">
+            <button
+              class="nav-item"
+              :class="{ active: view === id }"
+              :aria-current="view === id ? 'page' : undefined"
+              :title="`${$t('sessionViewer.providers.' + id)} · ${$t('sessionViewer.sessionCount', { count })}`"
+              :disabled="deletionPending"
+              @click="view = id"
+            >
+              <svg v-if="id === 't3code'" viewBox="0 0 20 20" aria-hidden="true">
+                <rect x="2.5" y="3.5" width="15" height="13" rx="3" />
+                <path d="m6 7 3 3-3 3m5 0h3" />
+              </svg>
+              <svg v-else viewBox="0 0 20 20" aria-hidden="true">
+                <path d="m5 15 .7-5.1L12 3.6a3.2 3.2 0 0 1 4.5 4.5l-2.9 2.8H10l1.9 1.8-1.8 1.7L5 15Zm-2.5 2.5L10 10" />
+              </svg>
+              <span class="nav-label">{{ $t('sessionViewer.providers.' + id) }}</span>
+              <span class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ count }}</span>
+            </button>
+          </li>
+        </ul>
       </li>
       <li>
         <button
@@ -77,12 +103,13 @@ const view = defineModel<View>({ required: true });
     </ul>
 
     <div class="nav-footer">
-      <button class="nav-item" :title="$t('titleBar.about')" @click="$emit('openAbout')">
+      <button class="nav-item" :title="$t(updateReady ? 'aboutModal.ready' : 'titleBar.about')" @click="$emit('openAbout')">
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="6.75" />
           <path d="M10 13.25V9.5M10 6.75h.01" />
         </svg>
         <span class="nav-label">{{ $t('titleBar.about') }}</span>
+        <span v-if="updateReady" class="nav-update">{{ $t('aboutModal.ready') }}</span>
       </button>
     </div>
   </nav>
@@ -136,9 +163,32 @@ const view = defineModel<View>({ required: true });
   stroke-linejoin: round;
 }
 
-.nav-item:hover {
+.nav-item:hover:not(:disabled) {
   background: var(--ag-hover);
   color: var(--ag-text-strong);
+}
+
+.nav-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.nav-sources {
+  margin: 3px 0 7px 19px;
+  padding-left: 7px;
+  border-left: 1px solid var(--ag-border-hover);
+}
+
+.nav-sources .nav-item {
+  height: 32px;
+  gap: 7px;
+  padding-left: 8px;
+  font-size: 12.5px;
+}
+
+.nav-sources svg {
+  width: 16px;
+  height: 16px;
 }
 
 .nav-item.active {
@@ -200,19 +250,54 @@ const view = defineModel<View>({ required: true });
   border-top: 1px solid var(--ag-border);
 }
 
+.nav-update {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  background: var(--ag-success-subtle);
+  color: var(--ag-success);
+}
+
 /* Collapse to an icon rail on narrow windows */
 @media (max-width: 880px) {
-  .side-nav {
-    width: 58px;
-    padding-inline: 8px;
+  .nav-update {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    width: 7px;
+    height: 7px;
+    padding: 0;
+    overflow: hidden;
+    background: var(--ag-success);
   }
 
-  .nav-item {
+  .side-nav {
+    width: 58px;
+    padding-inline: 5px;
+  }
+
+  .nav-sources {
+    margin: 2px 0 6px;
+    padding: 0 0 6px;
+    border-left: none;
+    border-bottom: 1px solid var(--ag-border);
+  }
+
+  .nav-item,
+  .nav-sources .nav-item {
     justify-content: center;
     padding: 0;
   }
 
-  .nav-label {
+  .nav-item:has(.nav-badge) {
+    flex-direction: column;
+    height: 46px;
+    gap: 2px;
+  }
+
+  .nav-list > li > button .nav-label,
+  .nav-footer .nav-label,
+  .nav-sources .nav-badge {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -220,10 +305,12 @@ const view = defineModel<View>({ required: true });
     clip-path: inset(50%);
   }
 
+  .nav-sources .nav-label {
+    flex: none;
+    font-size: 10px;
+  }
+
   .nav-badge {
-    position: absolute;
-    top: 1px;
-    right: 0;
     min-width: 0;
     padding: 0 4px;
     font-size: 9px;

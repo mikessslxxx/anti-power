@@ -25,15 +25,16 @@ Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; 
   - `usage_monitor.rs`: Usage Monitor attachment protection and session data cleanup
   - `cleanup_extras.rs`: Antigravity App window state, browser caches, and usage ledger cleanup
   - `usage_ledger.rs`: folding removed sessions into Anti-Power Usage's deleted totals
-  - `client_versions.rs`: installed App, CLI, and VS Code extension versions for the session source selector
+  - `client_versions.rs`: App, CLI, and VS Code extension versions, plus T3 Code and Magpie installation checks
   - `plugin_install.rs`: download, install, and uninstall Usage Monitor, plus macOS overlay launchers
   - `log_guard.rs`, `task_logs.rs`: manage the bundled `anti-power-log-guard` plugin and compare task log metadata
   - `plugin_links.rs`: patch Anti-Power navigation links into Usage Monitor
   - `vscode_quota_patch.rs`: patch session metrics and quota onto the verified VS Code extension status bar item
   - `sessions.rs`: session Tauri commands and request/response types
+- `patcher/src-tauri/src/updates.rs`: download signed stable updates and install on quit or request
 - `patcher/src/`: Vue frontend; in `components/`, `SessionViewer.vue` (`sessionTree.ts`), `SessionMessages.vue` (`markdown.ts`, `fileLink.ts`), and `UsageMonitorPage.vue` / `TaskLogGuard.vue` (shared `PluginPage.vue`)
 - `patcher/src/locales/`: `zh-CN` and `en-US` strings
-- `.github/workflows/release.yml`: installer builds for Windows, macOS, and Linux
+- `.github/workflows/release.yml`: build and sign installers, then generate `latest.json` with `.github/scripts/prepare-release.py`
 
 ## Session stores
 

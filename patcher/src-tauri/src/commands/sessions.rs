@@ -3,6 +3,7 @@
 //! Browse and clean local Antigravity sessions
 
 use super::antigravity_store::{listing_roots, CLI, DESKTOP, MAGPIE, T3};
+use super::client_versions::external_apps;
 use super::deletion_preview::{self, DeletePreview};
 use super::orphan_hubs::{self, OrphanHub, StopOutcome};
 use super::subagents::Subagent;
@@ -58,6 +59,7 @@ pub struct RecoveryStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SessionList {
     pub sessions: Vec<SessionMeta>,
+    pub external_apps: Vec<&'static str>,
     pub magpie_store_available: bool,
     pub rpc_cache_available: bool,
     pub orphan_hubs: Vec<OrphanHub>,
@@ -134,10 +136,21 @@ pub(super) async fn session_worker<T: Send + 'static>(
 /// List session metadata without loading message bodies
 #[tauri::command]
 pub async fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionList, String> {
-    session_worker(move |home| Ok(list_sessions(home, sweep_usage_monitor == Some(true)))).await
+    session_worker(move |home| {
+        Ok(list_sessions(
+            home,
+            external_apps(home),
+            sweep_usage_monitor == Some(true),
+        ))
+    })
+    .await
 }
 
-fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
+fn list_sessions(
+    home: &Path,
+    external_apps: Vec<&'static str>,
+    sweep_usage_monitor: bool,
+) -> SessionList {
     let mut sessions = Vec::new();
     let mut recovery = RecoveryStatus::default();
     let mut rpc_cache_available = false;
@@ -154,6 +167,8 @@ fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
                             )
                             .is_ok_and(|path| path.is_some_and(|dir| dir.is_dir()))
                     });
+                } else if !external_apps.contains(&T3) {
+                    continue;
                 }
                 sessions.extend(antigravity_scan::scan_roots(
                     home,
@@ -169,13 +184,16 @@ fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
     let magpie_store_available = match magpie_probes::root(home) {
         Ok(Some(root)) => {
             antigravity_clean::recover_store(home, &root, true, &mut recovery);
-            sessions.extend(antigravity_scan::scan_roots(
-                home,
-                MAGPIE,
-                vec![root],
-                &mut recovery.warnings,
-            ));
-            true
+            let installed = external_apps.contains(&MAGPIE);
+            if installed {
+                sessions.extend(antigravity_scan::scan_roots(
+                    home,
+                    MAGPIE,
+                    vec![root],
+                    &mut recovery.warnings,
+                ));
+            }
+            installed
         }
         Ok(None) => false,
         Err(error) => {
@@ -189,6 +207,7 @@ fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
     }
     SessionList {
         sessions,
+        external_apps,
         magpie_store_available,
         rpc_cache_available,
         orphan_hubs: orphan_hubs::find(home),
@@ -310,9 +329,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uninstalled_apps_leave_their_sessions_off_the_list_and_on_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        for store in [
+            ".t3/userdata/providers/antigravity/work/antigravity-acp",
+            ".local/state/magpie-agy-bridge/agy-home/antigravity-cli",
+        ] {
+            let dir = home.join(store).join("conversations");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("856cc87c-870e-4263-a285-d76de34c9910.pb"),
+                b"session",
+            )
+            .unwrap();
+        }
+        let hidden = list_sessions(&home, vec![], false);
+        assert!(hidden.sessions.is_empty());
+        assert!(!hidden.magpie_store_available);
+        for app in [T3, MAGPIE] {
+            let list = list_sessions(&home, vec![app], false);
+            assert_eq!(list.sessions.len(), 1);
+            assert_eq!(list.sessions[0].provider_id, app);
+            assert_eq!(list.magpie_store_available, app == MAGPIE);
+        }
+    }
+
+    #[test]
     fn session_list_serializes_the_magpie_button_flag_for_the_viewer() {
         let response = SessionList {
             sessions: Vec::new(),
+            external_apps: vec![MAGPIE],
             magpie_store_available: true,
             rpc_cache_available: false,
             orphan_hubs: Vec::new(),
@@ -321,6 +368,7 @@ mod tests {
         };
         let json = serde_json::to_value(response).unwrap();
         assert_eq!(json["magpieStoreAvailable"], true);
+        assert_eq!(json["externalApps"], serde_json::json!(["magpie"]));
         assert!(json.get("magpie_store_available").is_none());
         assert_eq!(json["orphanHubs"], serde_json::json!([]));
         assert_eq!(json["orphanHubStopSupported"], false);

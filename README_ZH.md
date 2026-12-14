@@ -22,10 +22,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sessions-zh-dark.png">
-  <img src="docs/assets/screenshots/sessions-zh.png" alt="在 pulse-rss 会话树中选中请求调度子代理, 右侧显示它对 HTTP 429 的排查结论及导出入口">
+  <img src="docs/assets/screenshots/sessions-zh.png" alt="侧边栏中的 T3 Code 和 Magpie 入口, 以及 pulse-rss 请求调度子代理对 HTTP 429 的排查结论">
 </picture>
 
-*Anti-Power v5.7.0-beta.1 · macOS · pulse-rss 示例会话*
+*Anti-Power v5.7.0-beta.3 · macOS · pulse-rss 示例会话*
 
 ## 功能
 
@@ -36,7 +36,7 @@
 - 单条或批量导出 Markdown 正文或 ZIP 备份 (默认存至下载目录, 可自选并记住导出目录)
 - 单条或批量删除, 逐条显示结果
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
-- 按来源筛选, 查看和导出 T3 Code 和 Magpie 的 Antigravity 会话; 两个存储中的完整会话均为只读
+- 从侧边栏查看和导出 T3 Code 和 Magpie 的 Antigravity 会话; 完整会话只读
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 - 通过[任务日志防护](#任务日志防护)查找大日志和对应会话
 
@@ -49,6 +49,8 @@
 - **Windows**: `anti-power-windows.exe`
 - **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
+
+测试版需手动安装. Anti-Power 在启动时及之后每 6 小时检查一次正式版更新, 后台下载并验证签名和版本, 退出时安装. 隐藏或最小化窗口会让应用继续运行. 可在 **关于** 中查看进度, 或选择 **更新并退出** / **立即更新并重启**.
 
 从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
 
@@ -120,13 +122,13 @@ macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 扩展留
 
 ### T3 Code 和 Magpie 会话
 
-通过 **T3 Code** 或 **Magpie** 筛选各自存储中的 Antigravity 会话, 查看摘要和对话. 导出 Markdown 需要可读取的对话日志, ZIP 备份需要原始 `.db` 或 `.pb`; 不同配置档下的同 ID 会话分开显示.
+启动或点击 **刷新** 时检测本机已安装的 **T3 Code** 和 **Magpie**, 即使尚无会话也会显示在侧边栏; **全部** 同样包含这两个来源. 导出 Markdown 需要可读取的对话日志, ZIP 备份需要原始 `.db` 或 `.pb`; 不同配置档下的同 ID 会话分开显示.
 
 T3 Code 默认读取 `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (可用用户主目录内的绝对路径 `T3CODE_HOME` 替换 `~/.t3`). 清理所选仅索引记录或删除预览中的同 ID 关联索引前, 请先退出 T3 Code; 清理会保留无关的 T3 Code 索引, 完整会话, 仍含本地数据的子代理树以及插件事件和日志.
 
 ### Magpie 模型探测会话
 
-检测到 Magpie 的独立 agy 存储时, **选项** 菜单中会显示 **清理 Magpie 模型探测会话** (确认框列出目录和数量). 退出 Magpie 和 Antigravity 客户端后, 可复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的会话及其索引, 保留同存储中的正常会话.
+检测到 Magpie 及其独立 agy 存储时, **选项** 菜单中会显示 **清理 Magpie 模型探测会话** (确认框列出目录和数量). 退出 Magpie 和 Antigravity 客户端后, 可复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的会话及其索引, 保留同存储中的正常会话.
 
 优先使用 `AGY_BRIDGE_GEMINI_DIR` (绝对路径) 下的 `antigravity-cli/`, 未设置时在 `XDG_STATE_HOME` 或 `~/.local/state` 下查找 `magpie-agy-bridge/agy-home/antigravity-cli/`.
 

@@ -1,4 +1,6 @@
-//! Read installed client versions for the session source selector
+//! Detect installed session sources and client versions
+
+use super::antigravity_store::{MAGPIE, T3};
 use serde::Serialize;
 use serde_json::Value;
 use std::env;
@@ -152,6 +154,77 @@ fn path_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+// Session stores can outlive an uninstall
+pub(super) fn external_apps(home: &Path) -> Vec<&'static str> {
+    #[cfg(target_os = "macos")]
+    let dirs = [home.join("Applications"), PathBuf::from("/Applications")];
+    #[cfg(windows)]
+    let dirs = {
+        let mut dirs = path_dirs();
+        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs.push(local.join("Programs"));
+            dirs.push(local);
+        }
+        dirs.extend(
+            ["ProgramFiles", "ProgramFiles(x86)"]
+                .into_iter()
+                .filter_map(env::var_os)
+                .map(PathBuf::from),
+        );
+        dirs.push(home.join("scoop/apps/t3code/current"));
+        dirs
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let dirs = {
+        let mut dirs = path_dirs();
+        dirs.extend([
+            home.join(".local/bin"),
+            home.join("Applications"),
+            PathBuf::from("/opt"),
+        ]);
+        dirs
+    };
+    installed_in(&dirs)
+}
+
+fn installed_in(dirs: &[PathBuf]) -> Vec<&'static str> {
+    let has = |file: &str| dirs.iter().any(|dir| dir.join(file).is_file());
+    #[cfg(any(target_os = "macos", windows))]
+    let names = ["T3 Code", "T3 Code (Beta)", "T3 Code (Nightly)"];
+    #[cfg(target_os = "macos")]
+    let (t3, magpie) = (
+        names
+            .iter()
+            .any(|name| has(&format!("{name}.app/Contents/MacOS/{name}"))),
+        has("magpie.app/Contents/MacOS/magpie"),
+    );
+    #[cfg(windows)]
+    let (t3, magpie) = (
+        names
+            .iter()
+            .any(|name| has(&format!("{name}/{name}.exe")) || has(&format!("{name}.exe")))
+            || has("t3-code/T3 Code.exe"),
+        has("magpie.exe") || has("magpie/magpie.exe"),
+    );
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let (t3, magpie) = (
+        [
+            "t3",
+            "t3code",
+            "t3-code",
+            "T3 Code/t3-code",
+            "T3-Code.AppImage",
+        ]
+        .into_iter()
+        .any(has),
+        has("magpie") || has("magpie/magpie"),
+    );
+    [(T3, t3), (MAGPIE, magpie)]
+        .into_iter()
+        .filter_map(|(id, installed)| installed.then_some(id))
+        .collect()
+}
+
 async fn cli_version() -> Option<String> {
     let mut dirs = path_dirs();
     // Finder and the Dock do not inherit the user's interactive shell PATH
@@ -227,6 +300,32 @@ pub async fn client_versions() -> ClientVersions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_sources_follow_installs_even_with_empty_or_leftover_stores() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = [home.path().to_path_buf()];
+        #[cfg(target_os = "macos")]
+        let apps = [
+            "T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
+            "magpie.app/Contents/MacOS/magpie",
+        ];
+        #[cfg(windows)]
+        let apps = ["T3 Code/T3 Code.exe", "magpie/magpie.exe"];
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let apps = ["t3-code", "magpie"];
+        let [t3, magpie] = apps.map(|app| home.path().join(app));
+        for app in [&t3, &magpie] {
+            fs::create_dir_all(app.parent().unwrap()).unwrap();
+            fs::write(app, b"app").unwrap();
+        }
+        assert_eq!(installed_in(&dirs), [T3, MAGPIE]);
+        fs::create_dir_all(home.path().join(".t3/userdata/providers/antigravity")).unwrap();
+        fs::remove_file(t3).unwrap();
+        assert_eq!(installed_in(&dirs), [MAGPIE]);
+        fs::remove_file(magpie).unwrap();
+        assert!(installed_in(&dirs).is_empty());
+    }
 
     #[cfg(unix)]
     #[test]

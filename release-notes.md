@@ -1,22 +1,26 @@
-# Release Notes / 发布说明 (v5.7.0-beta.2)
+# Release Notes / 发布说明 (v5.7.0-beta.3)
 
-## 会话管理
+## 应用更新
 
-- 查看与导出 T3 Code 和 Magpie 的 Antigravity 会话, 可清理所选或同 ID 关联的 T3 Code 索引, 保留完整会话
-- 删除会话时可选清理对应来源的 Cockpit Tools 会话缓存和本地 RPC 用量文件
-- T3 Code 或 Magpie 仍有会话副本时, 保留用量监控中的标题和提问
-- 清理用量监控会话记录时一并清除 Usage Monitor 1.6.4 中的对应搜索条目, 保留用量和费用. 在 macOS 上退出 UsageMonitorBar 后点击 **刷新** 可继续清理
-- 在 macOS 上核对 Antigravity CLI 1.5.30 的会话存储
+- 此测试版需手动安装. 后续正式版将在后台下载并验证签名和版本, 退出时自动安装
+- 可在 **关于** 中查看下载进度, 并选择 **更新并退出** 或 **立即更新并重启**
+
+## 界面
+
+- 将 T3 Code 和 Magpie 移至侧边栏, 仅显示已安装的应用
+- 窄窗口下会话来源保持单行, 搜索框支持一键清空
 
 ---
 
-## Session management
+## App updates
 
-- Browse and export Antigravity sessions from T3 Code and Magpie. Clear selected or matching T3 Code indexes while keeping full sessions
-- Optionally remove source-specific Cockpit Tools session cache entries and local RPC usage files when deleting sessions
-- Keep Usage Monitor titles and prompts while a copy of the session remains in T3 Code or Magpie
-- Clear matching search entries in Usage Monitor 1.6.4 while keeping usage and costs. On macOS, quit UsageMonitorBar and click **Refresh** to resume cleanup
-- Check session storage on macOS with Antigravity CLI 1.5.30
+- Install this beta manually. Anti-Power will download future stable releases in the background, verify the signature and version, and install them on quit
+- Open **About** to track the download and choose **Update and quit** or **Update and restart**
+
+## Interface
+
+- Move T3 Code and Magpie to the sidebar and show only installed apps
+- Keep session filters on one line in narrow windows and clear searches with one click
 
 ---
 

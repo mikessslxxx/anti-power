@@ -133,6 +133,7 @@ const status = ref<PluginStatus | null>(null);
 const statusError = ref('');
 const loading = ref(false);
 const changing = ref(false);
+defineExpose({ changing });
 const busy = computed(() => loading.value || changing.value);
 const showLauncher = computed(() => status.value?.macosLauncher ?? navigator.platform.toLowerCase().includes('mac'));
 const canLaunch = computed(() => !busy.value && !!status.value?.macosLauncher && !!status.value.installedVersion && !status.value.foreign);

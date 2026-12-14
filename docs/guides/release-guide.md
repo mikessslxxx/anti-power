@@ -41,9 +41,15 @@ git push origin master vX.Y.Z
 
 3. 标签会触发 GitHub Actions, 在 Windows, macOS, Linux 上构建并创建 Release, 说明取自 `release-notes.md`. 进度见仓库的 **Actions** 页面.
 
-产物: `anti-power-windows.exe`, `anti-power-macos-universal.dmg`, `anti-power-linux.AppImage`.
+产物包含安装包 `anti-power-windows.exe`, `anti-power-macos-universal.dmg`, `anti-power-linux.AppImage`, 以及自动更新使用的 `anti-power-macos-universal.app.tar.gz` 和 `latest.json` (Windows 和 Linux 复用安装包).
 
 macOS 构建使用 ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`.
+
+## 更新签名
+
+发布工作流通过 `tauri.release.conf.json` 启用 Tauri 更新签名, 从仓库 Secrets 读取 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; 仓库内仅提交 `tauri.conf.json` 中的公钥. 妥善备份私钥和密码, 丢失后旧客户端无法验证新密钥签署的更新.
+
+`.github/scripts/prepare-release.py` 将各平台下载地址和签名写入 `latest.json`. 正式版发布后核对 [更新清单](https://github.com/mikessslxxx/anti-power/releases/latest/download/latest.json) 的版本和四个目标 (两种 macOS 架构共用通用包); 预发布版不替换正式版清单.
 
 ## 本地构建
 

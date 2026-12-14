@@ -1,4 +1,6 @@
 export type View = 'sessions' | 'monitor' | 'guard';
+export type ExternalApp = 't3code' | 'magpie';
+export type SessionSource = 'sessions' | ExternalApp;
 
 export interface SessionTarget {
   kind: 'session';
