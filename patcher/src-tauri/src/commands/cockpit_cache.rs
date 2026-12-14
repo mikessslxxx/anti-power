@@ -162,7 +162,9 @@ fn purge(path: &Path, ids: &BTreeSet<String>, running: fn() -> Result<bool>) -> 
 mod tests {
     use super::*;
     use crate::commands::antigravity_clean::{delete_with_indexes, replay_extras};
-    use crate::commands::antigravity_store::{APP_DATA, DESKTOP, METADATA, RPC_CACHE, T3};
+    use crate::commands::antigravity_store::{
+        APP_DATA, DESKTOP, METADATA, T3, TOKEN_MONITOR_CACHE,
+    };
     use crate::commands::deletion_preview::preview;
     use crate::commands::sessions::{CleanOptions, SessionRef};
     use serde_json::json;
@@ -250,7 +252,7 @@ mod tests {
         assert_eq!(aux["dynamicEnumMap"]["one"], "model");
     }
 
-    fn delete_target(home: &Path, root: &Path, provider: &str, rpc_cache: bool) {
+    fn delete_target(home: &Path, root: &Path, provider: &str) {
         let source = root.join("conversations").join(format!("{TARGET}.db"));
         fs::create_dir_all(source.parent().unwrap()).unwrap();
         if provider == DESKTOP {
@@ -268,7 +270,6 @@ mod tests {
             &preview(home, &selected),
             CleanOptions {
                 cockpit: true,
-                rpc_cache,
                 ..Default::default()
             },
             |_| Ok(()),
@@ -287,7 +288,7 @@ mod tests {
             let (group, file) = fixture(home, ".gemini/antigravity");
             let root = group.root;
             let source = root.join("conversations").join(format!("{TARGET}.db"));
-            delete_target(home, &root, DESKTOP, false);
+            delete_target(home, &root, DESKTOP);
             let busy = replay_extras(home, &root, false, || Ok(false), || Ok(true)).unwrap();
             assert!(busy.cockpit_cleanup_pending && busy.warnings.is_empty());
             assert_eq!(count(&file), 2);
@@ -306,29 +307,25 @@ mod tests {
     }
 
     #[test]
-    fn rpc_retention_is_independent_of_cockpit_and_window_cleanup() {
-        for remove_rpc in [false, true] {
-            let tmp = tempfile::tempdir().unwrap();
-            let home = &tmp.path().canonicalize().unwrap();
-            let (group, file) = fixture(home, ".gemini/antigravity");
-            let rpc = group
-                .root
-                .join(RPC_CACHE)
-                .join(TARGET)
-                .join("manifest.json");
-            let state = home.join(APP_DATA).join("app_storage.json");
-            fs::create_dir_all(rpc.parent().unwrap()).unwrap();
-            fs::create_dir_all(state.parent().unwrap()).unwrap();
-            fs::write(&rpc, "{}").unwrap();
-            let layout = format!("antigravity-multi-conversation-layout-v3-{TARGET}");
-            fs::write(&state, json!({layout:"open"}).to_string()).unwrap();
-            delete_target(home, &group.root, DESKTOP, remove_rpc);
-            let done = replay_extras(home, &group.root, false, || Ok(false), || Ok(false)).unwrap();
-            assert!(done.warnings.is_empty() && !done.cockpit_cleanup_pending);
-            assert_eq!(rpc.exists(), !remove_rpc);
-            assert_eq!(count(&file), 1);
-            assert!(!fs::read_to_string(state).unwrap().contains(TARGET));
-        }
+    fn token_monitor_files_survive_cockpit_and_window_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = &tmp.path().canonicalize().unwrap();
+        let (group, file) = fixture(home, ".gemini/antigravity");
+        let dir = group.root.join(TOKEN_MONITOR_CACHE).join(TARGET);
+        let state = home.join(APP_DATA).join("app_storage.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(dir.join("manifest.json"), "{}").unwrap();
+        fs::write(dir.join("usage.jsonl"), "usage").unwrap();
+        let layout = format!("antigravity-multi-conversation-layout-v3-{TARGET}");
+        fs::write(&state, json!({layout:"open"}).to_string()).unwrap();
+        delete_target(home, &group.root, DESKTOP);
+        let done = replay_extras(home, &group.root, false, || Ok(false), || Ok(false)).unwrap();
+        assert!(done.warnings.is_empty() && !done.cockpit_cleanup_pending);
+        assert_eq!(fs::read(dir.join("manifest.json")).unwrap(), b"{}");
+        assert_eq!(fs::read(dir.join("usage.jsonl")).unwrap(), b"usage");
+        assert_eq!(count(&file), 1);
+        assert!(!fs::read_to_string(state).unwrap().contains(TARGET));
     }
 
     #[test]
@@ -336,7 +333,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = &tmp.path().canonicalize().unwrap();
         let root = home.join(".gemini/antigravity");
-        delete_target(home, &root, DESKTOP, false);
+        delete_target(home, &root, DESKTOP);
         let busy = replay_extras(home, &root, false, || Ok(false), || Ok(true)).unwrap();
         assert!(busy.warnings.is_empty() && busy.cockpit_cleanup_pending);
         let (_, file) = fixture(home, ".gemini/antigravity");
@@ -361,7 +358,7 @@ mod tests {
             fs::create_dir_all(placeholder.parent().unwrap()).unwrap();
             fs::write(&index, json!({"conversations":{TARGET:{}}}).to_string()).unwrap();
             fs::write(&placeholder, []).unwrap();
-            delete_target(home, root, T3, false);
+            delete_target(home, root, T3);
             assert!(!fs::read_to_string(&index).unwrap().contains(TARGET));
             assert!(placeholder.exists());
             if restored {

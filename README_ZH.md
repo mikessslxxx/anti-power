@@ -25,7 +25,7 @@
   <img src="docs/assets/screenshots/sessions-zh.png" alt="侧边栏中的 T3 Code 和 Magpie 入口, 以及 pulse-rss 请求调度子代理对 HTTP 429 的排查结论">
 </picture>
 
-*Anti-Power v5.7.0-beta.3 · macOS · pulse-rss 示例会话*
+*Anti-Power v5.7.0-rc.1 · macOS · pulse-rss 示例会话*
 
 ## 功能
 
@@ -50,7 +50,7 @@
 - **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
 
-测试版需手动安装. Anti-Power 在启动时及之后每 6 小时检查一次正式版更新, 后台下载并验证签名和版本, 退出时安装. 隐藏或最小化窗口会让应用继续运行. 可在 **关于** 中查看进度, 或选择 **更新并退出** / **立即更新并重启**.
+预发布版需手动安装. Anti-Power 在启动时及之后每 6 小时检查一次正式版更新, 后台下载并验证签名和版本, 退出时安装. 隐藏或最小化窗口会让应用继续运行. 可在 **关于** 中查看进度, 或选择 **更新并退出** / **立即更新并重启**.
 
 从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
 
@@ -99,18 +99,17 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-zh-dark.png">
-  <img src="docs/assets/screenshots/options-zh.png" width="216" alt="选项菜单中的浏览器缓存, CC Switch, 用量监控和 Cockpit Tools 清理均未勾选">
+  <img src="docs/assets/screenshots/options-zh.png" width="213" alt="会话清理选项和单独清理 Magpie 模型探测会话的入口">
 </picture>
 
-- **Antigravity App 浏览器缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个共用目录可能留有会话 ID; 应用会自动重建缓存, 下次启动稍慢.
-- **CC Switch 同步记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
-- **用量监控会话记录**: 无本地副本留存时 (包括 T3 Code 和 Magpie 中的副本), 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App/CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 以及 CLI 历史缓存标题和 Usage Monitor 1.6.4 的对应搜索条目 (含工作区路径和产物名), 保留用量和费用历史. 退出 Antigravity 客户端, 独立运行的用量监控及 macOS 上的 UsageMonitorBar 后点击 **刷新**, 可继续清理并补扫已删的 App 和 CLI 会话.
-- **Cockpit Tools 会话缓存**: 按来源清除 `~/.cockpit_tools/antigravity_token_usage` 或旧目录 `~/.antigravity_cockpit` 下 v6 SQLite 缓存中的会话 ID, 用量和标题 (支持默认 App/CLI 存储及 T3 Code 配置档), 保留账号配额历史和设置. 退出 Cockpit Tools 后点击 **刷新** 可重试.
-- **RPC 用量缓存**: 检测到缓存目录或已勾选时显示; 仅删除所选 App 和 CLI 会话及随删子代理在 `.token-monitor/rpc-cache/v1/<id>/` 下的 `manifest.json` 和 `usage.jsonl`.
+- **Antigravity App 网页缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个共用目录可能留有会话 ID; 应用会自动重建缓存, 下次启动稍慢.
+- **Usage Monitor 会话记录**: 无本地副本留存时 (包括 T3 Code 和 Magpie 中的副本), 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App/CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 以及 CLI 历史缓存标题和 Usage Monitor 1.6.4 的对应搜索条目 (含工作区路径和产物名), 保留用量和费用历史. 退出 Antigravity 客户端, 独立运行的 Usage Monitor 及 macOS 上的 UsageMonitorBar 后点击 **刷新**, 可继续清理. 勾选此项时, 刷新也会清理此前已删的 App 和 CLI 会话记录.
+- **CC Switch 会话记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
+- **Cockpit Tools 会话记录**: 按来源清除 `~/.cockpit_tools/antigravity_token_usage` 或旧目录 `~/.antigravity_cockpit` 下 v6 SQLite 缓存中的会话 ID, 用量和标题 (支持默认 App/CLI 存储及 T3 Code 配置档), 保留账号配额历史和设置. 退出 Cockpit Tools 后点击 **刷新** 可重试.
 
-Cockpit Tools 会根据本地会话重新统计用量; 即使未勾选缓存清理, 删除会话后重新扫描也可能使历史 Token 总量减少.
+Cockpit Tools 会根据本地会话重新统计用量; 即使未勾选此项, 删除会话后重新扫描也可能使历史 Token 总量减少.
 
-会话删除提交后, 即使临时目录仍有残留, 也会继续清理应用数据, CC Switch, 用量监控和 Cockpit Tools; 未完成项会列入结果并在后续扫描时重试 (macOS 和 Linux 上含当前用户拥有的只读临时目录及旧版本残留).
+会话删除提交后, 即使临时目录仍有残留, 也会继续清理应用数据, Usage Monitor, CC Switch 和 Cockpit Tools; 未完成项会列入结果并在后续扫描时重试 (macOS 和 Linux 上含当前用户拥有的只读临时目录及旧版本残留).
 
 删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
 
@@ -157,7 +156,7 @@ macOS 上如另装了 UsageMonitorBar, 卸载插件前请先运行 `node ~/.gemi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitor-zh-dark.png">
-  <img src="docs/assets/screenshots/monitor-zh.png" alt="用量监控页中 Usage Monitor 1.6.2 的更新跳转补丁按钮和已启用的 VS Code 状态栏监控">
+  <img src="docs/assets/screenshots/monitor-zh.png" alt="用量监控页中 Usage Monitor 1.6.4 的更新跳转补丁按钮和已启用的 VS Code 状态栏监控">
 </picture>
 
 macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用挂载**, 使用顶栏或输入框中的用量胶囊.

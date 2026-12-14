@@ -242,6 +242,20 @@ textarea {
   -webkit-user-select: text;
 }
 
+/* Collapse detail text smoothly while keeping it accessible */
+.layout-detail {
+  max-width: var(--detail-width, 9em);
+  white-space: nowrap;
+  overflow: hidden;
+  transition: max-width var(--transition-normal), margin var(--transition-normal), opacity var(--transition-fast);
+}
+
+.compact .layout-detail {
+  max-width: 0;
+  margin-inline-start: -5px;
+  opacity: 0;
+}
+
 /* Scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
@@ -338,8 +352,11 @@ input[type="checkbox"]:disabled {
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
-  ::after {
+  ::after,
+  ::backdrop {
     animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
   }
 }

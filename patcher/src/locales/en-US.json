@@ -3,31 +3,25 @@
         "error": {
             "unknown": "Unknown error"
         },
-        "title": "Anti-Power",
-        "version": "Version v{version}"
+        "title": "Anti-Power"
     },
     "aboutModal": {
         "busy": "You can update when the current task finishes.",
         "checkFailed": "Could not check for updates",
         "checkUpdate": "Check for updates",
         "checking": "Checking for updates...",
-        "copyright": "© 2026 Anti-Power · GPL-3.0 License",
-        "current": "Up to date",
-        "desc": "Manage local Antigravity App, CLI, and VS Code extension sessions",
+        "current": "No updates available",
         "download": "Download manually",
         "downloadFailed": "Download or signature check failed",
         "downloading": "Downloading update",
-        "idle": "Software updates",
         "installFailed": "Could not install the update",
         "installing": "Installing update...",
         "manualVersion": "v{version} available",
-        "onQuit": "The update installs when you quit Anti-Power. You can keep working until then.",
+        "onQuit": "Installs when you quit Anti-Power.",
         "quit": "Update and quit",
         "ready": "Update ready",
         "readyVersion": "v{version} downloaded and verified",
-        "repo": "GitHub",
-        "restart": "Update and restart",
-        "title": "About"
+        "restart": "Update and restart"
     },
     "logGuard": {
         "title": "Task log guard",
@@ -73,11 +67,30 @@
         "cancel": "Cancel",
         "cleanMagpieFailed": "Could not clean Magpie model probes: {error}",
         "cleanMagpieProbes": "Clean Magpie model probes",
-        "cleanOptions": "Clean on delete",
-        "confirmAppCache": "Also empty the Antigravity App's browser cache.",
-        "confirmCcSwitch": "Also clean sync records in CC Switch and its backups, keeping usage and cost history.",
-        "confirmCockpit": "Also clear matching Cockpit Tools session caches, keeping account quota history.",
-        "confirmRpc": "Also remove RPC usage files for selected sessions and their deleted subagents.",
+        "cleanOptions": "Also clear on delete",
+        "cleanup": {
+            "appCache": {
+                "label": "Web cache",
+                "hint": "Clear the app-wide web cache, which may contain session IDs. The app rebuilds it on the next launch.",
+                "confirm": "Also clear the entire Antigravity App web cache."
+            },
+            "usageMonitor": {
+                "label": "Session records",
+                "hint": "Clear titles, prompts, and search entries when no local copy remains. Usage and costs are kept.",
+                "refresh": "Refresh also clears Usage Monitor records for previously deleted App and CLI sessions.",
+                "confirm": "Also clear Usage Monitor titles, prompts, and search entries when no local copy remains, keeping usage and cost history."
+            },
+            "ccSwitch": {
+                "label": "Session records",
+                "hint": "Clear only the sync progress for selected and locally deleted sessions, including backups. Usage and costs are kept. CC Switch can stay open.",
+                "confirm": "Also clear session sync progress from CC Switch and its backups, keeping usage and cost history."
+            },
+            "cockpit": {
+                "label": "Session records",
+                "hint": "Clear cached usage and titles for deleted sessions by source. Account quota history is kept. Quit Cockpit Tools and click Refresh to retry.",
+                "confirm": "Also clear cached session IDs, titles, and usage in Cockpit Tools for each affected source, keeping account quota history."
+            }
+        },
         "confirmT3Indexes": "Quit T3 Code before clearing its indexes. Full sessions in T3 Code will be kept.",
         "confirmMagpieProbes": "Permanently delete {count} empty Magpie model probe from this store?\n{store}\n\nQuit Magpie and Antigravity clients first. This cannot be undone. | Permanently delete {count} empty Magpie model probes from this store?\n{store}\n\nQuit Magpie and Antigravity clients first. This cannot be undone.",
         "confirmMatchingIndexes": "Also clear {count} related index-only record in other sources. | Also clear {count} related index-only records in other sources.",
@@ -87,7 +100,6 @@
         "changedDeleteSkipped": "Skipped this batch because its deletion targets changed.",
         "confirmOrphanIndexes": "Also clear {count} leftover index entry with no local session files. | Also clear {count} leftover index entries with no local session files.",
         "confirmSubagents": "Also delete {count} nested subagent session. | Also delete {count} nested subagent sessions.",
-        "confirmUsageMonitor": "Also clear Usage Monitor titles, prompts, and search entries for sessions with no local copy left, keeping usage and cost history.",
         "confirmDelete": "Delete permanently",
         "confirmFailed": "Could not open the deletion confirmation: {error}",
         "copied": "Copied",
@@ -141,16 +153,6 @@
         "noMatches": "No sessions match your filters",
         "noMessages": "No messages available for this session",
         "noSessions": "No Antigravity sessions found",
-        "optionAppCache": "Antigravity App browser cache",
-        "optionAppCacheHint": "Empty Cache and Code Cache folders that may hold session IDs; rebuilt automatically, so the next launch is slightly slower",
-        "optionCcSwitch": "CC Switch sync records",
-        "optionCcSwitchHint": "Remove sync records from ~/.cc-switch and its backups for selected and locally removed sessions, keeping usage and cost history; CC Switch can stay open",
-        "optionUsageMonitor": "Usage Monitor session history",
-        "optionUsageMonitorHint": "Clear titles and prompts for sessions with no local copy left, keeping token counts and costs; select and click Refresh to clean up previously deleted sessions",
-        "optionCockpit": "Cockpit Tools session cache",
-        "optionCockpitHint": "Clear cached usage and titles for deleted sessions in this store, keeping account quota history; quit Cockpit Tools and click Refresh to retry",
-        "optionRpc": "RPC usage cache",
-        "optionRpcHint": "Remove local RPC usage files for selected App and CLI sessions",
         "orphanIndexesDeleted": "Also cleared {count} leftover index entry | Also cleared {count} leftover index entries",
         "skippedMatching": "Kept these related indexes because they contain session data or could not be verified:\n{records}",
         "orphanScanFailed": "Index scan incomplete: only verified matches will be cleared; leftover indexes are skipped.\n{error}",
@@ -189,8 +191,8 @@
             "agy": "CLI"
         },
         "feedbackLabel": "Session feedback",
-        "ccSwitchVerificationPending": "CC Switch sync records awaiting verification: quit CC Switch and any running Antigravity clients, then click Refresh",
-        "cockpitCleanupPending": "Cockpit Tools cache cleanup pending: quit Cockpit Tools and related clients, then click Refresh",
+        "ccSwitchVerificationPending": "CC Switch session records awaiting verification: quit CC Switch and any running Antigravity clients, then click Refresh",
+        "cockpitCleanupPending": "Cockpit Tools cleanup pending: quit Cockpit Tools and related clients, then click Refresh",
         "usageMonitorCleanupPending": "Usage Monitor cleanup pending: quit standalone Usage Monitor and all Antigravity clients, then click Refresh",
         "usageMonitorCleanupPendingMac": "Usage Monitor cleanup pending: quit UsageMonitorBar, standalone Usage Monitor, and all Antigravity clients, then click Refresh",
         "recoveryPending": "Some stores could not be fully scanned or cleaned:",

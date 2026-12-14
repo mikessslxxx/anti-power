@@ -3,7 +3,7 @@ use super::antigravity_clean::{
 };
 use super::antigravity_store::{
     checked_file, checked_path, conversation_path, locate, valid_id, DESKTOP, INDEX_DB, MAGPIE,
-    METADATA, RPC_CACHE, T3,
+    METADATA, T3, TOKEN_MONITOR_CACHE,
 };
 use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
 use super::subagents::AgentMetadata;
@@ -461,28 +461,36 @@ pub(super) fn cached_index(root: &Path) -> ScanResult<CachedIndex> {
     })
 }
 
-pub(super) fn rpc_files(root: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for name in ["manifest.json", "usage.jsonl"] {
-        if let Some(path) = checked_file(root, &format!("{RPC_CACHE}/{id}/{name}"))? {
-            files.push(path);
+// Match UUIDs case-insensitively but open each cache by its actual directory name
+pub(super) fn token_cache_ids(
+    root: &Path,
+    selected: Option<&HashSet<String>>,
+) -> io::Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    let Some(dir) = checked_path(root, Path::new(TOKEN_MONITOR_CACHE))? else {
+        return Ok(ids);
+    };
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let id = name.to_string_lossy();
+        let key = id.to_ascii_lowercase();
+        if !valid_id(&id) || selected.is_some_and(|keys| !keys.contains(&key)) {
+            continue;
         }
-    }
-    Ok(files)
-}
-
-// Retained RPC files protect indexes but do not mean a deleted session was restored
-pub(super) fn index_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
-    let mut ids = session_artifact_ids(root, false)?;
-    if let Some(dir) = checked_path(root, Path::new(RPC_CACHE))? {
-        for entry in fs::read_dir(dir)? {
-            let name = entry?.file_name();
-            let id = name.to_string_lossy();
-            if valid_id(&id) && !rpc_files(root, &id)?.is_empty() {
-                ids.insert(id.to_ascii_lowercase());
+        for file in ["manifest.json", "usage.jsonl"] {
+            if checked_file(root, &format!("{TOKEN_MONITOR_CACHE}/{id}/{file}"))?.is_some() {
+                ids.insert(key);
+                break;
             }
         }
     }
+    Ok(ids)
+}
+
+// Token Monitor files protect indexes but do not count as restored sessions
+pub(super) fn index_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
+    let mut ids = session_artifact_ids(root, false)?;
+    ids.extend(token_cache_ids(root, None)?);
     Ok(ids)
 }
 

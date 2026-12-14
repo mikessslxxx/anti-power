@@ -3,31 +3,25 @@
         "error": {
             "unknown": "未知错误"
         },
-        "title": "Anti-Power",
-        "version": "版本 v{version}"
+        "title": "Anti-Power"
     },
     "aboutModal": {
         "busy": "当前操作完成后即可更新",
         "checkFailed": "无法检查更新",
         "checkUpdate": "检查更新",
         "checking": "正在检查更新…",
-        "copyright": "© 2026 Anti-Power · GPL-3.0 License",
-        "current": "已是最新版本",
-        "desc": "管理 Antigravity App、CLI 和 VS Code 扩展的本地会话",
+        "current": "暂无可用更新",
         "download": "手动下载",
         "downloadFailed": "下载或签名验证失败",
         "downloading": "正在下载更新",
-        "idle": "软件更新",
         "installFailed": "更新未安装，请重试",
         "installing": "正在安装更新…",
         "manualVersion": "发现新版本 v{version}",
-        "onQuit": "退出 Anti-Power 时自动安装，下次打开生效",
+        "onQuit": "退出时自动安装",
         "quit": "更新并退出",
         "ready": "更新就绪",
         "readyVersion": "v{version} 已下载并验证",
-        "repo": "GitHub 仓库",
-        "restart": "立即更新并重启",
-        "title": "关于"
+        "restart": "立即更新并重启"
     },
     "logGuard": {
         "title": "任务日志防护",
@@ -74,10 +68,29 @@
         "cleanMagpieFailed": "无法清理 Magpie 模型探测会话：{error}",
         "cleanMagpieProbes": "清理 Magpie 模型探测会话",
         "cleanOptions": "删除时一并清理",
-        "confirmAppCache": "同时清空 Antigravity App 浏览器缓存",
-        "confirmCcSwitch": "同时清理 CC Switch 及其备份中的同步记录，保留用量和费用",
-        "confirmCockpit": "同时清理 Cockpit Tools 中对应来源的会话缓存，保留账号配额历史",
-        "confirmRpc": "同时清理所选会话及随删子代理的 RPC 用量文件",
+        "cleanup": {
+            "appCache": {
+                "label": "网页缓存",
+                "hint": "清空整个应用的网页缓存，可能包含会话 ID；下次启动会自动重建",
+                "confirm": "同时清空 Antigravity App 的全部网页缓存"
+            },
+            "usageMonitor": {
+                "label": "会话记录",
+                "hint": "清理已无本地副本的会话标题、提问和搜索记录，保留用量和费用",
+                "refresh": "点击「刷新」也会清理 Usage Monitor 中此前已删的 App 和 CLI 会话记录",
+                "confirm": "同时清理 Usage Monitor 中已无本地副本的会话标题、提问和搜索记录，保留用量和费用"
+            },
+            "ccSwitch": {
+                "label": "会话记录",
+                "hint": "仅清理主库和备份中所选及本地已删会话的同步进度，保留用量和费用；无需退出 CC Switch",
+                "confirm": "同时清理 CC Switch 主库和备份中的会话同步进度，保留用量和费用"
+            },
+            "cockpit": {
+                "label": "会话记录",
+                "hint": "按来源清理已删会话的用量缓存和标题，保留账号配额历史；退出 Cockpit Tools 后点击「刷新」可重试",
+                "confirm": "同时按来源清理 Cockpit Tools 中缓存的会话 ID、标题和用量，保留账号配额历史"
+            }
+        },
         "confirmT3Indexes": "请先退出 T3 Code；清理其索引时会保留该来源的完整会话",
         "confirmMagpieProbes": "要从以下目录永久删除 {count} 条 Magpie 空模型探测会话吗？\n{store}\n\n请先退出 Magpie 和 Antigravity 客户端，此操作无法撤销！",
         "confirmMatchingIndexes": "同时清理其他来源中的 {count} 条关联索引记录",
@@ -87,7 +100,6 @@
         "changedDeleteSkipped": "删除范围已变化，已跳过这批记录",
         "confirmOrphanIndexes": "同时清理 {count} 条本地无会话文件的历史残留索引",
         "confirmSubagents": "同时删除所选会话下的 {count} 个子代理会话",
-        "confirmUsageMonitor": "同时清除用量监控中已无本地副本的会话标题、提问和搜索条目，保留用量和费用",
         "confirmDelete": "永久删除",
         "confirmFailed": "无法打开删除确认框：{error}",
         "copied": "已复制",
@@ -141,16 +153,6 @@
         "noMatches": "没有符合筛选条件的会话",
         "noMessages": "此会话没有可查看的消息",
         "noSessions": "未找到 Antigravity 会话",
-        "optionAppCache": "Antigravity App 浏览器缓存",
-        "optionAppCacheHint": "清空可能留有会话 ID 的 Cache 和 Code Cache 目录；缓存会自动重建，下次启动稍慢",
-        "optionCcSwitch": "CC Switch 同步记录",
-        "optionCcSwitchHint": "清理 ~/.cc-switch 主库与备份中所选及已无本地残留会话的同步记录，保留用量和费用；CC Switch 可保持运行",
-        "optionUsageMonitor": "用量监控会话记录",
-        "optionUsageMonitorHint": "清除无本地副本会话的标题与提问，保留用量和费用；勾选后点击「刷新」可补扫已删会话",
-        "optionCockpit": "Cockpit Tools 会话缓存",
-        "optionCockpitHint": "按来源清除已删会话的用量缓存和标题，保留账号配额历史；退出 Cockpit Tools 后点击「刷新」可重试",
-        "optionRpc": "RPC 用量缓存",
-        "optionRpcHint": "清理所选 App 和 CLI 会话的本地 RPC 用量文件",
         "orphanIndexesDeleted": "另已清理 {count} 条历史残留索引",
         "skippedMatching": "以下关联索引含有会话数据或无法核实，本次保留：\n{records}",
         "orphanScanFailed": "索引扫描不完整，仅清理已核实的匹配记录，跳过历史残留索引\n{error}",
@@ -189,10 +191,10 @@
             "agy": "CLI"
         },
         "feedbackLabel": "会话操作反馈",
-        "ccSwitchVerificationPending": "CC Switch 同步记录待复查：退出 CC Switch 和 Antigravity 客户端后点击「刷新」",
-        "cockpitCleanupPending": "Cockpit Tools 缓存待清理：退出 Cockpit Tools 和相关客户端后点击「刷新」",
-        "usageMonitorCleanupPending": "用量监控待清理：退出独立运行的用量监控和所有 Antigravity 客户端后点击「刷新」",
-        "usageMonitorCleanupPendingMac": "用量监控待清理：退出菜单栏应用 UsageMonitorBar、独立运行的用量监控和所有 Antigravity 客户端后点击「刷新」",
+        "ccSwitchVerificationPending": "CC Switch 会话记录待复查：退出 CC Switch 和 Antigravity 客户端后点击「刷新」",
+        "cockpitCleanupPending": "Cockpit Tools 待清理：退出 Cockpit Tools 和相关客户端后点击「刷新」",
+        "usageMonitorCleanupPending": "Usage Monitor 待清理：退出独立运行的 Usage Monitor 和所有 Antigravity 客户端后点击「刷新」",
+        "usageMonitorCleanupPendingMac": "Usage Monitor 待清理：退出菜单栏应用 UsageMonitorBar、独立运行的 Usage Monitor 和所有 Antigravity 客户端后点击「刷新」",
         "recoveryPending": "部分存储的扫描或清理未完成：",
         "refresh": "刷新",
         "roles": {

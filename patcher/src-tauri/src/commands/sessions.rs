@@ -61,7 +61,6 @@ pub struct SessionList {
     pub sessions: Vec<SessionMeta>,
     pub external_apps: Vec<&'static str>,
     pub magpie_store_available: bool,
-    pub rpc_cache_available: bool,
     pub orphan_hubs: Vec<OrphanHub>,
     pub orphan_hub_stop_supported: bool,
     #[serde(flatten)]
@@ -91,8 +90,6 @@ pub struct CleanOptions {
     pub app_cache: bool,
     /// Clear matching Cockpit Tools v6 cache entries
     pub cockpit: bool,
-    /// Remove local RPC usage files for selected sessions
-    pub rpc_cache: bool,
 }
 
 /// Per-session deletion errors in order, plus post-commit cleanup warnings
@@ -153,21 +150,11 @@ fn list_sessions(
 ) -> SessionList {
     let mut sessions = Vec::new();
     let mut recovery = RecoveryStatus::default();
-    let mut rpc_cache_available = false;
     for provider in [DESKTOP, CLI, T3] {
         match listing_roots(home, provider, &mut recovery.warnings) {
             Ok(roots) => {
                 antigravity_clean::recover_pending(home, &roots, &mut recovery);
-                if provider != T3 {
-                    rpc_cache_available |= roots.iter().any(|root| {
-                        antigravity_scan::checked_root(home, root).is_ok()
-                            && super::antigravity_store::checked_path(
-                                root,
-                                Path::new(super::antigravity_store::RPC_CACHE),
-                            )
-                            .is_ok_and(|path| path.is_some_and(|dir| dir.is_dir()))
-                    });
-                } else if !external_apps.contains(&T3) {
+                if provider == T3 && !external_apps.contains(&T3) {
                     continue;
                 }
                 sessions.extend(antigravity_scan::scan_roots(
@@ -209,7 +196,6 @@ fn list_sessions(
         sessions,
         external_apps,
         magpie_store_available,
-        rpc_cache_available,
         orphan_hubs: orphan_hubs::find(home),
         orphan_hub_stop_supported: orphan_hubs::stop_supported(),
         recovery,
@@ -361,7 +347,6 @@ mod tests {
             sessions: Vec::new(),
             external_apps: vec![MAGPIE],
             magpie_store_available: true,
-            rpc_cache_available: false,
             orphan_hubs: Vec::new(),
             orphan_hub_stop_supported: false,
             recovery: RecoveryStatus::default(),

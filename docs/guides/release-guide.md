@@ -26,6 +26,10 @@
 git show :docs/assets/screenshots/sessions-zh.png | pngcheck -v
 ```
 
+## 应用图标
+
+更新图标时, 从 [icon.html](../../icon.html) 导出默认版和 macOS 版: 默认版用于前端, README 及 `tauri icon` 批量生成; macOS 版 (1024 px 画布含 824 px 底板) 需在批量生成后单独替换带留白的 `patcher/src-tauri/icons/icon.icns`.
+
 ## 发布流程
 
 1. 按上表同步版本号, 在 `release-notes.md` 写好发布说明.

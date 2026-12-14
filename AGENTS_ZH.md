@@ -23,7 +23,7 @@ Anti-Power 管理 Usage Monitor 和任务日志防护. 日志检测保持只读;
   - `cockpit_cache.rs`: 按来源清理 Cockpit Tools v6 缓存并校验元数据
   - `cc_switch.rs`: CC Switch 同步记录清理
   - `usage_monitor.rs`: Usage Monitor 迁移附件保护与会话记录清理
-  - `cleanup_extras.rs`: Antigravity App 窗口状态, 浏览器缓存和用量账本清理
+  - `cleanup_extras.rs`: Antigravity App 窗口状态, 网页缓存和用量账本清理
   - `usage_ledger.rs`: 将已删除会话折入 Anti-Power Usage 的匿名合计
   - `client_versions.rs`: 读取 App, CLI 和 VS Code 扩展版本, 检测 T3 Code 和 Magpie 是否已安装
   - `plugin_install.rs`: 下载, 安装和卸载 Usage Monitor, 以及 macOS 挂载启动器
@@ -57,7 +57,7 @@ Magpie 清理使用 README 所述独立 `antigravity-cli/` 存储, 共用 CLI �
 - 先把待删文件移入 `.anti-power-clean-*`, 并在索引事务中记录提交. 清理中断后, 还原尚未提交的文件, 完成已提交的清理. 扫描时恢复失败只给出警告, 仍然列出会话.
 - 每轮按存储目录单遍清理 (一次事务, 一次全文索引重建, 一次 `VACUUM`); 清理 App 和 CLI 会话时, 整批失败则逐条重试 (存储级错误除外).
 - 可读取和导出 T3 Code (`~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp`) 和 Magpie 会话. 仅在 T3 Code 退出且事务内确认无会话数据后, 清理所选或同 ID 关联的 T3 Code 索引.
-- 勾选相应选项后, RPC 文件随会话一起暂存; Cockpit Tools 退出后按收据重试缓存清理, 保留已恢复的会话.
+- Cockpit Tools 退出后按收据重试缓存清理, 保留已恢复的会话.
 - Magpie 清理还须退出 Magpie, 并在事务内复核待删会话, 任一不符即中止整批清理.
 - 所选会话删除成功后, 清理其他来源的同 ID 仅索引记录及确认框列出的历史残留索引 (提交前跨已知本地来源复核会话文件, 迁移归档, 保护标记, 以及历史残留索引的提示词历史).
 - 摘要索引格式无法识别时直接失败, 不做任何修改.

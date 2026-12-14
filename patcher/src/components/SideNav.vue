@@ -32,7 +32,10 @@ const view = defineModel<View | SessionSource>({ required: true });
             <path d="M7 7.5h6M7 10h3.5" />
           </svg>
           <span class="nav-label">{{ $t('nav.sessions') }}</span>
-          <span v-if="sessionCount !== undefined" class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ sessionCount }}</span>
+          <template v-if="sessionCount !== undefined">
+            <span class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ sessionCount }}</span>
+            <span class="nav-badge nav-caption" aria-hidden="true" :title="$t('nav.sessionTotalHint')">{{ sessionCount }}</span>
+          </template>
         </button>
         <ul v-if="sources.length" class="nav-sources">
           <li v-for="{ id, count } in sources" :key="id">
@@ -53,6 +56,7 @@ const view = defineModel<View | SessionSource>({ required: true });
               </svg>
               <span class="nav-label">{{ $t('sessionViewer.providers.' + id) }}</span>
               <span class="nav-badge" :title="$t('nav.sessionTotalHint')">{{ count }}</span>
+              <span class="nav-caption" aria-hidden="true">{{ $t('sessionViewer.providers.' + id) }}</span>
             </button>
           </li>
         </ul>
@@ -103,13 +107,18 @@ const view = defineModel<View | SessionSource>({ required: true });
     </ul>
 
     <div class="nav-footer">
-      <button class="nav-item" :title="$t(updateReady ? 'aboutModal.ready' : 'titleBar.about')" @click="$emit('openAbout')">
+      <button
+        class="nav-item"
+        :aria-label="updateReady ? $t('titleBar.about') + ' · ' + $t('aboutModal.ready') : $t('titleBar.about')"
+        :title="$t(updateReady ? 'aboutModal.ready' : 'titleBar.about')"
+        @click="$emit('openAbout')"
+      >
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="6.75" />
           <path d="M10 13.25V9.5M10 6.75h.01" />
         </svg>
         <span class="nav-label">{{ $t('titleBar.about') }}</span>
-        <span v-if="updateReady" class="nav-update">{{ $t('aboutModal.ready') }}</span>
+        <span v-if="updateReady" class="nav-dot on"></span>
       </button>
     </div>
   </nav>
@@ -120,9 +129,11 @@ const view = defineModel<View | SessionSource>({ required: true });
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  width: 188px;
+  width: 174px;
+  overflow: hidden;
+  transition: width var(--transition-normal), padding var(--transition-normal);
   flex-shrink: 0;
-  padding: 14px 10px;
+  padding: 14px 8px;
   background: var(--ag-glass);
   border-right: 1px solid var(--ag-titlebar-border);
   backdrop-filter: blur(16px) saturate(160%);
@@ -139,7 +150,7 @@ const view = defineModel<View | SessionSource>({ required: true });
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   height: 36px;
   padding: 0 10px;
@@ -149,10 +160,12 @@ const view = defineModel<View | SessionSource>({ required: true });
   color: var(--ag-text-secondary);
   text-align: left;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast),
+    padding var(--transition-normal), height var(--transition-normal), gap var(--transition-normal);
 }
 
 .nav-item svg {
+  transition: transform var(--transition-normal);
   width: 18px;
   height: 18px;
   flex-shrink: 0;
@@ -175,6 +188,7 @@ const view = defineModel<View | SessionSource>({ required: true });
 
 .nav-sources {
   margin: 3px 0 7px 19px;
+  transition: margin var(--transition-normal), padding var(--transition-normal);
   padding-left: 7px;
   border-left: 1px solid var(--ag-border-hover);
 }
@@ -201,11 +215,16 @@ const view = defineModel<View | SessionSource>({ required: true });
   color: var(--ag-accent);
 }
 
+.nav-label,
+.nav-badge:not(.nav-caption) {
+  overflow: hidden;
+  transition: opacity var(--transition-fast) 45ms, min-width var(--transition-normal);
+}
+
 .nav-label {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
 }
 
@@ -227,12 +246,14 @@ const view = defineModel<View | SessionSource>({ required: true });
 }
 
 .nav-dot {
+  flex-shrink: 0;
   width: 7px;
   height: 7px;
-  margin-right: 4px;
+  margin-left: -2px;
   border-radius: 50%;
   background: var(--ag-text-muted);
   opacity: 0.6;
+  transition: transform var(--transition-normal);
 }
 
 .nav-dot.on {
@@ -250,78 +271,79 @@ const view = defineModel<View | SessionSource>({ required: true });
   border-top: 1px solid var(--ag-border);
 }
 
-.nav-update {
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  font-size: 11px;
-  background: var(--ag-success-subtle);
-  color: var(--ag-success);
+/* Keep icons on the same track as the sidebar contracts */
+.compact .side-nav {
+  width: 60px;
+  padding-inline: 5px;
 }
 
-/* Collapse to an icon rail on narrow windows */
-@media (max-width: 880px) {
-  .nav-update {
-    position: absolute;
-    top: 7px;
-    right: 8px;
-    width: 7px;
-    height: 7px;
-    padding: 0;
-    overflow: hidden;
-    background: var(--ag-success);
-  }
+.compact .nav-sources {
+  margin: 2px 0 6px;
+  padding: 0 0 6px;
+  border-left: none;
+  border-bottom: 1px solid var(--ag-border);
+}
 
-  .side-nav {
-    width: 58px;
-    padding-inline: 5px;
-  }
+.compact .nav-item {
+  gap: 0;
+  padding: 0 0 0 15.5px;
+}
 
-  .nav-sources {
-    margin: 2px 0 6px;
-    padding: 0 0 6px;
-    border-left: none;
-    border-bottom: 1px solid var(--ag-border);
-  }
+.compact .nav-item:has(.nav-badge) {
+  height: 46px;
+}
 
-  .nav-item,
-  .nav-sources .nav-item {
-    justify-content: center;
-    padding: 0;
-  }
+.compact .nav-item:has(.nav-badge) svg {
+  transform: translateY(-9px);
+}
 
-  .nav-item:has(.nav-badge) {
-    flex-direction: column;
-    height: 46px;
-    gap: 2px;
-  }
+.compact .nav-sources .nav-item {
+  padding-left: 16.5px;
+}
 
-  .nav-list > li > button .nav-label,
-  .nav-footer .nav-label,
-  .nav-sources .nav-badge {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
+.compact .nav-label,
+.compact .nav-badge:not(.nav-caption) {
+  min-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 45ms ease-out, min-width var(--transition-normal);
+}
 
-  .nav-sources .nav-label {
-    flex: none;
-    font-size: 10px;
-  }
+/* Crossfade the two positions without moving text through the icon */
+.nav-caption {
+  position: absolute;
+  bottom: 5px;
+  left: 50%;
+  transform: translate(-50%, 16px);
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--transition-normal), opacity 45ms ease-out;
+}
 
-  .nav-badge {
-    min-width: 0;
-    padding: 0 4px;
-    font-size: 9px;
-    line-height: 14px;
-  }
+.compact .nav-caption {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  pointer-events: auto;
+  transition: transform var(--transition-normal), opacity var(--transition-fast) 45ms;
+}
 
-  .nav-dot {
-    position: absolute;
-    top: 7px;
-    right: 8px;
-    margin: 0;
-  }
+.nav-sources .nav-caption {
+  font-size: 10px;
+  text-overflow: ellipsis;
+}
+
+.nav-badge.nav-caption {
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 9px;
+  line-height: 14px;
+}
+
+.compact .nav-dot {
+  transform: translate(-8px, -7.5px);
 }
 </style>

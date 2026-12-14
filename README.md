@@ -25,7 +25,7 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
   <img src="docs/assets/screenshots/sessions-en.png" alt="T3 Code and Magpie in the sidebar and the Scheduler subagent's HTTP 429 diagnosis in pulse-rss">
 </picture>
 
-*Anti-Power v5.7.0-beta.3 · macOS · pulse-rss example sessions*
+*Anti-Power v5.7.0-rc.1 · macOS · pulse-rss example sessions*
 
 ## Features
 
@@ -50,7 +50,7 @@ Download an installer from [Releases](https://github.com/mikessslxxx/anti-power/
 - **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc signed; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
 
-Install beta releases manually. Anti-Power checks for stable releases at startup and every six hours. It downloads updates in the background, verifies the signature and version, and installs on quit. Hiding or minimizing the window keeps the app running. Open **About** to track the download and choose **Update and quit** or **Update and restart**.
+Install prereleases manually. Anti-Power checks for stable releases at startup and every six hours. It downloads updates in the background, verifies the signature and version, and installs on quit. Hiding or minimizing the window keeps the app running. Open **About** to track the download and choose **Update and quit** or **Update and restart**.
 
 Running from source requires Node.js 22.12+ and Rust 1.95+:
 
@@ -99,18 +99,17 @@ In the toolbar's **Options** menu, choose extra data to remove on deletion (all 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-en-dark.png">
-  <img src="docs/assets/screenshots/options-en.png" width="238" alt="Options menu with browser cache, CC Switch, Usage Monitor, and Cockpit Tools cleanup unchecked">
+  <img src="docs/assets/screenshots/options-en.png" width="252" alt="Session cleanup options and a separate action for Magpie model probes">
 </picture>
 
-- **Antigravity App browser cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. These shared folders may hold session IDs; the app rebuilds them, so the next launch is a little slower.
-- **CC Switch sync records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
-- **Usage Monitor session history**: once no local copy remains (including in T3 Code or Magpie), clears titles, prompts, CLI history titles, and Usage Monitor 1.6.4 search entries (workspace paths and artifact names) from the SQLite ledger, JSON migration backup, and legacy cache for deleted App/CLI and selected VS Code extension sessions (with nested agents), keeping usage and cost history. Quit Antigravity clients, standalone Usage Monitor, and UsageMonitorBar on macOS, then click **Refresh** to finish cleanup and sweep previously deleted App and CLI sessions.
-- **Cockpit Tools session cache**: clears IDs, usage, and titles by store from the v6 SQLite cache under `~/.cockpit_tools/antigravity_token_usage` or legacy `~/.antigravity_cockpit` (default App/CLI stores and T3 Code profiles), keeping account quota history and settings. Quit Cockpit Tools and click **Refresh** to retry.
-- **RPC usage cache**: shown when the cache directory exists or the option is enabled; removes only `manifest.json` and `usage.jsonl` in `.token-monitor/rpc-cache/v1/<id>/` for selected App and CLI sessions and their deleted subagents.
+- **Antigravity App web cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. These shared folders may hold session IDs; the app rebuilds them, so the next launch is a little slower.
+- **Usage Monitor session records**: once no local copy remains (including in T3 Code or Magpie), clears titles, prompts, CLI history titles, and Usage Monitor 1.6.4 search entries (workspace paths and artifact names) from the SQLite ledger, JSON migration backup, and legacy cache for deleted App/CLI and selected VS Code extension sessions (with nested agents), keeping usage and cost history. Quit Antigravity clients, standalone Usage Monitor, and UsageMonitorBar on macOS, then click **Refresh** to finish cleanup. With this option selected, refreshing also clears records of previously deleted App and CLI sessions.
+- **CC Switch session records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
+- **Cockpit Tools session records**: clears IDs, usage, and titles by store from the v6 SQLite cache under `~/.cockpit_tools/antigravity_token_usage` or legacy `~/.antigravity_cockpit` (default App/CLI stores and T3 Code profiles), keeping account quota history and settings. Quit Cockpit Tools and click **Refresh** to retry.
 
-Cockpit Tools recalculates usage from local sessions, so deleting a session can lower past token totals after a rescan even with cache cleanup off.
+Cockpit Tools recalculates usage from local sessions, so deleting a session can lower past token totals after a rescan even with this option off.
 
-Once deletion commits, cleanup continues for app data, CC Switch, Usage Monitor, and Cockpit Tools even if a temporary folder remains; later scans retry reported failures (including user-owned read-only temporary folders from earlier releases on macOS and Linux).
+Once deletion commits, cleanup continues for app data, Usage Monitor, CC Switch, and Cockpit Tools even if a temporary folder remains; later scans retry reported failures (including user-owned read-only temporary folders from earlier releases on macOS and Linux).
 
 Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. When blocked, Anti-Power reports the blocking process names and PIDs. Deletion cannot be undone.
 
@@ -157,7 +156,7 @@ Installation adds two Anti-Power buttons to the official plugin. The panel heade
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitor-en-dark.png">
-  <img src="docs/assets/screenshots/monitor-en.png" alt="Usage Monitor 1.6.2 with the Update navigation patch button and VS Code status bar monitoring enabled">
+  <img src="docs/assets/screenshots/monitor-en.png" alt="Usage Monitor 1.6.4 with the Update navigation patch button and VS Code status bar monitoring enabled">
 </picture>
 
 On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to use the top bar or composer overlay.

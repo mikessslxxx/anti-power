@@ -13,11 +13,11 @@
             :aria-label="$t('sessionViewer.searchLabel')"
             :disabled="deletionPending"
             @input="editFilters"
-            @keydown.esc="clearSearch"
+            @keydown.esc="!menuOpen && !$event.isComposing && clearSearch()"
           />
           <button v-if="searchQuery" class="sv-clear-search" :disabled="deletionPending" :aria-label="$t('sessionViewer.clearSearch')" @click="clearSearch">×</button>
         </div>
-        <div ref="menuRoot" class="sv-menu" @keydown.esc="closeMenu(true)">
+        <div ref="menuRoot" class="sv-menu">
           <button ref="menuButton" class="sv-btn" :aria-expanded="menuOpen" aria-controls="sv-options-menu" @click="menuOpen = !menuOpen">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.75h6.5M12.25 4.75h1M2.75 11.25h1M6.75 11.25h6.5" /><circle cx="10.75" cy="4.75" r="1.5" /><circle cx="5.25" cy="11.25" r="1.5" /></svg>
             <span>{{ $t('sessionViewer.options') }}</span>
@@ -29,26 +29,18 @@
               <span>{{ $t('sessionViewer.hideIndexOnly') }}</span>
             </label>
             <div class="sv-menu-heading">{{ $t('sessionViewer.cleanOptions') }}</div>
-            <label class="sv-menu-item" :title="$t('sessionViewer.optionAppCacheHint')">
-              <input v-model="cleanOptions.appCache" type="checkbox" :disabled="actionsBusy" />
-              <span>{{ $t('sessionViewer.optionAppCache') }}</span>
+            <label
+              v-for="{ key, name } in cleanupItems" :key="key"
+              class="sv-menu-item" :title="$t('sessionViewer.cleanup.' + key + '.hint')"
+            >
+              <input v-model="cleanOptions[key]" type="checkbox" :disabled="actionsBusy"
+                :aria-describedby="key === 'usageMonitor' && cleanOptions.usageMonitor ? 'sv-refresh-hint' : undefined" />
+              <span>{{ name }}</span>
+              <span class="sv-menu-detail">{{ $t('sessionViewer.cleanup.' + key + '.label') }}</span>
             </label>
-            <label class="sv-menu-item" :title="$t('sessionViewer.optionCcSwitchHint')">
-              <input v-model="cleanOptions.ccSwitch" type="checkbox" :disabled="actionsBusy" />
-              <span>{{ $t('sessionViewer.optionCcSwitch') }}</span>
-            </label>
-            <label class="sv-menu-item" :title="$t('sessionViewer.optionUsageMonitorHint')">
-              <input v-model="cleanOptions.usageMonitor" type="checkbox" :disabled="actionsBusy" />
-              <span>{{ $t('sessionViewer.optionUsageMonitor') }}</span>
-            </label>
-            <label class="sv-menu-item" :title="$t('sessionViewer.optionCockpitHint')">
-              <input v-model="cleanOptions.cockpit" type="checkbox" :disabled="actionsBusy" />
-              <span>{{ $t('sessionViewer.optionCockpit') }}</span>
-            </label>
-            <label v-if="rpcCacheAvailable || cleanOptions.rpcCache" class="sv-menu-item" :title="$t('sessionViewer.optionRpcHint')">
-              <input v-model="cleanOptions.rpcCache" type="checkbox" :disabled="actionsBusy" />
-              <span>{{ $t('sessionViewer.optionRpc') }}</span>
-            </label>
+            <p v-if="cleanOptions.usageMonitor" id="sv-refresh-hint">
+              {{ $t('sessionViewer.cleanup.usageMonitor.refresh') }}
+            </p>
             <template v-if="magpieStoreAvailable">
               <div class="sv-menu-divider"></div>
               <button class="sv-menu-item sv-menu-action" :disabled="actionsBusy" @click="closeMenu(true); cleanMagpieProbes()">
@@ -74,7 +66,7 @@
       >
         <input v-model="filterOrigin" class="sv-sr-only" type="radio" :value="option.value" :disabled="deletionPending" @change="editFilters" />
         <span>{{ option.label }}</span>
-        <span v-if="option.version" class="sv-tab-version">{{ option.version }}</span>
+        <span v-if="option.version" class="sv-tab-version layout-detail">{{ option.version }}</span>
         <span class="sv-tab-count">{{ option.count }}</span>
       </label>
     </div>
@@ -189,7 +181,11 @@
     <div class="sv-body">
       <div class="sv-card sv-list-pane" :aria-busy="isScanning">
         <div class="sv-list-meta">
-          <span class="sv-count">{{ $t('sessionViewer.sessionCount', { count: filteredSessions.length }) }}</span>
+          <span v-if="isDeleting || isExporting" class="sv-count" role="status">
+            <span class="sv-spinner" aria-hidden="true"></span>
+            {{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.exporting') }}
+          </span>
+          <span v-else class="sv-count">{{ $t('sessionViewer.sessionCount', { count: filteredSessions.length }) }}</span>
           <label v-if="filteredSessions.length" class="sv-select-all">
             <input type="checkbox" :checked="isAllChecked" :disabled="actionsBusy" @change="toggleAllChecked" />
             <span>{{ $t('sessionViewer.selectAll') }}</span>
@@ -282,7 +278,7 @@
                       :key="sessionKey(member.row)"
                       class="sv-item sv-child"
                       :class="rowClass(member.row)"
-                      :style="{ '--depth': member.depth - 1 }"
+                      :style="{ '--depth': Math.min(member.depth - 1, 3) }"
                     >
                       <input
                         type="checkbox"
@@ -347,8 +343,16 @@
                 :index-only="!canBatchExport"
                 @choose="batchExport"
               />
-              <button v-if="deletableRows.length" class="sv-danger-btn solid" :disabled="actionsBusy" :aria-label="$t('sessionViewer.batchDelete')" @click="batchDelete">
-                {{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteShort') }}
+              <button
+                v-if="deletableRows.length"
+                class="sv-danger-btn solid"
+                :disabled="actionsBusy"
+                :title="$t('sessionViewer.batchDelete')"
+                :aria-label="$t('sessionViewer.batchDelete')"
+                @click="batchDelete"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.06.8.72 1.4 1.5 1.4h3.3c.78 0 1.44-.6 1.5-1.4l.6-8.6" /></svg>
+                <span class="layout-detail">{{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteShort') }}</span>
               </button>
             </template>
           </div>
@@ -417,7 +421,7 @@
                   @click="deleteSelectedSession"
                 >
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.06.8.72 1.4 1.5 1.4h3.3c.78 0 1.44-.6 1.5-1.4l.6-8.6" /></svg>
-                  <span class="sv-btn-label">{{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteSession') }}</span>
+                  <span class="layout-detail">{{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteSession') }}</span>
                 </button>
               </div>
             </div>
@@ -525,7 +529,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, triggerRef, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { ExternalApp, SessionSource, SessionTarget } from '../navigation';
 import { ask } from '@tauri-apps/plugin-dialog';
@@ -584,13 +588,13 @@ interface RecoveryStatus {
   cockpitCleanupPending: boolean;
 }
 
-interface CleanOptions {
-  ccSwitch: boolean;
-  cockpit: boolean;
-  rpcCache: boolean;
-  usageMonitor: boolean;
-  appCache: boolean;
-}
+const cleanupItems = [
+  { key: 'appCache', name: 'Antigravity App' },
+  { key: 'usageMonitor', name: 'Usage Monitor' },
+  { key: 'ccSwitch', name: 'CC Switch' },
+  { key: 'cockpit', name: 'Cockpit Tools' },
+] as const;
+type CleanOptions = Record<typeof cleanupItems[number]['key'], boolean>;
 
 interface OrphanHub {
   pid: number;
@@ -604,14 +608,10 @@ const CLEAN_OPTIONS_KEY = 'anti-power-clean-options';
 const HIDE_INDEX_ONLY_KEY = 'anti-power-hide-index-only';
 
 function loadCleanOptions(): CleanOptions {
-  const options: CleanOptions = { ccSwitch: false, cockpit: false, rpcCache: false, usageMonitor: false, appCache: false };
+  const options: CleanOptions = { appCache: false, usageMonitor: false, ccSwitch: false, cockpit: false };
   try {
     const saved = JSON.parse(localStorage.getItem(CLEAN_OPTIONS_KEY) ?? '{}');
-    options.ccSwitch = saved?.ccSwitch === true;
-    options.cockpit = saved?.cockpit === true;
-    options.rpcCache = saved?.rpcCache === true;
-    options.usageMonitor = saved?.usageMonitor === true;
-    options.appCache = saved?.appCache === true;
+    for (const { key } of cleanupItems) options[key] = saved?.[key] === true;
   } catch {
     // Keep defaults
   }
@@ -667,6 +667,11 @@ const activeOptionCount = computed(() =>
 function closeMenuOutside(event: PointerEvent) {
   if (menuOpen.value && !menuRoot.value?.contains(event.target as Node)) menuOpen.value = false;
 }
+function closeMenuOnEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || !menuOpen.value) return;
+  event.preventDefault();
+  closeMenu(menuRoot.value?.contains(event.target as Node));
+}
 
 async function reveal(path: string) {
   try {
@@ -677,10 +682,11 @@ async function reveal(path: string) {
   }
 }
 
-const sessions = ref<SessionMeta[]>([]);
+// Scans replace the snapshot, and the tree uses row identity for navigation
+const sessions = shallowRef<SessionMeta[]>([]);
+const selectedSession = shallowRef<SessionMeta | null>(null);
+const checkedSessions = shallowRef(new Set<string>());
 const messages = ref<SessionMessage[]>([]);
-const selectedSession = ref<SessionMeta | null>(null);
-const checkedSessions = ref(new Set<string>());
 const filterOrigin = ref('');
 const externalApps = ref<ExternalApp[]>([]);
 const externalSource = computed(() => externalApps.value.find(id => id === filterOrigin.value));
@@ -704,7 +710,6 @@ const isDeleting = computed(() => deletionPhase.value === 'deleting');
 const scanError = ref('');
 const scanWarnings = ref<string[]>([]);
 const magpieStoreAvailable = ref(false);
-const rpcCacheAvailable = ref(false);
 const cockpitCleanupPending = ref(false);
 const magpieFeedback = ref<{ text: string; error: boolean } | null>(null);
 const ccSwitchVerificationPending = ref(false);
@@ -795,8 +800,14 @@ watch(hideIndexOnly, hide => {
 });
 let detailRequest = 0;
 
+const sessionKeys = new WeakMap<SessionMeta, string>();
 function sessionKey(session: SessionMeta): string {
-  return JSON.stringify([session.providerId, session.sourcePath]);
+  let key = sessionKeys.get(session);
+  if (!key) {
+    key = JSON.stringify([session.providerId, session.sourcePath]);
+    sessionKeys.set(session, key);
+  }
+  return key;
 }
 
 function sessionName(session: SessionMeta): string {
@@ -869,10 +880,12 @@ const searchedSessions = computed(() => {
   const target = linkedSession.value;
   if (target) return sessions.value.filter(row => matchesTarget(row, target));
   const query = searchQuery.value.trim().toLowerCase();
+  const hideIndexes = hideIndexOnly.value;
+  if (!query && !hideIndexes) return sessions.value;
   const matchesId = query && sessions.value.some(session => session.sessionId.toLowerCase() === query);
   return sessions.value.filter(session => {
     if (matchesId) return session.sessionId.toLowerCase() === query;
-    if (hideIndexOnly.value && session.indexOnly) return false;
+    if (hideIndexes && session.indexOnly) return false;
     if (!query) return true;
     return [session.title, session.summary, session.projectDir, session.sessionId, session.subagent?.name]
       .some(value => value?.toLowerCase().includes(query));
@@ -880,13 +893,21 @@ const searchedSessions = computed(() => {
 });
 
 const filteredSessions = computed(() => {
-  if (filterOrigin.value === 'subagents') return searchedSessions.value.filter(row => row.subagent);
-  if (filterOrigin.value) return searchedSessions.value.filter(row => row.origin === filterOrigin.value);
+  const origin = filterOrigin.value;
+  if (origin === 'subagents') return searchedSessions.value.filter(row => row.subagent);
+  if (origin) return searchedSessions.value.filter(row => row.origin === origin);
   return searchedSessions.value;
 });
 
 const matchedSessions = computed(() => new Set(filteredSessions.value));
-const checkedRows = computed(() => filteredSessions.value.filter(row => checkedSessions.value.has(sessionKey(row))));
+const checkedRows = computed(() => {
+  const checked = checkedSessions.value;
+  return filteredSessions.value.filter(row => checked.has(sessionKey(row)));
+});
+function replaceSessions(rows: SessionMeta[]) {
+  sessions.value = rows;
+  if (checkedCount.value) checkedSessions.value = new Set(checkedRows.value.map(sessionKey));
+}
 function canDelete(row: SessionMeta) {
   return row.providerId !== 'magpie' && (row.providerId !== 't3code' || row.indexOnly);
 }
@@ -955,13 +976,10 @@ watch([selectedKey, families], ([key]) => {
   if (family) currentFamilyOpen.value.set(sessionKey(family.root), true);
 });
 
-const isAllChecked = computed(() =>
-  filteredSessions.value.length > 0 &&
-  filteredSessions.value.every(session => checkedSessions.value.has(sessionKey(session))),
-);
+const isAllChecked = computed(() => checkedCount.value > 0 && checkedRows.value.length === filteredSessions.value.length);
 
 watch([filterOrigin, searchQuery, hideIndexOnly, linkedSession], () => {
-  checkedSessions.value.clear();
+  checkedSessions.value = new Set();
   if (selectedKey.value && !listedByKey.value.has(selectedKey.value)) {
     void selectSession(null);
   }
@@ -1008,6 +1026,7 @@ function openSession(target: SessionTarget) {
 defineExpose({ openSession, cancelPendingSession, showSource, sessionCount, externalSources, externalSource, deletionPending, actionsBusy });
 onMounted(() => {
   document.addEventListener('pointerdown', closeMenuOutside);
+  document.addEventListener('keydown', closeMenuOnEscape);
   void scanSessions();
   void invoke<ExportDirectory>('get_export_directory').then(dir => {
     if (!disposed) exportDirectory.value ??= dir;
@@ -1019,6 +1038,7 @@ onUnmounted(() => {
   detailRequest++;
   versionRequest++;
   document.removeEventListener('pointerdown', closeMenuOutside);
+  document.removeEventListener('keydown', closeMenuOnEscape);
 });
 
 function errorMessage(error: unknown): string {
@@ -1073,7 +1093,6 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
       sessions: SessionMeta[];
       externalApps: ExternalApp[];
       magpieStoreAvailable: boolean;
-      rpcCacheAvailable: boolean;
       orphanHubs: OrphanHub[];
       orphanHubStopSupported: boolean;
     }>('scan_sessions', { sweepUsageMonitor });
@@ -1081,12 +1100,11 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
     externalApps.value = result.externalApps;
     magpieStoreAvailable.value = result.magpieStoreAvailable;
     // Filter T3 Code and Magpie by store regardless of the recorded client
-    sessions.value = result.sessions.map(row =>
-      row.providerId === 'magpie' || row.providerId === 't3code' ? { ...row, origin: row.providerId } : row);
+    replaceSessions(result.sessions.map(row =>
+      row.providerId === 'magpie' || row.providerId === 't3code' ? { ...row, origin: row.providerId } : row));
     if (!externalSource.value && !originOptions.value.some(option => option.value === filterOrigin.value)) {
       filterOrigin.value = '';
     }
-    rpcCacheAvailable.value = result.rpcCacheAvailable;
     cockpitCleanupPending.value = result.cockpitCleanupPending;
     orphanHubs.value = result.orphanHubs;
     orphanHubStopSupported.value = result.orphanHubStopSupported;
@@ -1094,12 +1112,6 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
     ccSwitchVerificationPending.value = result.ccSwitchVerificationPending;
     usageMonitorCleanupPending.value = result.usageMonitorCleanupPending;
 
-    if (checkedSessions.value.size) {
-      const filteredKeys = new Set(filteredSessions.value.map(sessionKey));
-      for (const key of checkedSessions.value) {
-        if (!filteredKeys.has(key)) checkedSessions.value.delete(key);
-      }
-    }
     if (target && target === pendingSession) {
       cancelPendingSession();
       searchQuery.value = target.id;
@@ -1120,8 +1132,7 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
     if (disposed) return;
     if (clearInventoryOnError) {
       // A committed deletion can also remove unselected descendants and index entries
-      sessions.value = [];
-      checkedSessions.value.clear();
+      replaceSessions([]);
       void selectSession(null);
     }
     orphanHubs.value = [];
@@ -1347,11 +1358,8 @@ function pathBasename(p: string): string {
 }
 
 function toggleCheck(key: string) {
-  if (checkedSessions.value.has(key)) {
-    checkedSessions.value.delete(key);
-  } else {
-    checkedSessions.value.add(key);
-  }
+  if (!checkedSessions.value.delete(key)) checkedSessions.value.add(key);
+  triggerRef(checkedSessions);
 }
 
 function toggleAllChecked() {
@@ -1449,7 +1457,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
     }));
     const options = { ...cleanOptions.value };
     if (targets.every(row => row.providerId === 't3code')) {
-      options.appCache = options.ccSwitch = options.usageMonitor = options.rpcCache = false;
+      options.appCache = options.usageMonitor = options.ccSwitch = false;
     }
     const preview = await invoke<{
       subagentCount: number;
@@ -1470,11 +1478,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
       preview.indexWarning && t('sessionViewer.orphanScanFailed', { error: preview.indexWarning }),
       (targets.some(row => row.providerId === 't3code') || preview.matchingIndexes.some(row => row.providerId === 't3code'))
         && t('sessionViewer.confirmT3Indexes'),
-      options.cockpit && t('sessionViewer.confirmCockpit'),
-      options.rpcCache && t('sessionViewer.confirmRpc'),
-      options.appCache && t('sessionViewer.confirmAppCache'),
-      options.ccSwitch && t('sessionViewer.confirmCcSwitch'),
-      options.usageMonitor && t('sessionViewer.confirmUsageMonitor'),
+      ...cleanupItems.map(({ key }) => options[key] && t('sessionViewer.cleanup.' + key + '.confirm')),
     ].filter(Boolean);
     if (!await confirmDeletion([message, ...extras].join('\n\n'))) return;
 
@@ -1520,8 +1524,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
       }
     });
 
-    sessions.value = sessions.value.filter(session => !deleted.has(sessionKey(session)));
-    for (const key of deleted) checkedSessions.value.delete(key);
+    replaceSessions(sessions.value.filter(session => !deleted.has(sessionKey(session))));
     if (selectedKey.value && deleted.has(selectedKey.value)) void selectSession(null);
 
     deleteResult.value = { deleted: deleted.size, orphanIndexesDeleted, failures, warnings };
@@ -1537,7 +1540,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 <style scoped>
 .sv-panel {
-  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1621,9 +1623,9 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 28px;
-  padding: 0 12px;
+  padding: 0 clamp(8px, 1vw, 12px);
   border-radius: var(--radius-pill);
   font-size: 12.5px;
   font-weight: 500;
@@ -1660,8 +1662,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 .sv-tab-version {
-  max-width: 9ch;
-  overflow: hidden;
+  --detail-width: 9ch;
   text-overflow: ellipsis;
   font-family: var(--ag-font-mono);
   font-size: 10px;
@@ -1736,6 +1737,19 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   background: var(--ag-hover);
 }
 
+.sv-menu-detail {
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--ag-text-secondary);
+}
+
+#sv-refresh-hint {
+  padding: 2px 10px 6px;
+  max-width: 23em;
+  color: var(--ag-text-secondary);
+  font-size: 11px;
+}
+
 .sv-menu-heading {
   margin-top: 4px;
   padding: 7px 10px 3px;
@@ -1758,7 +1772,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   position: relative;
   display: flex;
   align-items: center;
-  width: 190px;
+  width: clamp(156px, 18vw, 190px);
   min-width: 120px;
   flex: 0 1 auto;
 }
@@ -1917,8 +1931,9 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 /* Cards */
 .sv-body {
+  --pane-gap: 12px;
   display: flex;
-  gap: 12px;
+  gap: var(--pane-gap);
   flex: 1 0 auto;
   min-height: 210px;
   height: 0;
@@ -1937,10 +1952,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 /* Session list */
 .sv-list-pane {
-  container-type: inline-size;
-  width: 38%;
-  max-width: 330px;
-  min-width: 230px;
+  /* Reserve 61.8% for the transcript at the default window size */
+  width: clamp(230px, calc(38.2% - var(--pane-gap)), 330px);
   flex-shrink: 0;
 }
 
@@ -1948,14 +1961,19 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 12px;
+  gap: 4px 6px;
   flex-wrap: wrap;
   min-height: 42px;
   padding: 8px 14px 6px 16px;
   flex-shrink: 0;
 }
 
+.compact .sv-list-meta { padding-inline: 12px; }
+
 .sv-count {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ag-text-secondary);
@@ -2260,6 +2278,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 .sv-child-title {
+  flex-basis: 6em;
   font-size: 12px;
   font-weight: 450;
   color: var(--ag-text-secondary);
@@ -2269,14 +2288,14 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   color: var(--ag-text-strong);
 }
 
-@container (max-width: 290px) {
-  .sv-child .sv-item-head {
-    flex-wrap: wrap;
-    justify-content: space-between;
-    row-gap: 2px;
-  }
-  .sv-child-title { order: 1; flex-basis: 100%; }
+.sv-child .sv-item-head {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  row-gap: 2px;
 }
+
+.sv-child .sv-item-time { margin-left: auto; }
+.compact .sv-child-title { order: 1; flex-basis: 100%; }
 
 /* Agent tags and tones */
 .sv-agent-tag {
@@ -2342,9 +2361,9 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 8px;
+  gap: 6px;
   margin: 0 8px 8px;
-  padding: 8px 8px 8px 12px;
+  padding: 8px;
   border-radius: var(--radius-md);
   background: var(--ag-surface-2);
   flex-shrink: 0;
@@ -2352,14 +2371,14 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 .sv-batch-count {
   margin-inline-end: auto;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ag-text-strong);
 }
 
 .sv-batch-bar .sv-export-btn,
 .sv-batch-bar .sv-danger-btn {
-  padding-inline: 9px;
+  padding-inline: 7px;
 }
 
 .sv-slide-enter-active,
@@ -2386,7 +2405,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast), padding var(--transition-normal);
 }
 
 .sv-danger-btn svg {
@@ -2438,23 +2457,10 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 /* Session detail */
 .sv-msg-pane {
   flex: 1;
-  container-type: inline-size;
 }
 
-/* Icon-only actions leave the title a full row in a narrow pane */
-@container (max-width: 480px) {
-  .sv-session-actions .sv-btn-label { display: none; }
-  .sv-session-actions .sv-export-btn,
-  .sv-session-actions .sv-danger-btn { padding: 0 9px; }
-}
-
-/* Keep room for the transcript in short windows */
-@media (max-height: 600px) {
-  .sv-msg-header {
-    max-height: 50%;
-    overflow-y: auto;
-  }
-}
+.compact .sv-session-actions .sv-export-btn,
+.compact .sv-session-actions .sv-danger-btn { padding: 0 9px; }
 
 .sv-empty-msg {
   flex: 1;
@@ -2489,6 +2495,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 .sv-msg-header {
   display: flex;
   flex-direction: column;
+  max-height: 50%;
+  overflow-y: auto;
   gap: 7px;
   padding: 14px 18px 12px 22px;
   border-bottom: 1px solid var(--ag-border);
@@ -2565,6 +2573,7 @@ button.sv-crumb:hover:not(:disabled) {
 }
 
 .sv-crumb-hint {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2575,6 +2584,7 @@ button.sv-crumb:hover:not(:disabled) {
 
 .sv-agent-strip {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px 6px;
@@ -2623,9 +2633,7 @@ button.sv-crumb:hover:not(:disabled) {
   color: var(--ag-text-muted);
 }
 
-@container (max-width: 520px) {
-  .sv-crumb-hint { display: none; }
-}
+.compact .sv-crumb-hint { display: none; }
 
 .sv-msg-title-row {
   display: flex;
@@ -2732,27 +2740,11 @@ button.sv-crumb:hover:not(:disabled) {
   user-select: text;
 }
 
-@container (max-width: 800px) {
-  .sv-tab { padding-inline: 9px; gap: 5px; }
-  .sv-search { width: 176px; }
-}
-
-@container (max-width: 740px) {
-  .sv-tabs:has(.sv-tab:nth-child(6)) .sv-tab-version { display: none; }
-}
-
-@container (max-width: 660px) {
-  .sv-tab { padding-inline: 8px; gap: 4px; }
-  .sv-tab-version { display: none; }
-}
-
-@container (max-width: 480px) {
-  .sv-msg-ids { flex-wrap: wrap; gap: 2px 8px; }
-  .sv-session-id { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
-  .sv-msg-header { padding: 10px 14px; gap: 4px; }
-  .sv-msg-meta { gap: 4px 8px; }
-  .sv-meta-item { font-size: 11px; }
-}
+.compact .sv-msg-ids { flex-wrap: wrap; gap: 2px 8px; }
+.compact .sv-session-id { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+.compact .sv-msg-header { padding: 10px 14px; gap: 4px; }
+.compact .sv-msg-meta { gap: 4px 8px; }
+.compact .sv-meta-item { font-size: 11px; }
 
 @media (max-width: 620px) {
   .sv-header-tools { flex-wrap: wrap; }

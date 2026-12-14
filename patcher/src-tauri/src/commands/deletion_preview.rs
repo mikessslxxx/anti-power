@@ -312,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn rpc_files_still_protect_matching_and_historical_indexes() {
+    fn token_monitor_files_protect_matching_and_historical_indexes() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let selected = [row(home, DESKTOP, P, None, true)];
@@ -326,8 +326,8 @@ mod tests {
         );
         for id in [P, D] {
             let dir = root
-                .join(crate::commands::antigravity_store::RPC_CACHE)
-                .join(id);
+                .join(crate::commands::antigravity_store::TOKEN_MONITOR_CACHE)
+                .join(id.to_ascii_uppercase());
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("usage.jsonl"), "{}").unwrap();
         }

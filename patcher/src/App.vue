@@ -13,6 +13,13 @@ import SessionViewer from "./components/SessionViewer.vue";
 import FlowBackground from "./components/FlowBackground.vue";
 
 const GITHUB_URL = "https://github.com/mikessslxxx/anti-power";
+// Use the window width so collapsing the sidebar cannot expand the session controls again
+const narrowWindow = window.matchMedia("(max-width: 959px)");
+const compact = ref(narrowWindow.matches);
+function syncLayout() {
+  compact.value = narrowWindow.matches;
+}
+
 const view = ref<View>("sessions");
 const showAbout = ref(false);
 const monitorVersion = ref<string | null | undefined>(undefined);
@@ -53,6 +60,7 @@ function navigate(urls: string[]) {
 }
 
 onMounted(async () => {
+  narrowWindow.addEventListener("change", syncLayout);
   let received = false;
   try {
     const stop = await listen<string[]>("deep-link://new-url", ({ payload }) => {
@@ -72,17 +80,18 @@ onMounted(async () => {
   }
 });
 onUnmounted(() => {
+  narrowWindow.removeEventListener("change", syncLayout);
   disposed = true;
   unlisten?.();
 });
 </script>
 
 <template>
-  <div class="app-wrapper">
+  <div class="app-wrapper" :class="{ 'about-open': showAbout }">
     <FlowBackground />
     <TitleBar :title="$t('app.title')" />
 
-    <div class="app-body">
+    <div class="app-body" :class="{ compact }">
       <SideNav
         :model-value="view === 'sessions' ? viewer?.externalSource ?? view : view"
         @update:model-value="switchView"
@@ -137,6 +146,11 @@ onUnmounted(() => {
   background-color: var(--ag-bg);
   color: var(--ag-text);
   overflow: hidden;
+}
+
+.about-open > .titlebar,
+.about-open > .app-body {
+  filter: blur(4px);
 }
 
 .app-body {

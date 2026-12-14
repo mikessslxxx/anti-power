@@ -1,30 +1,40 @@
-# Release Notes / 发布说明 (v5.7.0-beta.3)
+# Release Notes / 发布说明 (v5.7.0-rc.1)
 
-## 应用更新
+## 会话管理
 
-- 此测试版需手动安装. 后续正式版将在后台下载并验证签名和版本, 退出时自动安装
-- 可在 **关于** 中查看下载进度, 并选择 **更新并退出** 或 **立即更新并重启**
+- 加快大量会话的筛选和勾选, 减少批量删除时扫描插件日志的开销
+- Token Monitor 缓存目录名与会话 ID 仅大小写不同时, 仍保留关联索引
+- 统一清理选项的名称和顺序, 移除 RPC 用量缓存清理
 
 ## 界面
 
-- 将 T3 Code 和 Magpie 移至侧边栏, 仅显示已安装的应用
-- 窄窗口下会话来源保持单行, 搜索框支持一键清空
+- 精简 **关于**, 集中显示版本号和更新进度
+- 加宽会话正文, 避免长标题遮挡消息
+- 侧边栏, 来源筛选和会话操作同步切换精简模式, 保留删除和导出进度
+- 图标主体改为单色, 隐藏窗口时暂停背景动画
 
 ---
 
-## App updates
+## Session management
 
-- Install this beta manually. Anti-Power will download future stable releases in the background, verify the signature and version, and install them on quit
-- Open **About** to track the download and choose **Update and quit** or **Update and restart**
+- Speed up filtering and selection in large lists, and scan plugin logs once per batch deletion
+- Preserve matching indexes when the Token Monitor cache directory name and session ID differ only in case
+- Align cleanup labels and order, and remove the RPC usage cache option
 
 ## Interface
 
-- Move T3 Code and Magpie to the sidebar and show only installed apps
-- Keep session filters on one line in narrow windows and clear searches with one click
+- Simplify **About** and show update progress alongside the version
+- Widen the transcript and keep messages visible below long titles
+- Sync compact mode across the sidebar, source filters, and session actions, keeping deletion and export progress visible
+- Use a single color for the app symbol and pause the animated background when the window is hidden
 
 ---
 
 ## 安装 / Installation
+
+此候选版需手动安装. 应用内仅推送正式版更新.
+
+Install this release candidate manually. In-app updates only deliver stable releases.
 
 - **Windows**: 下载 `anti-power-windows.exe` 安装运行 / Download and run `anti-power-windows.exe`
 - **macOS (Universal)**: 下载 `anti-power-macos-universal.dmg` 安装 (ad hoc 签名, 首次打开若提示 "已损坏", 运行 `xattr -cr /Applications/Anti-Power.app`) / Download `anti-power-macos-universal.dmg` (ad hoc signed; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)

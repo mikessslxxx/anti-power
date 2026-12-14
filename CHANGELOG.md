@@ -4,6 +4,21 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.0-rc.1 (2026-12-14)
+
+### Session management
+- Speed up filtering and selection in large lists, and scan plugin logs once per batch deletion
+- Preserve matching indexes when the Token Monitor cache directory name and session ID differ only in case
+- Align cleanup labels and order, and remove the RPC usage cache option
+
+### Interface
+- Simplify **About** and show update progress alongside the version
+- Widen the transcript and keep messages visible below long titles
+- Sync compact mode across the sidebar, source filters, and session actions, keeping deletion and export progress visible
+- Use a single color for the app symbol and pause the animated background when the window is hidden
+
+---
+
 ## v5.7.0-beta.3 (2026-12-14)
 
 ### App updates

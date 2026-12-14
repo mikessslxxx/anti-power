@@ -1,9 +1,9 @@
 //! Coordinate session deletion, index cleanup, and cleanup recovery
 
-use super::antigravity_scan::{contains_id, history_owner, live_ids, mentions_any, open_db};
+use super::antigravity_scan::{history_owner, live_ids, mentions_any, open_db};
 use super::antigravity_store::{
     checked_file, checked_path, is_t3_store, locate, valid_id, CLI, DESKTOP, INDEX_DB, MAGPIE,
-    METADATA, RPC_CACHE, T3,
+    METADATA, T3, TOKEN_MONITOR_CACHE,
 };
 use super::cc_switch;
 use super::cleanup_extras::{self, Cleaned};
@@ -1120,11 +1120,6 @@ fn clean_locked(
         files.extend(session_files(root, &full_targets)?);
         files
     };
-    if options.rpc_cache && matches!(scope, Scope::Selected) {
-        for id in &ids {
-            files.extend(super::antigravity_scan::rpc_files(root, id)?);
-        }
-    }
     let brain = root.join("brain");
     let attachment_ids = files
         .iter()
@@ -1805,15 +1800,22 @@ fn filtered_metadata(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<
         .transpose()?)
 }
 
-// Drop the prompts that the Antigravity CLI recorded for the conversation and keep other lines byte for byte
 fn filtered_history(bytes: &[u8], ids: &BTreeSet<String>) -> Result<Option<Vec<u8>>> {
+    let ids = folded_ids(ids);
+    Ok(filter_lines(bytes, |line| {
+        history_owner(line).is_some_and(|owner| ids.contains(&owner.to_ascii_lowercase()))
+    }))
+}
+
+// Preserve unrelated lines byte for byte, including their original line endings
+fn filter_lines(bytes: &[u8], remove: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     let mut result = Vec::with_capacity(bytes.len());
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if !history_owner(line).is_some_and(|owner| contains_id(ids, &owner)) {
+        if !remove(line) {
             result.extend_from_slice(line);
         }
     }
-    Ok((result.len() != bytes.len()).then_some(result))
+    (result.len() != bytes.len()).then_some(result)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1870,6 +1872,7 @@ fn sidecar_changes(
     events: &mut BTreeMap<PathBuf, Vec<u8>>,
     replacements: &mut Vec<Replacement>,
 ) -> Result<()> {
+    let ids = folded_ids(ids);
     for plugin in entries(&root.join(SIDECAR), true)? {
         for panel in entries(&plugin, true)? {
             // Usage caches are handled after commit, once every session store has been checked
@@ -1881,14 +1884,15 @@ fn sidecar_changes(
                     let original = fs::read(&path)?;
                     let filtered = match kind {
                         SidecarFile::Event => {
-                            if event_conversation(&original).is_some_and(|id| contains_id(ids, &id))
-                            {
+                            if event_conversation(&original).is_some_and(|id| ids.contains(&id)) {
                                 events.insert(path, original);
                             }
                             continue;
                         }
                         SidecarFile::UsageCache => continue,
-                        SidecarFile::Log => filtered_lines(&original, ids),
+                        SidecarFile::Log => {
+                            filter_lines(&original, |line| log_mentions(line, &ids))
+                        }
                     };
                     if let Some(filtered) = filtered {
                         replacements.push(Replacement {
@@ -1915,17 +1919,20 @@ fn event_conversation(bytes: &[u8]) -> Option<String> {
     if forked && !nested {
         return None;
     }
-    metadata["rootConversationId"].as_str().map(str::to_owned)
+    metadata["rootConversationId"]
+        .as_str()
+        .map(str::to_ascii_lowercase)
 }
 
-fn filtered_lines(bytes: &[u8], ids: &BTreeSet<String>) -> Option<Vec<u8>> {
-    let mut result = Vec::with_capacity(bytes.len());
-    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if !mentions_any(line, ids) {
-            result.extend_from_slice(line);
-        }
-    }
-    (result.len() != bytes.len()).then_some(result)
+// Scan each log line once for embedded UUIDs, regardless of the batch size
+fn log_mentions(line: &[u8], ids: &BTreeSet<String>) -> bool {
+    line.windows(36).any(|part| {
+        part[8] == b'-'
+            && part[13] == b'-'
+            && part[18] == b'-'
+            && part[23] == b'-'
+            && std::str::from_utf8(part).is_ok_and(|id| ids.contains(&id.to_ascii_lowercase()))
+    })
 }
 
 // Filter summary entries while preserving unrelated protobuf fields byte for byte
@@ -2358,7 +2365,8 @@ impl PlannedFile {
                 .iter()
                 .any(|name| self.path == Path::new(name));
         }
-        if let Ok(rest) = self.path.strip_prefix(RPC_CACHE) {
+        // Older releases could stage Token Monitor files with the session
+        if let Ok(rest) = self.path.strip_prefix(TOKEN_MONITOR_CACHE) {
             return rest.parent().and_then(Path::to_str).is_some_and(valid_id)
                 && matches!(
                     rest.file_name().and_then(|name| name.to_str()),
@@ -3147,7 +3155,6 @@ mod tests {
         usage_monitor: false,
         app_cache: false,
         cockpit: false,
-        rpc_cache: false,
     };
     const CC_SWITCH_AND_APP_CACHE_CLEANUP: CleanOptions = CleanOptions {
         app_cache: true,
@@ -3155,36 +3162,21 @@ mod tests {
     };
 
     #[test]
-    fn rpc_cleanup_stages_only_recognized_files_and_rolls_back_on_interruption() {
+    fn interrupted_legacy_cleanup_restores_token_monitor_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let directory = root.join(RPC_CACHE).join(TARGET);
-        fs::create_dir_all(&directory).unwrap();
-        for name in ["manifest.json", "usage.jsonl", "unrelated"] {
-            fs::write(directory.join(name), "original").unwrap();
+        let dir = root.join(TOKEN_MONITOR_CACHE).join(TARGET);
+        fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("manifest.json"), dir.join("usage.jsonl")];
+        for path in &files {
+            fs::write(path, "original").unwrap();
         }
-        clean(root, CLI_INDEX, &[TARGET]).unwrap();
-        assert!(directory.join("manifest.json").exists());
-        let options = CleanOptions {
-            rpc_cache: true,
-            ..Default::default()
-        };
-        let result = clean_with_client_check(root, CLI_INDEX, &[TARGET], options, || {
-            if directory.join("usage.jsonl").exists() {
-                Ok(())
-            } else {
-                Err("interrupted".into())
-            }
-        });
-        assert!(result.is_err());
-        assert_eq!(
-            fs::read(directory.join("usage.jsonl")).unwrap(),
-            b"original"
-        );
-        clean_with_options(root, CLI_INDEX, &[TARGET], options).unwrap();
-        assert!(!directory.join("usage.jsonl").exists());
-        assert!(!directory.join("manifest.json").exists());
-        assert_eq!(fs::read(directory.join("unrelated")).unwrap(), b"original");
+        let stage = Stage::prepare(root, files.to_vec(), &[], false).unwrap();
+        stage.apply(root, &[]).unwrap();
+        recover_locked(root, None).unwrap();
+        for path in files {
+            assert_eq!(fs::read(path).unwrap(), b"original");
+        }
     }
 
     fn summary_entry(id: &str, timestamp: bool) -> Vec<u8> {
@@ -5296,11 +5288,12 @@ mod tests {
         )
         .unwrap();
         let log = panel.join("logs/sidecar.log");
-        fs::write(
-            &log,
-            format!("start\nloading {TARGET}\nloading {upper}\nloading {NESTED}\nloading {FORK}\n"),
-        )
-        .unwrap();
+        let mut lines = b"start\r\n\xff".to_vec();
+        lines.extend_from_slice(
+            format!("loading {TARGET}\n{FORK}/{upper}.db\r\nloading {NESTED}\nloading {FORK}")
+                .as_bytes(),
+        );
+        fs::write(&log, lines).unwrap();
 
         clean(root, DESKTOP_INDEX, &[TARGET, MIXED]).unwrap();
         let mut kept: Vec<_> = fs::read_dir(&events)
@@ -5315,7 +5308,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(log).unwrap(),
-            format!("start\nloading {FORK}\n")
+            format!("start\r\nloading {FORK}")
         );
         assert!(recovery_dirs(root).unwrap().is_empty());
     }

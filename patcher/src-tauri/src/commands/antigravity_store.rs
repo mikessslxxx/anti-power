@@ -7,7 +7,7 @@ pub(super) const CLI: &str = "agy";
 pub(super) const T3: &str = "t3code";
 const T3_STORE: &str = "antigravity-acp";
 pub(super) const MAGPIE: &str = "magpie";
-pub(super) const RPC_CACHE: &str = ".token-monitor/rpc-cache/v1";
+pub(super) const TOKEN_MONITOR_CACHE: &str = ".token-monitor/rpc-cache/v1";
 pub(super) const INDEX_DB: &str = "conversation_summaries.db";
 pub(super) const METADATA: &str = "cache/conversation_metadata.json";
 

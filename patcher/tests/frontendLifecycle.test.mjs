@@ -58,6 +58,7 @@ function mount(t, file, { props, commands = {}, ask, modules, globals, render } 
   const bindings = {
     localStorage: { getItem: () => null, setItem: noop },
     document: { documentElement: { dataset: {} }, addEventListener: noop, removeEventListener: noop },
+    window: { matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }) },
     ...globals,
   };
   const exports = {};
@@ -96,7 +97,7 @@ const noPendingCleanup = {
   warnings: [], ccSwitchVerificationPending: false, usageMonitorCleanupPending: false, cockpitCleanupPending: false,
 };
 const inventory = (sessions = [], overrides) => ({
-  sessions, externalApps: [], magpieStoreAvailable: false, rpcCacheAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
+  sessions, externalApps: [], magpieStoreAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
   ...noPendingCleanup, ...overrides,
 });
 const target = id => ({ kind: 'session', provider: 'antigravity', profile: null, id });
@@ -307,6 +308,31 @@ test('fork navigation distinguishes same-title sources without a separate filter
   assert.equal(state.filterOrigin, '');
   assert.equal(state.selectedSession, null);
   assert.deepEqual(state.filteredSessions, [original, other]);
+});
+
+test('checks follow the same store and path across scans and exclude search context', async t => {
+  const parent = session('parent');
+  const child = session('child', { parentId: 'parent', rootId: 'parent', withParent: true });
+  const updated = { ...child, title: 'Updated' };
+  let rows = [child, cliSession('child', 'work')];
+  const { state } = viewer(t, { scan_sessions: () => inventory(rows) });
+  await settled();
+  state.toggleAllChecked();
+  assert.equal(state.isAllChecked, true);
+  rows = [parent, updated];
+  await state.refreshSessions();
+  assert.equal(state.isAllChecked, false);
+  assert.equal(state.checkedCount, 1);
+  assert.deepEqual(state.checkedRows, [updated]);
+  state.searchQuery = 'child';
+  assert.equal(state.checkedCount, 0);
+  assert.equal(state.families[0].root.sessionId, parent.sessionId);
+  state.toggleCheck(state.sessionKey(child));
+  assert.equal(state.isAllChecked, true);
+  assert.deepEqual(state.deletableRows, [updated]);
+  state.toggleCheck(state.sessionKey(child));
+  assert.equal(state.isAllChecked, false);
+  assert.deepEqual(state.deletableRows, []);
 });
 
 test('batch Markdown exports the checked copies in order, independent of the open transcript', async t => {
@@ -614,6 +640,26 @@ test('Magpie deletion receives the exact store and IDs from the confirmed previe
   await cleaning;
   assert.deepEqual(callArgs(remove), [[preview]]);
   assert.equal(state.deletionPending, false);
+});
+
+test('compact layout follows window changes until unmount', t => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const { state, unmount } = mount(t, 'App.vue', {
+    globals: { window: { matchMedia: () => media } },
+    commands: { 'plugin:deep-link|get_current': () => null },
+    modules: {
+      '../package.json': { version: '1.0.0' },
+      '@tauri-apps/api/event': { listen: async () => noop },
+    },
+  });
+  assert.equal(state.compact, true);
+  media.matches = false;
+  media.dispatchEvent(new Event('change'));
+  assert.equal(state.compact, false);
+  unmount();
+  media.matches = true;
+  media.dispatchEvent(new Event('change'));
+  assert.equal(state.compact, false);
 });
 
 test('an invalid live URL does not suppress the valid startup link', async t => {
@@ -942,6 +988,29 @@ test('a failed Usage Monitor change rereads status while keeping the action erro
   assert.equal(state.busy, false);
 });
 
+test('cleanup ignores retired preferences and confirms enabled options in menu order', async t => {
+  const ask = t.mock.fn(async () => false);
+  const saved = { rpcCache: true, cockpit: true, usageMonitor: true, appCache: true, ccSwitch: true };
+  const { state } = mount(t, 'components/SessionViewer.vue', {
+    props: { active: true },
+    globals: { localStorage: { getItem: key => key === 'anti-power-clean-options' ? JSON.stringify(saved) : null } },
+    commands: {
+      scan_sessions: () => inventory([session('one')]),
+      client_versions: () => ({}),
+      get_export_directory: () => null,
+      preview_session_deletion: () => ({ matchingIndexes: [], orphanIndexes: [], skippedMatching: [], cascadeWarnings: [] }),
+    },
+    ask,
+  });
+  await settled();
+  assert.equal(state.activeOptionCount, 4);
+  state.toggleAllChecked();
+  await state.batchDelete();
+  const [[message]] = callArgs(ask);
+  assert.deepEqual([...message.matchAll(/cleanup\.(\w+)\.confirm/g)].map(match => match[1]),
+    ['appCache', 'usageMonitor', 'ccSwitch', 'cockpit']);
+});
+
 test('sidebar sources separate bridge sessions and never submit full external copies for deletion', async t => {
   const rows = [
     session('shared'),
@@ -957,14 +1026,12 @@ test('sidebar sources separate bridge sessions and never submit full external co
   const ask = t.mock.fn(async () => false);
   const load = t.mock.fn(() => [{ role: 'assistant', content: 'Bridge reply' }]);
   const { state } = viewer(t, {
-    scan_sessions: () => inventory(rows, { externalApps: ['t3code', 'magpie'], rpcCacheAvailable: true }),
+    scan_sessions: () => inventory(rows, { externalApps: ['t3code', 'magpie'] }),
     load_session_messages: load,
     preview_session_deletion: preview,
   }, ask);
   await settled();
   assert.equal(state.cleanOptions.cockpit, false);
-  assert.equal(state.cleanOptions.rpcCache, false);
-  assert.equal(state.rpcCacheAvailable, true);
   assert.deepEqual(state.externalSources, [{ id: 't3code', count: 2 }, { id: 'magpie', count: 1 }]);
   for (const id of ['t3code', 'magpie']) {
     state.showSource(id);
@@ -990,7 +1057,7 @@ test('sidebar sources separate bridge sessions and never submit full external co
   assert.deepEqual(preview.mock.calls[0].arguments[0].sessions.map(row => row.sessionId), ['shared', 'index']);
   assert.match(ask.mock.calls[0].arguments[0], /skipReadOnly/);
   assert.match(ask.mock.calls[0].arguments[0], /confirmT3Indexes/);
-  assert.match(ask.mock.calls[0].arguments[0], /confirmCockpit/);
+  assert.match(ask.mock.calls[0].arguments[0], /cleanup\.cockpit\.confirm/);
 });
 
 test('refresh discovers installed apps before their first session and keeps an empty source open', async t => {

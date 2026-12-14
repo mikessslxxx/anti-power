@@ -157,25 +157,6 @@ const isMac = navigator.platform.toLowerCase().includes('mac');
   -webkit-backdrop-filter: blur(16px) saturate(180%);
 }
 
-.titlebar::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--ag-border), transparent);
-  pointer-events: none;
-}
-
-.titlebar::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--ag-accent-glow), transparent);
-  opacity: 0.5;
-  pointer-events: none;
-}
-
 .titlebar-left {
   flex: 1;
   display: flex;
@@ -202,16 +183,10 @@ const isMac = navigator.platform.toLowerCase().includes('mac');
 }
 
 .titlebar-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
-  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.titlebar-icon:hover {
-  transform: scale(1.05);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(255, 255, 255, 0.15);
+  width: 22px;
+  height: 22px;
+  border-radius: 22.5%;
+  box-shadow: 0 1px 2px rgba(18, 29, 62, 0.18), 0 0 0 0.5px var(--ag-border-hover);
 }
 
 .titlebar-title {
@@ -221,7 +196,7 @@ const isMac = navigator.platform.toLowerCase().includes('mac');
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.005em;
 }
 
 .titlebar-right {

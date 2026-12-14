@@ -23,7 +23,7 @@ Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; 
   - `cockpit_cache.rs`: per-source Cockpit Tools v6 cache cleanup and metadata checks
   - `cc_switch.rs`: CC Switch sync record cleanup
   - `usage_monitor.rs`: Usage Monitor attachment protection and session data cleanup
-  - `cleanup_extras.rs`: Antigravity App window state, browser caches, and usage ledger cleanup
+  - `cleanup_extras.rs`: Antigravity App window state, web caches, and usage ledger cleanup
   - `usage_ledger.rs`: folding removed sessions into Anti-Power Usage's deleted totals
   - `client_versions.rs`: App, CLI, and VS Code extension versions, plus T3 Code and Magpie installation checks
   - `plugin_install.rs`: download, install, and uninstall Usage Monitor, plus macOS overlay launchers
@@ -57,7 +57,7 @@ Last checked on macOS against Antigravity App 2.40.0, Antigravity CLI 1.5.30, an
 - Stage files in `.anti-power-clean-*` and record the commit in the index transaction. After an interruption, restore uncommitted files and finish committed deletions. A scan reports a failed recovery as a warning and still lists sessions.
 - Clean each store in one pass per round (one transaction, one FTS rebuild, one `VACUUM`); for App and CLI sessions, retry individually on batch failure unless the error is store-wide.
 - Read and export T3 Code (`~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp`) and Magpie sessions. Clear only selected or matching T3 Code indexes after T3 Code exits and the transaction confirms no session data remains.
-- When enabled, stage RPC files with the session; retry Cockpit Tools cleanup from receipts after Cockpit Tools exits, keeping restored sessions.
+- Retry Cockpit Tools cleanup from receipts after Cockpit Tools exits, keeping restored sessions.
 - Magpie cleanup also requires Magpie to be closed, rechecks confirmed probes in the store transaction, and aborts the batch if any no longer qualifies.
 - After a selected deletion succeeds, clear matching index-only records in other sources and previewed leftover indexes, rechecking artifacts, migration archives, protection markers, and (for leftover indexes) prompt history across known local stores before commit.
 - Fail without changes when a summary index has an unknown layout.

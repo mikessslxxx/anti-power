@@ -13,7 +13,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{ choose: [format: string] }>();
 const { t } = useI18n();
-const label = computed(() => t(props.batch ? 'sessionViewer.batchExport' : 'sessionViewer.exportSession'));
+const label = computed(() => {
+  if (props.exporting) return t('sessionViewer.exporting');
+  return t(props.batch ? 'sessionViewer.batchExport' : 'sessionViewer.exportSession');
+});
 
 function choose(event: Event) {
   const select = event.currentTarget as HTMLSelectElement;
@@ -26,8 +29,8 @@ function choose(event: Event) {
 <template>
   <span class="sv-export-btn" :class="{ batch }" :title="indexOnly ? $t('sessionViewer.exportIndexOnly') : label">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7.5m-3-3 3 3 3-3M2.5 10v3.5h11V10" /></svg>
-    <span class="label" aria-hidden="true">
-      {{ exporting ? $t('sessionViewer.exporting') : batch ? $t('sessionViewer.exportShort') : label }}
+    <span class="layout-detail" aria-hidden="true">
+      {{ batch ? $t('sessionViewer.exportShort') : label }}
     </span>
     <svg class="sv-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5" /></svg>
     <select :disabled="disabled" :aria-label="label" @change="choose">
@@ -53,14 +56,6 @@ svg {
   stroke-linejoin: round;
 }
 
-@container (max-width: 480px) {
-  .sv-export-btn:not(.batch) .label { display: none; }
-}
-
-@container (max-width: 275px) {
-  .batch .label { display: none; }
-}
-
 .sv-export-btn .sv-caret {
   width: 10px;
   height: 10px;
@@ -71,6 +66,8 @@ svg {
   inset: 0;
   width: 100%;
   height: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   opacity: 0;
   cursor: inherit;
 }

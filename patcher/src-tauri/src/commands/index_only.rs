@@ -5,7 +5,7 @@ use super::antigravity_clean::{
 };
 use super::antigravity_scan::{
     cached_index, catalog_ids, history_matches, index_artifact_ids, mentions_id,
-    require_idle_store, CachedIndex,
+    require_idle_store, token_cache_ids, CachedIndex,
 };
 use super::antigravity_store::{
     checked_path, conversation_path, roots, strict_roots, valid_id, CLI, DESKTOP, T3,
@@ -236,12 +236,10 @@ pub(super) fn require_matching_index_targets(root: &Path, ids: &BTreeSet<String>
     }
     require_matching_artifact_spelling(root, ids)?;
     require_no_session_data(root, ids)?;
-    for id in ids {
-        if !super::antigravity_scan::rpc_files(root, id)?.is_empty() {
-            return Err(format!("Session {id} still has cached RPC data").into());
-        }
-    }
     let keys = ids.iter().map(|id| id.to_ascii_lowercase()).collect();
+    if let Some(id) = token_cache_ids(root, Some(&keys))?.into_iter().next() {
+        return Err(format!("Session {id} still has cached Token Monitor data").into());
+    }
     if let Some(id) = history_matches(root, &keys)?.into_iter().next() {
         return Err(format!("Session {id} has prompt history in {}", root.display()).into());
     }

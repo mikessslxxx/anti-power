@@ -179,7 +179,7 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 22px 28px;
+  padding: 18px 18px 28px;
   animation: fadeIn 0.24s ease-out;
 }
 
@@ -277,7 +277,6 @@ onUnmounted(() => {
 .cv-body {
   position: relative;
   padding-left: 32px;
-  padding-right: 28px;
 }
 
 .cv-copy {
@@ -296,7 +295,7 @@ onUnmounted(() => {
 .cv-body .cv-copy {
   position: absolute;
   top: -2px;
-  right: 0;
+  left: 0;
 }
 
 .cv-copy svg {
@@ -606,7 +605,8 @@ onUnmounted(() => {
 
 @media (max-width: 620px) {
   .cv-scroll { padding: 14px 14px 22px; }
-  .cv-body { padding-left: 0; }
+  .cv-body { padding-left: 0; padding-right: 28px; }
+  .cv-body .cv-copy { left: auto; right: 0; }
   .cv-toggle { margin-left: 0; }
 }
 </style>

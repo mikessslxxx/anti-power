@@ -62,118 +62,122 @@ async function install(restart: boolean) {
 </script>
 
 <template>
-  <AppModal v-if="open" :title="$t('aboutModal.title')" :locked="installing" @close="$emit('close')">
-    <div class="product">
-      <img src="../assets/logo.png" alt="" width="54" height="54" />
-      <div>
-        <h3>Anti-Power</h3>
-        <span>{{ $t('app.version', { version }) }}</span>
-      </div>
-    </div>
-    <p class="description">{{ $t('aboutModal.desc') }}</p>
+  <AppModal v-if="open" :title="$t('titleBar.about')" :locked="installing" @close="$emit('close')">
+    <header>
+      <img src="../assets/logo.png" alt="" width="64" height="64" />
+      <h2>Anti-Power</h2>
+      <span class="version selectable">v{{ version }}</span>
+    </header>
 
-    <section class="updates" :class="{ ready, failed }" role="status">
-      <div class="status-line">
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <path v-if="failed" d="M10 5.5v5m0 3h.01M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Z" />
-          <path v-else-if="ready || update.status === 'current'" d="m6.5 10 2.5 2.5L14 7.5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Z" />
-          <path v-else d="M10 2.5V12m-4-4 4 4 4-4M3 12v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" />
-        </svg>
-        <strong v-if="update.status === 'ready' || update.status === 'manual'">
-          {{ $t('aboutModal.' + update.status + 'Version', { version: update.version }) }}
-        </strong>
-        <strong v-else>{{ $t('aboutModal.' + update.status) }}</strong>
-        <span v-if="update.status === 'downloading' && update.percent !== null">{{ update.percent }}%</span>
-      </div>
-      <progress v-if="update.status === 'downloading'" max="100" :value="update.percent ?? undefined" :aria-label="$t('aboutModal.downloading')" />
-      <template v-if="ready">
-        <p>{{ $t(busy ? 'aboutModal.busy' : 'aboutModal.onQuit') }}</p>
-        <div class="actions">
-          <button :disabled="busy" @click="install(false)">{{ $t('aboutModal.quit') }}</button>
-          <button class="primary" :disabled="busy" @click="install(true)">{{ $t('aboutModal.restart') }}</button>
+    <section class="updates" :class="{ failed }">
+      <div v-if="update.status !== 'idle'" role="status">
+        <div class="status-line">
+          <span v-if="['checking', 'downloading', 'installing'].includes(update.status)" class="spinner" aria-hidden="true"></span>
+          <svg v-else-if="ready || update.status === 'current'" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8.2 6.4 11.5 13 4.8" stroke="var(--ag-success)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" fill="none" />
+          </svg>
+          <span v-if="update.status === 'ready' || update.status === 'manual'">
+            {{ $t('aboutModal.' + update.status + 'Version', { version: update.version }) }}
+          </span>
+          <span v-else>{{ $t('aboutModal.' + update.status) }}</span>
+          <span v-if="update.status === 'downloading' && update.percent !== null">{{ update.percent }}%</span>
         </div>
-      </template>
-      <div v-else-if="!installing && update.status !== 'checking' && update.status !== 'downloading'" class="actions">
-        <button v-if="failed || update.status === 'manual'" @click="openUrl(githubUrl + '/releases/latest')">
-          {{ $t('aboutModal.download') }}
-        </button>
+        <progress v-if="update.status === 'downloading'" max="100" :value="update.percent ?? undefined" :aria-label="$t('aboutModal.downloading')" />
+        <p v-if="ready">{{ $t(busy ? 'aboutModal.busy' : 'aboutModal.onQuit') }}</p>
+      </div>
+      <div v-if="ready" class="actions">
+        <button :disabled="busy" @click="install(false)">{{ $t('aboutModal.quit') }}</button>
+        <button class="primary" :disabled="busy" @click="install(true)">{{ $t('aboutModal.restart') }}</button>
+      </div>
+      <div v-else-if="failed || update.status === 'manual'" class="actions">
+        <button @click="openUrl(githubUrl + '/releases/latest')">{{ $t('aboutModal.download') }}</button>
         <button @click="checkUpdate(true)">{{ $t('aboutModal.checkUpdate') }}</button>
       </div>
+      <button v-else-if="update.status === 'idle' || update.status === 'current'" @click="checkUpdate(true)">
+        {{ $t('aboutModal.checkUpdate') }}
+      </button>
     </section>
 
-    <template #footer>
-      <div class="footer">
-        <span>{{ $t('aboutModal.copyright') }}</span>
-        <button :disabled="installing" @click="openUrl(githubUrl)">{{ $t('aboutModal.repo') }} ↗</button>
-      </div>
-    </template>
+    <footer>
+      <span>© 2026 Anti-Power · GPL-3.0</span>
+      <button :disabled="installing" @click="openUrl(githubUrl)">
+        GitHub
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M3 9 9 3M3.5 3H9v5.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </footer>
   </AppModal>
 </template>
 
 <style scoped>
-.product, .status-line, .actions, .footer {
+header {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
 }
 
-.product {
-  gap: 14px;
-  padding-top: 6px;
-  font-size: 12px;
-  color: var(--ag-text-tertiary);
+header img {
+  margin-bottom: 14px;
+  filter: drop-shadow(0 1px 1px rgba(18, 29, 62, 0.12)) drop-shadow(0 6px 12px rgba(18, 29, 62, 0.18));
 }
 
-.product img {
-  border-radius: 13px;
-  box-shadow: var(--ag-shadow-md);
-}
-
-.product h3 {
-  font-size: 19px;
-  font-weight: 650;
+h2 {
   color: var(--ag-text-strong);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
 }
 
-.description, .updates p {
-  font-size: 12px;
+.version {
+  margin-top: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--ag-surface-2);
+  box-shadow: inset 0 0 0 1px var(--ag-border);
+  font-family: var(--ag-font-mono);
+  font-size: 11px;
+  line-height: 19px;
   color: var(--ag-text-secondary);
 }
 
-.description { margin: 12px 0 16px; }
+.updates, .status-line, .actions, footer, footer button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
 
 .updates {
-  padding: 14px;
-  margin-bottom: 6px;
-  border-radius: var(--radius-lg);
-  background: var(--ag-surface-2);
+  min-height: 32px;
+  margin: 20px 0 22px;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  text-align: center;
+  color: var(--ag-text-secondary);
 }
 
-.status-line {
-  font-size: 13px;
-  color: var(--ag-text-strong);
-}
-
-.status-line strong { flex: 1; font-weight: 600; }
-.ready .status-line { color: var(--ag-success); }
 .failed .status-line { color: var(--ag-error); }
-.updates p { margin-top: 5px; }
+.updates p { margin-top: 4px; }
+.actions { width: 100%; gap: 8px; align-items: stretch; }
+.actions button { flex: 1; }
 
-.status-line svg {
-  width: 17px;
-  height: 17px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ag-border-hover);
+  border-top-color: var(--ag-accent);
+  animation: spin 0.8s linear infinite;
 }
 
 progress {
   display: block;
-  margin-top: 10px;
-  width: 100%;
-  height: 6px;
+  width: 220px;
+  height: 4px;
+  margin: 8px auto 0;
   accent-color: var(--ag-accent);
   border-radius: var(--radius-pill);
   overflow: hidden;
@@ -181,31 +185,33 @@ progress {
 
 progress[value] { appearance: none; background: var(--ag-border); }
 progress[value]::-webkit-progress-bar { background: transparent; }
-progress[value]::-webkit-progress-value { background: var(--ag-accent); border-radius: var(--radius-pill); }
+progress[value]::-webkit-progress-value { background: var(--ag-accent); }
 
-.actions { margin-top: 12px; }
-button { cursor: pointer; font-size: 12px; font-weight: 550; }
-button:disabled { cursor: not-allowed; opacity: 0.55; }
+button { cursor: pointer; font-weight: 500; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }
 
-.actions button {
-  flex: 1;
-  padding: 7px;
-  border-radius: var(--radius-md);
+.updates button {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
   background: var(--ag-surface);
   color: var(--ag-text-strong);
-  box-shadow: var(--ag-shadow-sm), inset 0 0 0 1px var(--ag-border);
+  box-shadow: inset 0 0 0 1px var(--ag-border-hover);
+  transition: background var(--transition-fast);
 }
 
-.actions button:hover:not(:disabled) { background: var(--ag-surface-3); }
-.actions .primary { background: var(--ag-accent-solid); color: white; }
-.actions .primary:hover:not(:disabled) { background: var(--ag-accent-solid-hover); }
+.updates button:hover:not(:disabled) { background: var(--ag-hover); }
+.updates .primary { background: var(--ag-accent-solid); box-shadow: none; color: white; }
+.updates .primary:hover:not(:disabled) { background: var(--ag-accent-solid-hover); }
 
-.footer {
+footer {
   justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid var(--ag-border);
   color: var(--ag-text-tertiary);
   font-size: 11px;
 }
 
-.footer button { color: var(--ag-accent); }
-.footer button:hover { text-decoration: underline; }
+footer button { gap: 2px; color: var(--ag-text-secondary); transition: color var(--transition-fast); }
+footer button:hover:not(:disabled) { color: var(--ag-accent); }
 </style>
