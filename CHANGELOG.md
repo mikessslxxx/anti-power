@@ -4,6 +4,17 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.0-beta.2 (2026-12-14)
+
+### Session management
+- Browse and export Antigravity sessions from T3 Code and Magpie. Clear selected or matching T3 Code indexes while keeping full sessions
+- Optionally remove source-specific Cockpit Tools session cache entries and local RPC usage files when deleting sessions
+- Keep Usage Monitor titles and prompts while a copy of the session remains in T3 Code or Magpie
+- Clear matching search entries in Usage Monitor 1.6.4 while keeping usage and costs. On macOS, quit UsageMonitorBar and click **Refresh** to resume cleanup
+- Check session storage on macOS with Antigravity CLI 1.5.30
+
+---
+
 ## v5.7.0-beta.1 (2026-12-13)
 
 ### Plugins

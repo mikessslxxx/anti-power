@@ -6,6 +6,7 @@ mod antigravity_store;
 mod cc_switch;
 mod cleanup_extras;
 mod client_versions;
+mod cockpit_cache;
 mod deletion_preview;
 mod index_only;
 mod log_guard;

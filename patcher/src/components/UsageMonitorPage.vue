@@ -260,7 +260,9 @@ function refreshLinks() {
 
 function uninstall() {
   return changePlugin(async () => {
-    const confirmed = await ask(t('pluginModal.uninstallConfirm'), {
+    const prompt = t('pluginModal.uninstallConfirm')
+      + (showLauncher.value ? '\n\n' + t('pluginModal.menuBarUninstall') : '');
+    const confirmed = await ask(prompt, {
       title: t('pluginModal.title'),
       kind: 'warning',
       okLabel: t('pluginModal.uninstall'),

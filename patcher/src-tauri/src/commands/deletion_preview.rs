@@ -210,7 +210,7 @@ pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
 mod tests {
     use super::*;
     use crate::commands::antigravity_clean::{delete_with_indexes, ConfirmChange};
-    use crate::commands::antigravity_store::{CLI, DESKTOP, INDEX_DB};
+    use crate::commands::antigravity_store::{CLI, DESKTOP, INDEX_DB, T3};
     use crate::commands::sessions::DeleteReport;
     use rusqlite::{params, Connection};
     use std::{cell::Cell, fs};
@@ -223,7 +223,9 @@ mod tests {
     const G: &str = "11111111-0000-4000-8000-000000000006";
 
     fn row(home: &Path, provider: &str, id: &str, parent: Option<&str>, full: bool) -> SessionRef {
-        let root = home.join(if provider == CLI {
+        let root = home.join(if provider == T3 {
+            ".t3/userdata/providers/antigravity/sample/antigravity-acp"
+        } else if provider == CLI {
             ".gemini/antigravity-cli"
         } else {
             ".gemini/antigravity"
@@ -250,6 +252,117 @@ mod tests {
             source_path,
             index_only: !full,
         }
+    }
+
+    #[test]
+    fn t3_only_removes_matching_indexes_and_preserves_unrelated_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let selected = [row(home, DESKTOP, P, None, true)];
+        let copy = row(home, T3, P, None, false);
+        let unrelated = row(home, T3, D, None, false);
+        let plan = preview(home, &selected);
+        assert_eq!(plan.matching_index_count, 1);
+        assert!(plan.orphan_indexes.is_empty());
+        let report = delete_confirmed(home, &selected, &plan);
+        assert_eq!(report.errors, [None]);
+        assert!(
+            report.recovery.warnings.is_empty(),
+            "{:?}",
+            report.recovery.warnings
+        );
+        assert!(!indexed(home, &copy));
+        assert!(indexed(home, &unrelated));
+        let selected = [unrelated.clone()];
+        assert_eq!(
+            delete_confirmed(home, &selected, &preview(home, &selected)).errors,
+            [None]
+        );
+        assert!(!indexed(home, &unrelated));
+    }
+
+    #[test]
+    fn selected_and_matching_t3_indexes_leave_plugin_files_untouched() {
+        for direct in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path();
+            let index = row(home, T3, P, None, false);
+            let panel = locate_store(home, &index)
+                .unwrap()
+                .join("sidecar_data/demo/panel");
+            let event = panel.join("events/123.json");
+            let log = panel.join("logs/sidecar.log");
+            fs::create_dir_all(event.parent().unwrap()).unwrap();
+            fs::create_dir_all(log.parent().unwrap()).unwrap();
+            let bytes = serde_json::json!({"payload":{"conversationMetadata":{"metadata":{"rootConversationId":P}}}}).to_string();
+            let lines = format!("session {P}\nkeep\n");
+            fs::write(&event, &bytes).unwrap();
+            fs::write(&log, &lines).unwrap();
+            let selected = [if direct {
+                index.clone()
+            } else {
+                row(home, DESKTOP, P, None, true)
+            }];
+            let report = delete_confirmed(home, &selected, &preview(home, &selected));
+            assert_eq!(report.errors, [None]);
+            assert!(!indexed(home, &index));
+            assert_eq!(fs::read_to_string(event).unwrap(), bytes);
+            assert_eq!(fs::read_to_string(log).unwrap(), lines);
+        }
+    }
+
+    #[test]
+    fn rpc_files_still_protect_matching_and_historical_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let selected = [row(home, DESKTOP, P, None, true)];
+        let matching = row(home, CLI, P, None, false);
+        let historical = row(home, CLI, D, None, false);
+        let root = locate_store(home, &matching).unwrap();
+        let before = preview(home, &selected);
+        assert_eq!(
+            (before.matching_index_count, before.orphan_indexes.len()),
+            (1, 1)
+        );
+        for id in [P, D] {
+            let dir = root
+                .join(crate::commands::antigravity_store::RPC_CACHE)
+                .join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("usage.jsonl"), "{}").unwrap();
+        }
+        let after = preview(home, &selected);
+        assert_eq!(after.matching_index_count, 0);
+        assert!(after.orphan_indexes.is_empty());
+        let report = delete_confirmed(home, &selected, &before);
+        assert_eq!(report.errors, [None]);
+        assert!(indexed(home, &matching) && indexed(home, &historical));
+    }
+
+    #[test]
+    fn rechecks_t3_copies_and_refuses_forged_index_flags_and_live_children() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let selected = [row(home, DESKTOP, P, None, true)];
+        let mut copy = row(home, T3, P, None, false);
+        let plan = preview(home, &selected);
+        fs::write(copy.source_path.with_extension("pb"), b"new").unwrap();
+        let report = delete_confirmed(home, &selected, &plan);
+        assert!(!report.recovery.warnings.is_empty());
+        assert!(indexed(home, &copy));
+        copy.index_only = false;
+        assert!(locate_store(home, &copy).is_err());
+        copy.index_only = true;
+        let parent = row(home, T3, D, None, false);
+        let child = row(home, T3, E, Some(D), true);
+        let targets = [copy, parent];
+        let report = delete_confirmed(home, &targets, &preview(home, &targets));
+        assert!(report.errors.iter().all(Option::is_some));
+        assert!(targets.iter().all(|r| indexed(home, r)));
+        assert_eq!(
+            fs::read(child.source_path.with_extension("pb")).unwrap(),
+            b"session"
+        );
     }
 
     #[test]
@@ -446,7 +559,7 @@ mod tests {
         plan: &DeletePreview,
         confirm: &ConfirmChange<'_>,
     ) -> (DeleteReport, BTreeSet<PathBuf>) {
-        delete_with_indexes(home, rows, plan, Default::default(), || Ok(()), confirm)
+        delete_with_indexes(home, rows, plan, Default::default(), |_| Ok(()), confirm)
     }
 
     fn reparent(root: &Path, child: &str, parent: &str, depth: i64) {
@@ -546,7 +659,7 @@ mod tests {
             &selected,
             &plan,
             Default::default(),
-            || Err("client running".into()),
+            |_| Err("client running".into()),
             &|_, _, _| panic!("Unexpected change"),
         );
         assert!(failed.errors[0].is_some());
@@ -999,7 +1112,7 @@ mod tests {
             &selected,
             &plan,
             Default::default(),
-            || {
+            |_| {
                 if fs::read_dir(&root)?.any(|entry| {
                     entry
                         .unwrap()

@@ -2,7 +2,8 @@
 
 use super::antigravity_scan::{contains_id, history_owner, live_ids, mentions_any, open_db};
 use super::antigravity_store::{
-    checked_file, checked_path, locate, valid_id, CLI, DESKTOP, INDEX_DB, METADATA,
+    checked_file, checked_path, is_t3_store, locate, valid_id, CLI, DESKTOP, INDEX_DB, MAGPIE,
+    METADATA, RPC_CACHE, T3,
 };
 use super::cc_switch;
 use super::cleanup_extras::{self, Cleaned};
@@ -194,7 +195,7 @@ pub(super) fn delete_with_indexes(
     sessions: &[SessionRef],
     preview: &DeletePreview,
     options: CleanOptions,
-    check_clients: impl Fn() -> Result<()>,
+    check_clients: impl Fn(bool) -> Result<()>,
     confirm: &ConfirmChange<'_>,
 ) -> (DeleteReport, BTreeSet<PathBuf>) {
     let mut consent = CascadeConsent::new(confirm);
@@ -308,7 +309,7 @@ fn delete_with(
     sessions: &[SessionRef],
     options: CleanOptions,
     scope: Scope<'_>,
-    check_clients: &dyn Fn() -> Result<()>,
+    check_clients: &dyn Fn(bool) -> Result<()>,
     confirmed_ids: &StoreIds,
     consent: &mut CascadeConsent<'_>,
 ) -> Batch {
@@ -327,7 +328,7 @@ fn delete_with(
             Err(error) => results[i] = Some(error),
         }
     }
-    if let Err(error) = check_clients() {
+    if let Err(error) = check_clients(false) {
         for (i, _) in stores.into_values().flatten() {
             results[i] = Some(error.to_string());
         }
@@ -356,6 +357,23 @@ fn delete_with(
             } => protected_roots.get(&root),
             _ => None,
         };
+        // Recheck the entire T3 branch even when the selection says index-only
+        let t3 = is_t3_store(&root);
+        let none = BTreeSet::new();
+        let scope = if t3 && matches!(scope, Scope::Selected) {
+            Scope::MatchingIndexes(&none)
+        } else {
+            scope
+        };
+        let options = if t3 {
+            CleanOptions {
+                cockpit: options.cockpit,
+                ..Default::default()
+            }
+        } else {
+            options
+        };
+        let check_store = || check_clients(t3);
         let mut clean_group = |rows: &[&str]| -> Result<()> {
             loop {
                 match clean(
@@ -375,7 +393,7 @@ fn delete_with(
                     },
                     options,
                     scope,
-                    check_clients,
+                    check_store,
                 ) {
                     Ok(committed) => {
                         full_ids.extend(committed.full_ids);
@@ -431,6 +449,9 @@ pub(super) fn locate_store(
     home: &Path,
     session: &SessionRef,
 ) -> std::result::Result<PathBuf, String> {
+    if session.provider_id == MAGPIE || (session.provider_id == T3 && !session.index_only) {
+        return Err("This session is read-only".into());
+    }
     let (root, id) = locate(home, &session.provider_id, &session.source_path)?;
     if id != session.session_id {
         return Err("Antigravity conversation ID does not match its source".into());
@@ -454,9 +475,18 @@ struct Running {
     clients: Vec<(Client, u32, String)>,
     cc_switch: bool,
     magpie: bool,
+    t3: bool,
+    cockpit: bool,
 }
 
 impl Running {
+    fn require_t3_closed(self) -> Result<Self> {
+        if self.t3 {
+            return Err("Quit T3 Code before cleaning its indexes".into());
+        }
+        self.require_closed()
+    }
+
     fn require_magpie_closed(self) -> Result<Self> {
         if self.magpie {
             return Err("Quit Magpie before cleaning its model probe sessions".into());
@@ -489,8 +519,13 @@ impl Running {
     }
 }
 
-fn require_clients_closed() -> Result<()> {
-    running_clients()?.require_closed().map(drop)
+fn require_clients_closed(t3: bool) -> Result<()> {
+    let running = running_clients()?;
+    if t3 {
+        running.require_t3_closed().map(drop)
+    } else {
+        running.require_closed().map(drop)
+    }
 }
 
 fn running_clients() -> Result<Running> {
@@ -531,10 +566,17 @@ fn running_clients() -> Result<Running> {
                 .push((client, process.pid().as_u32(), name.to_string()));
         }
         running.cc_switch |= cc_switch::is_process_name(&name);
-        running.magpie |= matches!(
-            name.to_ascii_lowercase().trim_end_matches(".exe"),
-            "magpie" | "magpie-bun"
+        let lower = name.to_ascii_lowercase();
+        let executable = lower.trim_end_matches(".exe");
+        running.t3 |= matches!(
+            executable,
+            "t3" | "t3code" | "t3-code" | "t3 code" | "t3 code (beta)" | "t3 code (nightly)"
+        ) || executable.starts_with("t3 code helper");
+        running.cockpit |= matches!(
+            executable,
+            "cockpit-tools" | "cockpit_tools" | "cockpit tools" | "cockpittools"
         );
+        running.magpie |= matches!(executable, "magpie" | "magpie-bun");
     }
     running.clients.sort_unstable_by_key(|(_, pid, _)| *pid);
     Ok(running)
@@ -615,19 +657,6 @@ pub(super) fn sweep_usage_monitor(home: &Path, recovery: &mut RecoveryStatus) {
     }
 }
 
-pub(super) fn recover_magpie_pending(home: &Path, recovery: &mut RecoveryStatus) -> bool {
-    let root = match magpie_probes::root(home) {
-        Ok(Some(root)) => root,
-        Ok(None) => return false,
-        Err(error) => {
-            recovery.warnings.push(format!("Magpie: {error}"));
-            return false;
-        }
-    };
-    recover_store(home, &root, true, recovery);
-    true
-}
-
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     local_done: bool,
@@ -640,6 +669,13 @@ struct Receipt {
 }
 
 impl Receipt {
+    fn needs_session_ids(&self) -> bool {
+        !self.local_done
+            || self.options.cc_switch
+            || self.options.usage_monitor
+            || self.options.cockpit
+    }
+
     fn read(path: &Path) -> Result<Self> {
         let receipt: Self = serde_json::from_reader(File::open(path)?)?;
         if !receipt.ids.iter().all(|id| valid_id(id))
@@ -668,12 +704,18 @@ fn receipts(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn recover_store(home: &Path, root: &Path, is_magpie: bool, recovery: &mut RecoveryStatus) {
+pub(super) fn recover_store(
+    home: &Path,
+    root: &Path,
+    is_magpie: bool,
+    recovery: &mut RecoveryStatus,
+) {
     match recover_store_with(home, root, is_magpie, running_clients) {
         Ok(status) => {
             recovery.warnings.extend(status.warnings);
             recovery.cc_switch_verification_pending |= status.cc_switch_verification_pending;
             recovery.usage_monitor_cleanup_pending |= status.usage_monitor_cleanup_pending;
+            recovery.cockpit_cleanup_pending |= status.cockpit_cleanup_pending;
         }
         Err(error) => recovery
             .warnings
@@ -698,6 +740,8 @@ fn recover_store_with(
         let running = clients()?;
         let closed = if is_magpie {
             running.require_magpie_closed()
+        } else if is_t3_store(root) {
+            running.require_t3_closed()
         } else {
             running.require_closed()
         };
@@ -706,25 +750,35 @@ fn recover_store_with(
             Err(error) if stages.is_empty() => {
                 let pending_receipts = receipts(locked)?;
                 // Pure cache and sync follow-ups can wait for the clients to close
+                let mut status = RecoveryStatus {
+                    cc_switch_verification_pending: checked_file(locked, SYNC_PENDING)?.is_some(),
+                    ..Default::default()
+                };
                 for path in &pending_receipts {
                     let receipt = Receipt::read(path)?;
                     if !receipt.local_done
-                        || !receipt.options.usage_monitor
+                        || !(receipt.options.usage_monitor || receipt.options.cockpit)
                         || receipt.options.app_cache
                         || receipt.options.cc_switch
                     {
                         return Err(error);
                     }
+                    status.usage_monitor_cleanup_pending |= receipt.options.usage_monitor;
+                    status.cockpit_cleanup_pending |= receipt.options.cockpit;
                 }
-                return Ok(RecoveryStatus {
-                    cc_switch_verification_pending: checked_file(locked, SYNC_PENDING)?.is_some(),
-                    usage_monitor_cleanup_pending: !pending_receipts.is_empty(),
-                    ..Default::default()
-                });
+                return Ok(status);
             }
             Err(error) => return Err(error),
         };
-        let replay = || replay_extras(home, root, running.cc_switch, usage_monitor::writer_running);
+        let replay = || {
+            replay_extras(
+                home,
+                root,
+                running.cc_switch,
+                usage_monitor::writer_running,
+                || Ok(running_clients()?.cockpit),
+            )
+        };
         if !stages.is_empty() {
             let mut warnings = Vec::new();
             let connection = match open_index(locked) {
@@ -756,20 +810,24 @@ fn recover_store_with(
     })
 }
 
-fn replay_extras(
+pub(super) fn replay_extras(
     home: &Path,
     root: &Path,
     cc_running: bool,
     monitor_running: fn() -> Result<bool>,
+    cockpit_running: fn() -> Result<bool>,
 ) -> Result<RecoveryStatus> {
     let mut warnings = Vec::new();
     let mut monitor_pending = false;
+    let mut cockpit_pending = false;
     let pending = root.join(SYNC_PENDING);
     let mut verify = checked_file(root, SYNC_PENDING)?.is_some();
     let mut swept = false;
     let receipts = receipts(root)?;
     let provider = if root == home.join(".gemini/antigravity") {
         DESKTOP
+    } else if is_t3_store(root) {
+        T3
     } else {
         CLI
     };
@@ -778,11 +836,7 @@ fn replay_extras(
             let mut receipt = Receipt::read(&path)?;
             // Recheck the store on replay in case the user has restored a backup
             let mut can_clean_targets = true;
-            if !receipt.ids.is_empty()
-                && (!receipt.local_done
-                    || receipt.options.cc_switch
-                    || receipt.options.usage_monitor)
-            {
+            if !receipt.ids.is_empty() && receipt.needs_session_ids() {
                 match live_ids(home, root, provider, Some(&receipt.ids)) {
                     Ok(live) => receipt
                         .ids
@@ -814,6 +868,13 @@ fn replay_extras(
                 receipt.options.app_cache = !errors.is_empty();
                 warnings.extend(errors);
             }
+            if receipt.options.cockpit && can_clean_targets {
+                match super::cockpit_cache::clean(home, &group, cockpit_running) {
+                    Ok(CacheCleanup::Complete) => receipt.options.cockpit = false,
+                    Ok(CacheCleanup::Pending) => cockpit_pending = true,
+                    Err(error) => warnings.push(format!("Cockpit Tools: {error}")),
+                }
+            }
             if receipt.options.usage_monitor && can_clean_targets {
                 match usage_monitor::clean(home, &group, &receipt.selected_ids, monitor_running) {
                     Ok(CacheCleanup::Complete) => receipt.options.usage_monitor = false,
@@ -844,23 +905,14 @@ fn replay_extras(
                 }
                 warnings.extend(result.warnings);
             }
-            if receipt.local_done
-                && !receipt.options.app_cache
-                && !receipt.options.cc_switch
-                && !receipt.options.usage_monitor
-            {
-                fs::remove_file(&path)?;
-            } else {
-                receipt.ids = if receipt.local_done
-                    && !receipt.options.cc_switch
-                    && !receipt.options.usage_monitor
-                {
-                    BTreeSet::new()
-                } else {
-                    group.ids
-                };
-                cleanup_extras::replace_file(&path, &serde_json::to_vec(&receipt)?)?;
+            receipt.ids = group.ids;
+            if !receipt.needs_session_ids() {
+                if !receipt.options.app_cache {
+                    return Ok(fs::remove_file(&path)?);
+                }
+                receipt.ids.clear();
             }
+            cleanup_extras::replace_file(&path, &serde_json::to_vec(&receipt)?)?;
             Ok(())
         })();
         if let Err(error) = outcome {
@@ -882,6 +934,7 @@ fn replay_extras(
         warnings,
         cc_switch_verification_pending: verify && cc_running,
         usage_monitor_cleanup_pending: monitor_pending,
+        cockpit_cleanup_pending: cockpit_pending,
     })
 }
 
@@ -1067,6 +1120,11 @@ fn clean_locked(
         files.extend(session_files(root, &full_targets)?);
         files
     };
+    if options.rpc_cache && matches!(scope, Scope::Selected) {
+        for id in &ids {
+            files.extend(super::antigravity_scan::rpc_files(root, id)?);
+        }
+    }
     let brain = root.join("brain");
     let attachment_ids = files
         .iter()
@@ -1107,9 +1165,10 @@ fn clean_locked(
             }
         }
     }
-    // Probes have no sidecar state or external usage records
+    // T3 index cleanup leaves plugin events and logs untouched
+    let skip_local = probes_only || is_t3_store(root);
     let mut events = BTreeMap::new();
-    if !probes_only {
+    if !skip_local {
         sidecar_changes(root, &ids, &mut events, &mut replacements)?;
         files.extend(events.keys().cloned());
     }
@@ -1145,10 +1204,10 @@ fn clean_locked(
         BTreeSet::new()
     };
     let receipt = Receipt {
-        local_done: probes_only,
+        local_done: skip_local,
         selected_ids,
         ids,
-        deleted_databases: if probes_only {
+        deleted_databases: if skip_local {
             BTreeSet::new()
         } else {
             stage.deleted_databases()
@@ -2299,6 +2358,13 @@ impl PlannedFile {
                 .iter()
                 .any(|name| self.path == Path::new(name));
         }
+        if let Ok(rest) = self.path.strip_prefix(RPC_CACHE) {
+            return rest.parent().and_then(Path::to_str).is_some_and(valid_id)
+                && matches!(
+                    rest.file_name().and_then(|name| name.to_str()),
+                    Some("usage.jsonl" | "manifest.json")
+                );
+        }
         let Some(id) = self.path.file_stem().and_then(|stem| stem.to_str()) else {
             return false;
         };
@@ -3080,11 +3146,46 @@ mod tests {
         cc_switch: true,
         usage_monitor: false,
         app_cache: false,
+        cockpit: false,
+        rpc_cache: false,
     };
     const CC_SWITCH_AND_APP_CACHE_CLEANUP: CleanOptions = CleanOptions {
         app_cache: true,
         ..CC_SWITCH_CLEANUP
     };
+
+    #[test]
+    fn rpc_cleanup_stages_only_recognized_files_and_rolls_back_on_interruption() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let directory = root.join(RPC_CACHE).join(TARGET);
+        fs::create_dir_all(&directory).unwrap();
+        for name in ["manifest.json", "usage.jsonl", "unrelated"] {
+            fs::write(directory.join(name), "original").unwrap();
+        }
+        clean(root, CLI_INDEX, &[TARGET]).unwrap();
+        assert!(directory.join("manifest.json").exists());
+        let options = CleanOptions {
+            rpc_cache: true,
+            ..Default::default()
+        };
+        let result = clean_with_client_check(root, CLI_INDEX, &[TARGET], options, || {
+            if directory.join("usage.jsonl").exists() {
+                Ok(())
+            } else {
+                Err("interrupted".into())
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read(directory.join("usage.jsonl")).unwrap(),
+            b"original"
+        );
+        clean_with_options(root, CLI_INDEX, &[TARGET], options).unwrap();
+        assert!(!directory.join("usage.jsonl").exists());
+        assert!(!directory.join("manifest.json").exists());
+        assert_eq!(fs::read(directory.join("unrelated")).unwrap(), b"original");
+    }
 
     fn summary_entry(id: &str, timestamp: bool) -> Vec<u8> {
         let mut entry = vec![if timestamp { 18 } else { 10 }, 40, 10, 36];
@@ -3094,7 +3195,8 @@ mod tests {
     }
 
     fn replay_extras(home: &Path, root: &Path, cc_running: bool) -> Result<Vec<String>> {
-        super::replay_extras(home, root, cc_running, || Ok(false)).map(|status| status.warnings)
+        super::replay_extras(home, root, cc_running, || Ok(false), || Ok(false))
+            .map(|status| status.warnings)
     }
 
     fn clean(root: &Path, index: &str, ids: &[&str]) -> Result<()> {
@@ -3188,7 +3290,7 @@ mod tests {
             selected,
             &preview,
             options,
-            check_clients,
+            |_| check_clients(),
             &|_, _, _| panic!("Unexpected change"),
         )
     }
@@ -3206,7 +3308,7 @@ mod tests {
             selected,
             options,
             scope,
-            &check_clients,
+            &|_| check_clients(),
             &stores,
             &mut CascadeConsent::new(&|_, _, _| panic!("Unexpected change")),
         );
@@ -4079,7 +4181,7 @@ mod tests {
         assert_eq!(sync_rows(&db), [app_cursor]);
         clean_with_options(&cli, CLI_INDEX, &[TARGET], CC_SWITCH_AND_APP_CACHE_CLEANUP).unwrap();
         insert_cursor(&db, &cli, TARGET);
-        let deferred = super::replay_extras(home, &cli, true, || Ok(false)).unwrap();
+        let deferred = super::replay_extras(home, &cli, true, || Ok(false), || Ok(false)).unwrap();
         assert!(deferred.cc_switch_verification_pending && deferred.warnings.is_empty());
         assert!(sync_rows(&db).is_empty());
         assert!(!cache.exists());
@@ -4666,7 +4768,7 @@ mod tests {
                 usage_monitor: true,
                 ..Default::default()
             },
-            || Ok(()),
+            |_| Ok(()),
             &|root, ids, indexes| {
                 assert_eq!(root, cli);
                 assert_eq!(ids, &BTreeSet::from([REMOTE.to_owned()]));
@@ -5266,7 +5368,7 @@ mod tests {
             original
         );
         fs::remove_file(profile.join("conversation_summaries.db")).unwrap();
-        let busy = super::replay_extras(home, &cli, false, || Ok(true)).unwrap();
+        let busy = super::replay_extras(home, &cli, false, || Ok(true), || Ok(false)).unwrap();
         assert!(busy.usage_monitor_cleanup_pending && busy.warnings.is_empty());
         assert!(!cli
             .join("conversations")
@@ -5311,7 +5413,7 @@ mod tests {
         .unwrap();
 
         // The standalone writer has not created the cache file yet
-        let busy = super::replay_extras(home, &cli, false, || Ok(true)).unwrap();
+        let busy = super::replay_extras(home, &cli, false, || Ok(true), || Ok(false)).unwrap();
         assert!(busy.usage_monitor_cleanup_pending && busy.warnings.is_empty());
         assert_eq!(receipts(&cli).unwrap().len(), 1);
         let reopened = recover_store_with(home, &cli, false, || {
@@ -5331,11 +5433,17 @@ mod tests {
         original[TARGET]["appSource"] = json!("ide");
         original[TARGET]["steps"][0]["turnPrompt"] = json!("private prompt");
         fs::write(&cache, serde_json::to_vec(&original).unwrap()).unwrap();
-        let failed =
-            super::replay_extras(home, &cli, false, || Err("process check failed".into())).unwrap();
+        let failed = super::replay_extras(
+            home,
+            &cli,
+            false,
+            || Err("process check failed".into()),
+            || Ok(false),
+        )
+        .unwrap();
         assert!(!failed.usage_monitor_cleanup_pending && !failed.warnings.is_empty());
         assert_eq!(receipts(&cli).unwrap().len(), 1);
-        let done = super::replay_extras(home, &cli, false, || Ok(false)).unwrap();
+        let done = super::replay_extras(home, &cli, false, || Ok(false), || Ok(false)).unwrap();
         assert!(!done.usage_monitor_cleanup_pending && done.warnings.is_empty());
         assert!(receipts(&cli).unwrap().is_empty());
         let after: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();

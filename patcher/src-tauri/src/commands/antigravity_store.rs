@@ -4,8 +4,25 @@ use std::path::{Component, Path, PathBuf};
 
 pub(super) const DESKTOP: &str = "antigravity";
 pub(super) const CLI: &str = "agy";
+pub(super) const T3: &str = "t3code";
+const T3_STORE: &str = "antigravity-acp";
+pub(super) const MAGPIE: &str = "magpie";
+pub(super) const RPC_CACHE: &str = ".token-monitor/rpc-cache/v1";
 pub(super) const INDEX_DB: &str = "conversation_summaries.db";
 pub(super) const METADATA: &str = "cache/conversation_metadata.json";
+
+pub(super) fn is_t3_store(root: &Path) -> bool {
+    root.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(T3_STORE))
+}
+
+// Synthetic homes must never inherit paths to the user's real bridge stores
+pub(super) fn store_override(name: &str) -> Option<std::ffi::OsString> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os(name)
+}
 
 // Electron data folder of the Antigravity App, relative to the home directory
 #[cfg(target_os = "macos")]
@@ -57,9 +74,18 @@ fn store_roots(
     warnings: &mut Vec<String>,
 ) -> io::Result<Vec<PathBuf>> {
     let gemini = home.join(".gemini");
+    let mut roots = Vec::new();
     match provider_id {
         DESKTOP => return Ok(vec![session_store_path(gemini.join("antigravity"))?]),
-        CLI => {}
+        MAGPIE => {
+            return super::magpie_probes::root(home)
+                .map_err(|error| io::Error::other(error.to_string()))?
+                .map(session_store_path)
+                .transpose()
+                .map(|root| root.into_iter().collect())
+        }
+        CLI => roots.push(session_store_path(gemini.join("antigravity-cli"))?),
+        T3 => {}
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -67,9 +93,20 @@ fn store_roots(
             ))
         }
     }
-    let mut roots = vec![session_store_path(gemini.join("antigravity-cli"))?];
-    let relative = Path::new(".cc-switch/agy");
-    let entries = match resolve_path(home, relative, true)
+    let (relative, child) = if provider_id == T3 {
+        let base = store_override("T3CODE_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".t3"));
+        let base = base
+            .strip_prefix(home)
+            .map_err(|_| io::Error::other("T3CODE_HOME is outside the home directory"))?;
+        (base.join("userdata/providers/antigravity"), T3_STORE)
+    } else {
+        (PathBuf::from(".cc-switch/agy"), "antigravity-cli")
+    };
+    let first_profile = roots.len();
+    let entries = match resolve_path(home, &relative, true)
         .and_then(|path| path.map(fs::read_dir).transpose())
     {
         Ok(Some(entries)) => entries,
@@ -82,7 +119,7 @@ fn store_roots(
             return Ok(roots);
         }
         Err(error) if scan == ProfileScan::Listing => {
-            warnings.push(format!("{}: {error}", home.join(relative).display()));
+            warnings.push(format!("{}: {error}", home.join(&relative).display()));
             return Ok(roots);
         }
         Err(error) => return Err(error),
@@ -91,23 +128,27 @@ fn store_roots(
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) if scan == ProfileScan::Listing => {
-                warnings.push(format!("{}: {error}", home.join(relative).display()));
+                warnings.push(format!("{}: {error}", home.join(&relative).display()));
                 continue;
             }
             Err(error) => return Err(error),
         };
-        match profile_store(entry, scan) {
+        match profile_store(entry, child, scan) {
             Ok(Some(path)) => roots.push(path),
             Ok(None) => {}
             Err(error) if scan == ProfileScan::Listing => warnings.push(error.to_string()),
             Err(error) => return Err(error),
         }
     }
-    roots[1..].sort();
+    roots[first_profile..].sort();
     Ok(roots)
 }
 
-fn profile_store(entry: fs::DirEntry, scan: ProfileScan) -> io::Result<Option<PathBuf>> {
+fn profile_store(
+    entry: fs::DirEntry,
+    child: &str,
+    scan: ProfileScan,
+) -> io::Result<Option<PathBuf>> {
     let kind = entry.file_type().map_err(|error| {
         io::Error::new(error.kind(), format!("{}: {error}", entry.path().display()))
     })?;
@@ -120,7 +161,7 @@ fn profile_store(entry: fs::DirEntry, scan: ProfileScan) -> io::Result<Option<Pa
     if !kind.is_dir() {
         return Ok(None);
     }
-    let root = entry.path().join("antigravity-cli");
+    let root = entry.path().join(child);
     match fs::symlink_metadata(&root) {
         Ok(meta) if meta.is_dir() => session_store_path(root).map(Some),
         Ok(meta) if meta.is_symlink() && scan != ProfileScan::RequireAll => Ok(None),

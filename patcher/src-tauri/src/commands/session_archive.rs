@@ -4,7 +4,7 @@ use super::antigravity_clean::{
     index_name, related_ids, session_index_subset, store_read_lock, HISTORY, RECENTS,
 };
 use super::antigravity_scan::{
-    checked_root, contains_id, history_row_id, open_db, require_idle_store,
+    checked_source, contains_id, history_row_id, open_db, require_idle_store,
 };
 use super::antigravity_store::{checked_file, checked_path, locate, DESKTOP, INDEX_DB, METADATA};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
@@ -26,7 +26,7 @@ pub(super) fn write_archive(
     output: &mut File,
 ) -> Result<()> {
     let (root, id) = locate(home, provider, source)?;
-    checked_root(home, &root)?;
+    checked_source(home, &root, provider)?;
     let _lock = store_read_lock(&root)?;
     require_idle_store(&root)?;
     let store = root.file_name().ok_or("Missing store name")?;
@@ -414,6 +414,31 @@ mod tests {
     const MAIN: &str = "10000000-0000-4000-8000-000000000001";
     const CHILD: &str = "10000000-0000-4000-8000-000000000002";
     const FORK: &str = "10000000-0000-4000-8000-000000000003";
+
+    #[test]
+    fn t3_backup_uses_the_selected_profile_and_preserves_the_store_name() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let provider = crate::commands::antigravity_store::T3;
+        let profiles = home.join(".t3/userdata/providers/antigravity");
+        for profile in ["work", "personal"] {
+            let root = profiles.join(profile).join("antigravity-acp/conversations");
+            fs::create_dir_all(&root)?;
+            fs::write(root.join(format!("{MAIN}.pb")), profile)?;
+        }
+        let source = profiles
+            .join("work/antigravity-acp/conversations")
+            .join(format!("{MAIN}.db"));
+        let mut file = tempfile::tempfile()?;
+        write_archive(&home, provider, &source, &home, &mut file)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        let mut text = String::new();
+        archive
+            .by_name(&format!("antigravity-acp/conversations/{MAIN}.pb"))?
+            .read_to_string(&mut text)?;
+        assert_eq!(text, "work");
+        Ok(())
+    }
 
     fn export_cli(home: &Path, source: &Path) -> Result<zip::ZipArchive<File>> {
         let mut output = tempfile::tempfile()?;

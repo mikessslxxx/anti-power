@@ -92,9 +92,11 @@ const session = (id, subagent = null) => ({
   indexOnly: false,
   lastActiveAt: null,
 });
-const noPendingCleanup = { warnings: [], ccSwitchVerificationPending: false, usageMonitorCleanupPending: false };
+const noPendingCleanup = {
+  warnings: [], ccSwitchVerificationPending: false, usageMonitorCleanupPending: false, cockpitCleanupPending: false,
+};
 const inventory = (sessions = [], overrides) => ({
-  sessions, magpieStoreAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
+  sessions, magpieStoreAvailable: false, rpcCacheAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
   ...noPendingCleanup, ...overrides,
 });
 const target = id => ({ kind: 'session', provider: 'antigravity', profile: null, id });
@@ -571,11 +573,11 @@ test('a failed post-delete scan clears stale rows and preserves pending cleanup 
   const { state } = viewer(t, {
     scan_sessions: scan,
     preview_session_deletion: () => ({
-      subagentCount: 1, matchingIndexCount: 0, orphanIndexes: [], indexWarning: null,
+      subagentCount: 1, matchingIndexCount: 0, matchingIndexes: [], orphanIndexes: [], indexWarning: null,
       cascadeWarnings: [], skippedMatching: [],
     }),
     delete_sessions: () => ({
-      errors: [null], warnings: [], orphanIndexesDeleted: 0,
+      ...noPendingCleanup, errors: [null], orphanIndexesDeleted: 0,
       ccSwitchVerificationPending: true, usageMonitorCleanupPending: true,
     }),
   });
@@ -871,6 +873,27 @@ test('reopening Usage Monitor during and after a change preserves the outcome', 
   assert.equal(state.message, 'pluginModal.linksRefreshed');
 });
 
+test('only macOS warns about the separate menu bar app before plugin removal', async t => {
+  for (const macosLauncher of [false, true]) {
+    const ask = t.mock.fn(async () => false);
+    const uninstall = t.mock.fn();
+    const { state } = mount(t, 'components/UsageMonitorPage.vue', {
+      props: { active: true },
+      ask,
+      commands: {
+        plugin_status: () => ({ installedVersion: '1.6.4', macosLauncher, foreign: false }),
+        uninstall_plugin: uninstall,
+      },
+    });
+    await settled();
+    await state.uninstall();
+    const [[message]] = callArgs(ask);
+    assert.ok(message.includes('pluginModal.uninstallConfirm'));
+    assert.equal(message.includes('pluginModal.menuBarUninstall'), macosLauncher);
+    assert.equal(uninstall.mock.callCount(), 0);
+  }
+});
+
 test('a failed Usage Monitor change rereads status while keeping the action error', async t => {
   const status = t.mock.fn(() => ({ installedVersion: null, foreign: false }));
   status.mock.mockImplementationOnce(() => ({ installedVersion: '1.0.0', foreign: false }));
@@ -888,4 +911,69 @@ test('a failed Usage Monitor change rereads status while keeping the action erro
   assert.equal(state.message, 'Error: Synthetic update error');
   assert.equal(state.messageIsError, true);
   assert.equal(state.busy, false);
+});
+
+test('source tabs separate bridge sessions and never submit full external copies for deletion', async t => {
+  const rows = [
+    session('shared'),
+    ...['t3code', 'magpie'].map(providerId => ({
+      ...session('shared'), providerId, origin: 'agy', sourcePath: '/' + providerId + '/conversations/shared.db',
+    })),
+    { ...session('index'), providerId: 't3code', origin: 'unknown', indexOnly: true },
+  ];
+  const preview = t.mock.fn(() => ({
+    subagentCount: 0, matchingIndexCount: 0, matchingIndexes: [], orphanIndexes: [], indexWarning: null,
+    skippedMatching: [], cascadeWarnings: [],
+  }));
+  const ask = t.mock.fn(async () => false);
+  const load = t.mock.fn(() => [{ role: 'assistant', content: 'Bridge reply' }]);
+  const { state } = viewer(t, {
+    scan_sessions: () => inventory(rows, { rpcCacheAvailable: true }),
+    load_session_messages: load,
+    preview_session_deletion: preview,
+  }, ask);
+  await settled();
+  assert.equal(state.cleanOptions.cockpit, false);
+  assert.equal(state.cleanOptions.rpcCache, false);
+  assert.equal(state.rpcCacheAvailable, true);
+  for (const id of ['t3code', 'magpie']) {
+    state.filterOrigin = id;
+    const row = state.filteredSessions[0];
+    assert.equal(row.providerId, id);
+    assert.equal(state.originOptions.find(o => o.value === id).count, id === 't3code' ? 2 : 1);
+    await state.selectSession(row);
+    assert.equal(load.mock.calls.at(-1).arguments[0].providerId, id);
+    state.deleteSelectedSession();
+    assert.equal(preview.mock.callCount(), 0);
+  }
+  state.filterOrigin = '';
+  state.toggleAllChecked();
+  assert.equal(state.checkedCount, 4);
+  assert.equal(state.canBatchExport, true);
+  state.cleanOptions.cockpit = true;
+  state.batchDelete();
+  await settled();
+  assert.deepEqual(preview.mock.calls[0].arguments[0].sessions.map(row => row.sessionId), ['shared', 'index']);
+  assert.match(ask.mock.calls[0].arguments[0], /skipReadOnly/);
+  assert.match(ask.mock.calls[0].arguments[0], /confirmT3Indexes/);
+  assert.match(ask.mock.calls[0].arguments[0], /confirmCockpit/);
+});
+
+test('an empty Magpie store still has a source filter', async t => {
+  const { state } = viewer(t, { scan_sessions: () => inventory([], { magpieStoreAvailable: true }) });
+  await settled();
+  assert.equal(state.originOptions.find(o => o.value === 'magpie').count, 0);
+});
+
+test('refresh clears a missing bridge filter and updates the pending Cockpit notice', async t => {
+  const scan = t.mock.fn(() => inventory());
+  scan.mock.mockImplementationOnce(() => inventory([{ ...session('demo'), providerId: 'magpie' }], { cockpitCleanupPending: true }));
+  const { state } = viewer(t, { scan_sessions: scan });
+  await settled();
+  assert.equal(state.cockpitCleanupPending, true);
+  state.filterOrigin = 'magpie';
+  await state.refreshSessions();
+  assert.equal(state.filterOrigin, '');
+  assert.equal(state.cockpitCleanupPending, false);
+  assert.equal(state.originOptions.some(o => o.value === 'magpie'), false);
 });

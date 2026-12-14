@@ -20,6 +20,7 @@ Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; 
   - `orphan_hubs.rs`: macOS detection and verified shutdown of leftover VS Code extension hubs
   - `index_only.rs`: matching and leftover index-only target selection and validation
   - `magpie_probes.rs`: Magpie agy store resolution and empty probe validation
+  - `cockpit_cache.rs`: per-source Cockpit Tools v6 cache cleanup and metadata checks
   - `cc_switch.rs`: CC Switch sync record cleanup
   - `usage_monitor.rs`: Usage Monitor attachment protection and session data cleanup
   - `cleanup_extras.rs`: Antigravity App window state, browser caches, and usage ledger cleanup
@@ -45,20 +46,23 @@ Magpie cleanup uses the separate `antigravity-cli/` store (see README), sharing 
 
 Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.40.0, Antigravity CLI 1.5.29, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.40.0, Antigravity CLI 1.5.30, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 
-- Refuse session cleanup while the Antigravity App, CLI, VS Code extension, or IDE is running. CC Switch and Usage Monitor can stay open (cache cleanup stays pending until the next scan after Usage Monitor exits).
+- Refuse session cleanup while the Antigravity App, CLI, VS Code extension, or IDE is running. CC Switch can stay open; retry Usage Monitor cleanup on the next scan after standalone Usage Monitor and UsageMonitorBar (macOS) exit.
 - Refuse cleanup when a standard Usage Monitor data directory has a migration archive or protection marker and the source `.db` is missing or empty, and roll back if a new one appears before commit, to preserve source attachments.
 - Never follow symlinks inside a store.
 - Stage files in `.anti-power-clean-*` and record the commit in the index transaction. After an interruption, restore uncommitted files and finish committed deletions. A scan reports a failed recovery as a warning and still lists sessions.
 - Clean each store in one pass per round (one transaction, one FTS rebuild, one `VACUUM`); for App and CLI sessions, retry individually on batch failure unless the error is store-wide.
+- Read and export T3 Code (`~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp`) and Magpie sessions. Clear only selected or matching T3 Code indexes after T3 Code exits and the transaction confirms no session data remains.
+- When enabled, stage RPC files with the session; retry Cockpit Tools cleanup from receipts after Cockpit Tools exits, keeping restored sessions.
 - Magpie cleanup also requires Magpie to be closed, rechecks confirmed probes in the store transaction, and aborts the batch if any no longer qualifies.
 - After a selected deletion succeeds, clear matching index-only records in other sources and previewed leftover indexes, rechecking artifacts, migration archives, protection markers, and (for leftover indexes) prompt history across known local stores before commit.
 - Fail without changes when a summary index has an unknown layout.
 - Clean data outside the stores after the stores commit via persisted receipts (`.anti-power-extras-*`, `.anti-power-sync-pending`), retrying unfinished work on later scans and reporting failures as warnings.
 - Replay receipts once store transactions settle, even if removing a temporary directory fails (reported as a warning).
+- Redact the Usage Monitor ledger and optional search index in one transaction, keeping usage and costs, and archive entries as `[Deleted Session]` so search backfill skips their content.
 - Redact Usage Monitor `appSource: "ide"` records only when no local copy remains and a deletion receipt lists the ID in `selected_ids` (selected sessions and their nested agents, never leftover-index cleanup or refresh sweeps).
 - Nested agent runs (`nesting_depth > 0`) go with their parent. Forks stay.
 - List all sessions from the App and CLI stores, including index-only records.

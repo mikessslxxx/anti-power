@@ -4,11 +4,11 @@ use super::antigravity_clean::{
     require_matching_artifact_spelling, session_files, store_read_lock, store_wide, NestedSessions,
 };
 use super::antigravity_scan::{
-    cached_index, catalog_ids, history_matches, mentions_id, require_idle_store,
-    store_artifact_ids, CachedIndex,
+    cached_index, catalog_ids, history_matches, index_artifact_ids, mentions_id,
+    require_idle_store, CachedIndex,
 };
 use super::antigravity_store::{
-    checked_path, conversation_path, roots, strict_roots, valid_id, CLI, DESKTOP,
+    checked_path, conversation_path, roots, strict_roots, valid_id, CLI, DESKTOP, T3,
 };
 use super::sessions::SessionRef;
 use super::usage_monitor;
@@ -38,6 +38,9 @@ pub(super) fn discover(
         matching: Vec::new(),
         historical: Vec::new(),
     };
+    if !selected.is_empty() && selected.iter().all(|row| row.provider_id == T3) {
+        return (targets, None);
+    }
     let selected_ids: HashSet<_> = selected
         .iter()
         .map(|row| row.session_id.to_ascii_lowercase())
@@ -47,7 +50,7 @@ pub(super) fn discover(
     let mut sources = Vec::new();
     let mut warnings = Vec::new();
     let mut artifacts = HashSet::new();
-    for provider in [DESKTOP, CLI] {
+    for provider in [DESKTOP, CLI, T3] {
         let stores = strict_roots(home, provider).unwrap_or_else(|error| {
             warnings.push(error.to_string());
             roots(home, provider).unwrap_or_default()
@@ -85,7 +88,7 @@ pub(super) fn discover(
                     {
                         targets.matching.push(row);
                     }
-                } else if !selected_ids.contains(&key) {
+                } else if provider != T3 && !selected_ids.contains(&key) {
                     candidates.push(row);
                 }
             }
@@ -152,7 +155,7 @@ fn index_inventory(
     };
     let _lock = store_read_lock(&root)?;
     require_idle_store(&root)?;
-    let artifacts = store_artifact_ids(&root)?;
+    let artifacts = index_artifact_ids(&root)?;
     let mut ids = catalog_ids(&root, provider)?;
     match cached_index(&root)? {
         CachedIndex::Ids(cached) => ids.extend(cached),
@@ -233,6 +236,11 @@ pub(super) fn require_matching_index_targets(root: &Path, ids: &BTreeSet<String>
     }
     require_matching_artifact_spelling(root, ids)?;
     require_no_session_data(root, ids)?;
+    for id in ids {
+        if !super::antigravity_scan::rpc_files(root, id)?.is_empty() {
+            return Err(format!("Session {id} still has cached RPC data").into());
+        }
+    }
     let keys = ids.iter().map(|id| id.to_ascii_lowercase()).collect();
     if let Some(id) = history_matches(root, &keys)?.into_iter().next() {
         return Err(format!("Session {id} has prompt history in {}", root.display()).into());
@@ -250,7 +258,7 @@ pub(super) fn require_empty_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn nonempty_path(path: &Path) -> Result<Option<PathBuf>> {
+pub(super) fn nonempty_path(path: &Path) -> Result<Option<PathBuf>> {
     let mut paths = vec![path.to_owned()];
     while let Some(path) = paths.pop() {
         let metadata = fs::symlink_metadata(&path)?;
@@ -281,7 +289,7 @@ pub(super) fn lock_historical_sources(
             locks.push(store_read_lock(&root).map_err(store_wide)?);
             require_idle_store(&root).map_err(store_wide)?;
         }
-        let artifacts = store_artifact_ids(&root).map_err(store_wide)?;
+        let artifacts = index_artifact_ids(&root).map_err(store_wide)?;
         if let Some(id) = ids.intersection(&artifacts).next() {
             return Err(format!("Session data for {id} is present in {}", root.display()).into());
         }
@@ -301,7 +309,7 @@ pub(super) fn lock_historical_sources(
 
 fn orphan_sources(home: &Path) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
-    for provider in [DESKTOP, CLI] {
+    for provider in [DESKTOP, CLI, T3] {
         sources.extend(strict_roots(home, provider)?);
     }
     Ok(sources)

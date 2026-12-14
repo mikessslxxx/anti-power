@@ -7,9 +7,9 @@
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
   <img src="https://img.shields.io/badge/Antigravity_App-2.40.0-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.29-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.30-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.2-green.svg" alt="Usage Monitor 1.6.2"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
 </p>
 
 <p align="center">
@@ -36,10 +36,11 @@
 - 单条或批量导出 Markdown 正文或 ZIP 备份 (默认存至下载目录, 可自选并记住导出目录)
 - 单条或批量删除, 逐条显示结果
 - 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
+- 按来源筛选, 查看和导出 T3 Code 和 Magpie 的 Antigravity 会话; 两个存储中的完整会话均为只读
 - 预览并批量清理 Magpie 独立存储中的空模型探测会话
 - 通过[任务日志防护](#任务日志防护)查找大日志和对应会话
 
-会话存储已在 macOS 上用 Antigravity App 2.40.0, Antigravity CLI 1.5.29 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+会话存储已在 macOS 上用 Antigravity App 2.40.0, Antigravity CLI 1.5.30 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 安装和运行
 
@@ -92,18 +93,22 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 - 不清理运行日志 (`log/`), 也不清理写到 `/tmp` 或项目目录里的文件.
 - 清理后会压缩 `conversation_summaries.db` 以清除已删记录碎片 (若正被其他工具读取则延至下次清理); 已删文件不做磁盘级擦除.
 
-在工具栏 **选项** 中可勾选随删除一并清理的数据, 三项默认关闭并会记住选择.
+在工具栏 **选项** 中可勾选随删除一并清理的数据, 均默认关闭并会记住选择.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-zh-dark.png">
-  <img src="docs/assets/screenshots/options-zh.png" width="216" alt="选项菜单中的浏览器缓存, CC Switch 同步记录和用量监控会话记录均未勾选">
+  <img src="docs/assets/screenshots/options-zh.png" width="216" alt="选项菜单中的浏览器缓存, CC Switch, 用量监控和 Cockpit Tools 清理均未勾选">
 </picture>
 
-- **Antigravity App 浏览器缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个目录无法按会话过滤, 可能留有会话 ID; Antigravity App 会自动重建, 下次启动稍慢.
+- **Antigravity App 浏览器缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个共用目录可能留有会话 ID; 应用会自动重建缓存, 下次启动稍慢.
 - **CC Switch 同步记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
-- **用量监控会话记录**: 无本地副本留存时, 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App, CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 保留用量和费用历史. 同时清除 CLI 历史缓存中对应的标题. 退出 Antigravity 客户端和独立运行的 Usage Monitor 后点击 **刷新**, 可继续待处理的清理并补扫已删的 App 和 CLI 会话.
+- **用量监控会话记录**: 无本地副本留存时 (包括 T3 Code 和 Magpie 中的副本), 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App/CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 以及 CLI 历史缓存标题和 Usage Monitor 1.6.4 的对应搜索条目 (含工作区路径和产物名), 保留用量和费用历史. 退出 Antigravity 客户端, 独立运行的用量监控及 macOS 上的 UsageMonitorBar 后点击 **刷新**, 可继续清理并补扫已删的 App 和 CLI 会话.
+- **Cockpit Tools 会话缓存**: 按来源清除 `~/.cockpit_tools/antigravity_token_usage` 或旧目录 `~/.antigravity_cockpit` 下 v6 SQLite 缓存中的会话 ID, 用量和标题 (支持默认 App/CLI 存储及 T3 Code 配置档), 保留账号配额历史和设置. 退出 Cockpit Tools 后点击 **刷新** 可重试.
+- **RPC 用量缓存**: 检测到缓存目录或已勾选时显示; 仅删除所选 App 和 CLI 会话及随删子代理在 `.token-monitor/rpc-cache/v1/<id>/` 下的 `manifest.json` 和 `usage.jsonl`.
 
-会话删除提交后, 即使临时目录无法移除, 会话仍计为已删除并继续清理应用数据目录, CC Switch 和 Usage Monitor. 残留目录和未完成项会在结果中列出, 后续扫描时重试. 在 macOS 和 Linux 上, 移除临时目录时会重试当前用户拥有的只读目录 (含旧版本残留).
+Cockpit Tools 会根据本地会话重新统计用量; 即使未勾选缓存清理, 删除会话后重新扫描也可能使历史 Token 总量减少.
+
+会话删除提交后, 即使临时目录仍有残留, 也会继续清理应用数据, CC Switch, 用量监控和 Cockpit Tools; 未完成项会列入结果并在后续扫描时重试 (macOS 和 Linux 上含当前用户拥有的只读临时目录及旧版本残留).
 
 删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
 
@@ -112,6 +117,12 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 扩展留下的 `agy` 后台进程; 关闭窗口后若 VS Code 仍在运行, 仅列出已脱离扩展宿主且无客户端连接的进程. 在支持的 macOS 版本上, 点击 **停止后台进程** 并确认后, Anti-Power 会复核进程身份并确认仍无客户端连接再请求退出 (仍在运行的任务可能中断).
 
 如果清理中途退出, 关闭上述客户端后重新打开 Anti-Power 或刷新列表: 已提交的清理会继续收尾, 尚未提交的清理会还原; 无法恢复时列表上方会给出提示.
+
+### T3 Code 和 Magpie 会话
+
+通过 **T3 Code** 或 **Magpie** 筛选各自存储中的 Antigravity 会话, 查看摘要和对话. 导出 Markdown 需要可读取的对话日志, ZIP 备份需要原始 `.db` 或 `.pb`; 不同配置档下的同 ID 会话分开显示.
+
+T3 Code 默认读取 `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (可用用户主目录内的绝对路径 `T3CODE_HOME` 替换 `~/.t3`). 清理所选仅索引记录或删除预览中的同 ID 关联索引前, 请先退出 T3 Code; 清理会保留无关的 T3 Code 索引, 完整会话, 仍含本地数据的子代理树以及插件事件和日志.
 
 ### Magpie 模型探测会话
 
@@ -137,6 +148,8 @@ macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 扩展留
 ## 用量监控
 
 在侧边栏的 **用量监控** 页面可将 [Usage Monitor 最新正式版](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) 安装到 `~/.gemini/config/plugins/usage-monitor` 或卸载. 在 Antigravity 的 **Customizations → Installed** 中启用后即可查看缓存命中率和账号额度. 如果启用了 CLI 状态栏或 `#usage` 钩子, 卸载前请先在 Usage Monitor 中关闭.
+
+macOS 上如另装了 UsageMonitorBar, 卸载插件前请先运行 `node ~/.gemini/config/plugins/usage-monitor/sidecars/panel/macos-menubar.mjs uninstall` (安装时指定过目录则传入相同的 `--app-dir`), 以移除菜单栏应用和登录启动项.
 
 安装时会为官方插件添加两个 Anti-Power 按钮, 可从面板顶栏打开当前本地会话, 或从 **控制中心 → 常规** 打开 **用量监控** 页面. 插件通过内置 ZIP 更新时会重新应用按钮补丁. 若插件代码不再匹配, 安装或更新会跳过按钮, 不影响插件本身. 若 ZIP 更新后按钮消失, 点击 **更新跳转补丁** 并重启插件即可恢复.
 

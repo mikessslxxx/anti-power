@@ -20,6 +20,7 @@ Anti-Power 管理 Usage Monitor 和任务日志防护. 日志检测保持只读;
   - `orphan_hubs.rs`: macOS 下 VS Code 扩展残留进程识别与安全退出
   - `index_only.rs`: 同 ID 与历史残留索引的筛选和复核
   - `magpie_probes.rs`: Magpie agy 存储定位与空探测会话校验
+  - `cockpit_cache.rs`: 按来源清理 Cockpit Tools v6 缓存并校验元数据
   - `cc_switch.rs`: CC Switch 同步记录清理
   - `usage_monitor.rs`: Usage Monitor 迁移附件保护与会话记录清理
   - `cleanup_extras.rs`: Antigravity App 窗口状态, 浏览器缓存和用量账本清理
@@ -45,20 +46,23 @@ Magpie 清理使用 README 所述独立 `antigravity-cli/` 存储, 共用 CLI �
 
 清理目标由存储根目录和 UUID 共同确定. 列表按 `trajectory_meta.source` 区分创建客户端, 跨库的仅索引记录按 UUID 匹配来源. 在每个根目录下, 一个会话可能出现在 `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (摘要, 全文索引, 父子关系), 摘要索引, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (Antigravity CLI 的输入历史) 和插件的 `sidecar_data/`. 存储目录之外, Antigravity App 在 `app_storage.json` 中保存窗口状态, CC Switch 在 `~/.cc-switch/cc-switch.db` 及其备份中保存同步进度. 清理和保留的范围见 README.
 
-最近在 macOS 上核对的版本是 Antigravity App 2.40.0, Antigravity CLI 1.5.29 和 VS Code 扩展 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
+最近在 macOS 上核对的版本是 Antigravity App 2.40.0, Antigravity CLI 1.5.30 和 VS Code 扩展 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
 
 ## 清理规则
 
-- Antigravity App, CLI, VS Code 扩展或 IDE 运行时拒绝清理. CC Switch 和 Usage Monitor 可保持运行 (Usage Monitor 运行时暂留待清理记录, 退出后下次扫描再清理缓存).
+- Antigravity App, CLI, VS Code 扩展或 IDE 运行时拒绝清理. CC Switch 可保持运行; 独立运行的 Usage Monitor 和 UsageMonitorBar (macOS) 退出后, 下次扫描时重试 Usage Monitor 清理.
 - 在 Usage Monitor 标准数据目录中发现迁移归档或保护标记且源 `.db` 缺失或为空时拒绝清理, 提交前出现新归档或保护标记则回滚, 以保留源端附件.
 - 不跟随存储目录内的符号链接.
 - 先把待删文件移入 `.anti-power-clean-*`, 并在索引事务中记录提交. 清理中断后, 还原尚未提交的文件, 完成已提交的清理. 扫描时恢复失败只给出警告, 仍然列出会话.
 - 每轮按存储目录单遍清理 (一次事务, 一次全文索引重建, 一次 `VACUUM`); 清理 App 和 CLI 会话时, 整批失败则逐条重试 (存储级错误除外).
+- 可读取和导出 T3 Code (`~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp`) 和 Magpie 会话. 仅在 T3 Code 退出且事务内确认无会话数据后, 清理所选或同 ID 关联的 T3 Code 索引.
+- 勾选相应选项后, RPC 文件随会话一起暂存; Cockpit Tools 退出后按收据重试缓存清理, 保留已恢复的会话.
 - Magpie 清理还须退出 Magpie, 并在事务内复核待删会话, 任一不符即中止整批清理.
 - 所选会话删除成功后, 清理其他来源的同 ID 仅索引记录及确认框列出的历史残留索引 (提交前跨已知本地来源复核会话文件, 迁移归档, 保护标记, 以及历史残留索引的提示词历史).
 - 摘要索引格式无法识别时直接失败, 不做任何修改.
 - 存储目录外的数据在存储提交后通过持久化收据 (`.anti-power-extras-*`, `.anti-power-sync-pending`) 清理, 未完成项在后续扫描时重试, 失败作为警告返回.
 - 存储事务结清后, 即使临时目录无法移除也继续重放收据, 残留目录作为警告返回.
+- 在同一事务中脱敏 Usage Monitor 账本和可选搜索索引, 保留用量和费用; 将记录归档并把标题设为 `[Deleted Session]`, 防止搜索索引回填时恢复内容.
 - Usage Monitor 中 `appSource: "ide"` 的记录仅在无本地副本且 ID 列入收据 `selected_ids` (所选会话及其随删子代理, 不含历史残留索引清理和刷新补扫) 时脱敏.
 - 子代理会话 (`nesting_depth > 0`) 随所属会话删除, fork 保留.
 - 列出 App 和 CLI 存储中的所有会话, 包括仅剩索引的记录.

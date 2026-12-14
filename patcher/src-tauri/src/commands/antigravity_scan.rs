@@ -2,7 +2,8 @@ use super::antigravity_clean::{
     index_name, indexed_entries, indexed_ids, read_store, HISTORY, RECENTS, STAGE_PREFIX,
 };
 use super::antigravity_store::{
-    checked_file, checked_path, conversation_path, locate, valid_id, DESKTOP, INDEX_DB, METADATA,
+    checked_file, checked_path, conversation_path, locate, valid_id, DESKTOP, INDEX_DB, MAGPIE,
+    METADATA, RPC_CACHE, T3,
 };
 use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
 use super::subagents::AgentMetadata;
@@ -80,7 +81,7 @@ pub(super) fn scan_roots(
 ) -> Vec<SessionMeta> {
     let mut sessions = Vec::new();
     for root in roots {
-        if checked_root(home, &root).is_err() {
+        if checked_source(home, &root, provider_id).is_err() {
             continue;
         }
         match read_store(&root, || Ok(scan_root(&root, provider_id))) {
@@ -169,10 +170,9 @@ fn trajectory_origin(
 
 pub(super) fn resolve_index_origins(sessions: &mut [SessionMeta]) {
     let mut origins = HashMap::new();
-    for session in sessions
-        .iter()
-        .filter(|row| !row.index_only && row.origin != SessionOrigin::Unknown)
-    {
+    for session in sessions.iter().filter(|row| {
+        !row.index_only && row.origin != SessionOrigin::Unknown && row.provider_id != T3
+    }) {
         origins
             .entry(session.session_id.to_ascii_lowercase())
             .and_modify(|origin| {
@@ -195,7 +195,7 @@ pub(super) fn load_messages(
     source_path: &Path,
 ) -> Result<Vec<SessionMessage>, String> {
     let (root, id) = locate(home, provider_id, source_path)?;
-    checked_root(home, &root).map_err(|error| error.to_string())?;
+    checked_source(home, &root, provider_id).map_err(|error| error.to_string())?;
     read_store(&root, || Ok(transcript_messages(&root, &id, u64::MAX)?))
         .map_err(|error| format!("{}: {error}", root.display()))
 }
@@ -305,14 +305,14 @@ pub(super) fn history_matches(root: &Path, ids: &HashSet<String>) -> ScanResult<
     Ok(matches)
 }
 
-/// IDs with any trace in a store, including nested agent runs
+/// Session evidence used when rechecking a deletion or looking for surviving copies
 pub(super) fn live_ids(
     home: &Path,
     root: &Path,
     provider_id: &str,
     selected: Option<&BTreeSet<String>>,
 ) -> ScanResult<HashSet<String>> {
-    checked_path(home, root.strip_prefix(home)?)?.ok_or("Antigravity store no longer exists")?;
+    checked_source(home, root, provider_id)?;
     require_idle_store(root)?;
     let mut ids = store_index_ids(root, provider_id, selected)?;
     if let Some(path) = checked_file(root, RECENTS)? {
@@ -332,7 +332,7 @@ pub(super) fn live_ids(
             ids.extend(read_history_owners(&line, selected)?.into_iter().flatten());
         }
     }
-    ids.extend(store_artifact_ids(root)?);
+    ids.extend(session_artifact_ids(root, provider_id == T3)?);
     Ok(ids.into_iter().map(|id| id.to_ascii_lowercase()).collect())
 }
 
@@ -461,22 +461,67 @@ pub(super) fn cached_index(root: &Path) -> ScanResult<CachedIndex> {
     })
 }
 
-pub(super) fn store_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
-    // Names themselves are evidence, even when an artifact is empty or unreadable
-    let mut ids = HashSet::new();
-    for dir in ["brain", "conversations", "annotations", "presence"] {
-        if let Some(path) = checked_path(root, Path::new(dir))? {
-            for entry in fs::read_dir(path)? {
-                let name = entry?.file_name();
-                let text = name.to_string_lossy();
-                let (id, _) = artifact_name(&text);
-                if valid_id(id) {
-                    ids.insert(id.to_ascii_lowercase());
-                }
+pub(super) fn rpc_files(root: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for name in ["manifest.json", "usage.jsonl"] {
+        if let Some(path) = checked_file(root, &format!("{RPC_CACHE}/{id}/{name}"))? {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+// Retained RPC files protect indexes but do not mean a deleted session was restored
+pub(super) fn index_artifact_ids(root: &Path) -> ScanResult<HashSet<String>> {
+    let mut ids = session_artifact_ids(root, false)?;
+    if let Some(dir) = checked_path(root, Path::new(RPC_CACHE))? {
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            let id = name.to_string_lossy();
+            if valid_id(&id) && !rpc_files(root, &id)?.is_empty() {
+                ids.insert(id.to_ascii_lowercase());
             }
         }
     }
     Ok(ids)
+}
+
+fn session_artifact_ids(root: &Path, skip_placeholders: bool) -> ScanResult<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for dir in ["brain", "conversations", "annotations", "presence"] {
+        if let Some(path) = checked_path(root, Path::new(dir))? {
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let text = name.to_string_lossy();
+                let (id, _) = artifact_name(&text);
+                if !valid_id(id) {
+                    continue;
+                }
+                // T3 keeps empty placeholders when its indexes are removed
+                if skip_placeholders && super::index_only::nonempty_path(&entry.path())?.is_none() {
+                    continue;
+                }
+                ids.insert(id.to_ascii_lowercase());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+pub(super) fn checked_source(home: &Path, root: &Path, provider: &str) -> io::Result<()> {
+    // An explicit bridge directory can be outside the home directory
+    if provider == MAGPIE && !root.starts_with(home) {
+        if super::magpie_probes::root(home)
+            .map_err(|e| io::Error::other(e.to_string()))?
+            .as_deref()
+            == Some(root)
+        {
+            return Ok(());
+        }
+        return Err(io::Error::other("Magpie store changed"));
+    }
+    checked_root(home, root)
 }
 
 pub(super) fn checked_root(home: &Path, root: &Path) -> io::Result<()> {
@@ -1054,6 +1099,58 @@ mod tests {
     const FORK: &str = "856cc87c-870e-4263-a285-d76de34c9912";
     const ORPHAN: &str = "856cc87c-870e-4263-a285-d76de34c9913";
     const MISSING: &str = "856cc87c-870e-4263-a285-d76de34c9914";
+
+    #[test]
+    fn reads_external_transcripts_by_store_and_rejects_other_providers() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let t3 = home.join(".t3/userdata/providers/antigravity");
+        let magpie = home.join(".local/state/magpie-agy-bridge/agy-home/antigravity-cli");
+        for (root, text) in [
+            (magpie.clone(), "Magpie"),
+            (t3.join("one/antigravity-acp"), "First"),
+            (t3.join("two/antigravity-acp"), "Second"),
+        ] {
+            let log = root.join("brain").join(PARENT).join(TRANSCRIPT);
+            fs::create_dir_all(log.parent().unwrap()).unwrap();
+            fs::write(
+                log,
+                format!(r#"{{"type":"USER_INPUT","content":"{text}"}}"#),
+            )
+            .unwrap();
+        }
+        let stores = scan(&home, T3).unwrap();
+        assert_eq!(stores.len(), 2);
+        for (row, text) in stores.iter().zip(["First", "Second"]) {
+            let path = Path::new(&row.source_path);
+            assert!(!row.index_only);
+            assert_eq!(load_messages(&home, T3, path).unwrap()[0].content, text);
+            assert!(load_messages(&home, "agy", path).is_err());
+        }
+        let rows = scan(&home, MAGPIE).unwrap();
+        assert_eq!(rows[0].title.as_deref(), Some("Magpie"));
+        assert!(super::super::antigravity_clean::locate_store(
+            &home,
+            &super::super::sessions::SessionRef {
+                provider_id: MAGPIE.into(),
+                session_id: PARENT.into(),
+                index_only: true,
+                source_path: rows[0].source_path.clone().into()
+            }
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t3_skips_linked_profiles_and_rejects_them_for_cross_store_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let profiles = temp.path().join(".t3/userdata/providers/antigravity");
+        fs::create_dir_all(&profiles).unwrap();
+        std::os::unix::fs::symlink(temp.path(), profiles.join("linked")).unwrap();
+        assert!(scan(temp.path(), T3).unwrap().is_empty());
+        assert!(super::super::antigravity_store::strict_roots(temp.path(), T3).is_err());
+    }
 
     fn create_index(root: &Path) -> Connection {
         fs::create_dir_all(root).unwrap();
@@ -1750,7 +1847,7 @@ mod tests {
                 rows,
                 &preview(home, rows),
                 Default::default(),
-                || Ok(()),
+                |_| Ok(()),
                 &|_, _, _| panic!("Unexpected confirmation"),
             )
             .0

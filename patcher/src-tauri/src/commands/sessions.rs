@@ -2,7 +2,7 @@
 //!
 //! Browse and clean local Antigravity sessions
 
-use super::antigravity_store::{listing_roots, CLI, DESKTOP};
+use super::antigravity_store::{listing_roots, CLI, DESKTOP, MAGPIE, T3};
 use super::deletion_preview::{self, DeletePreview};
 use super::orphan_hubs::{self, OrphanHub, StopOutcome};
 use super::subagents::Subagent;
@@ -50,6 +50,7 @@ pub struct RecoveryStatus {
     pub warnings: Vec<String>,
     pub cc_switch_verification_pending: bool,
     pub usage_monitor_cleanup_pending: bool,
+    pub cockpit_cleanup_pending: bool,
 }
 
 /// Scan results and any warnings from stores that could not be fully scanned or cleaned
@@ -58,6 +59,7 @@ pub struct RecoveryStatus {
 pub struct SessionList {
     pub sessions: Vec<SessionMeta>,
     pub magpie_store_available: bool,
+    pub rpc_cache_available: bool,
     pub orphan_hubs: Vec<OrphanHub>,
     pub orphan_hub_stop_supported: bool,
     #[serde(flatten)]
@@ -85,6 +87,10 @@ pub struct CleanOptions {
     pub usage_monitor: bool,
     /// Empty the Antigravity App's Chromium caches
     pub app_cache: bool,
+    /// Clear matching Cockpit Tools v6 cache entries
+    pub cockpit: bool,
+    /// Remove local RPC usage files for selected sessions
+    pub rpc_cache: bool,
 }
 
 /// Per-session deletion errors in order, plus post-commit cleanup warnings
@@ -134,10 +140,21 @@ pub async fn scan_sessions(sweep_usage_monitor: Option<bool>) -> Result<SessionL
 fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
     let mut sessions = Vec::new();
     let mut recovery = RecoveryStatus::default();
-    for provider in [DESKTOP, CLI] {
+    let mut rpc_cache_available = false;
+    for provider in [DESKTOP, CLI, T3] {
         match listing_roots(home, provider, &mut recovery.warnings) {
             Ok(roots) => {
                 antigravity_clean::recover_pending(home, &roots, &mut recovery);
+                if provider != T3 {
+                    rpc_cache_available |= roots.iter().any(|root| {
+                        antigravity_scan::checked_root(home, root).is_ok()
+                            && super::antigravity_store::checked_path(
+                                root,
+                                Path::new(super::antigravity_store::RPC_CACHE),
+                            )
+                            .is_ok_and(|path| path.is_some_and(|dir| dir.is_dir()))
+                    });
+                }
                 sessions.extend(antigravity_scan::scan_roots(
                     home,
                     provider,
@@ -149,14 +166,31 @@ fn list_sessions(home: &Path, sweep_usage_monitor: bool) -> SessionList {
         }
     }
     antigravity_scan::resolve_index_origins(&mut sessions);
+    let magpie_store_available = match magpie_probes::root(home) {
+        Ok(Some(root)) => {
+            antigravity_clean::recover_store(home, &root, true, &mut recovery);
+            sessions.extend(antigravity_scan::scan_roots(
+                home,
+                MAGPIE,
+                vec![root],
+                &mut recovery.warnings,
+            ));
+            true
+        }
+        Ok(None) => false,
+        Err(error) => {
+            recovery.warnings.push(format!("Magpie: {error}"));
+            false
+        }
+    };
     sessions.sort_by_key(|session| Reverse(session.last_active_at));
-    let magpie_store_available = antigravity_clean::recover_magpie_pending(home, &mut recovery);
     if sweep_usage_monitor && !recovery.usage_monitor_cleanup_pending {
         antigravity_clean::sweep_usage_monitor(home, &mut recovery);
     }
     SessionList {
         sessions,
         magpie_store_available,
+        rpc_cache_available,
         orphan_hubs: orphan_hubs::find(home),
         orphan_hub_stop_supported: orphan_hubs::stop_supported(),
         recovery,
@@ -280,6 +314,7 @@ mod tests {
         let response = SessionList {
             sessions: Vec::new(),
             magpie_store_available: true,
+            rpc_cache_available: false,
             orphan_hubs: Vec::new(),
             orphan_hub_stop_supported: false,
             recovery: RecoveryStatus::default(),

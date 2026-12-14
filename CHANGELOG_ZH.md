@@ -4,6 +4,17 @@
 
 ---
 
+## v5.7.0-beta.2 (2026-12-14)
+
+### 会话管理
+- 查看与导出 T3 Code 和 Magpie 的 Antigravity 会话, 可清理所选或同 ID 关联的 T3 Code 索引, 保留完整会话
+- 删除会话时可选清理对应来源的 Cockpit Tools 会话缓存和本地 RPC 用量文件
+- T3 Code 或 Magpie 仍有会话副本时, 保留用量监控中的标题和提问
+- 清理用量监控会话记录时一并清除 Usage Monitor 1.6.4 中的对应搜索条目, 保留用量和费用. 在 macOS 上退出 UsageMonitorBar 后点击 **刷新** 可继续清理
+- 在 macOS 上核对 Antigravity CLI 1.5.30 的会话存储
+
+---
+
 ## v5.7.0-beta.1 (2026-12-13)
 
 ### 插件

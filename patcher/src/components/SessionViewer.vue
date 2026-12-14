@@ -38,6 +38,14 @@
               <input v-model="cleanOptions.usageMonitor" type="checkbox" :disabled="actionsBusy" />
               <span>{{ $t('sessionViewer.optionUsageMonitor') }}</span>
             </label>
+            <label class="sv-menu-item" :title="$t('sessionViewer.optionCockpitHint')">
+              <input v-model="cleanOptions.cockpit" type="checkbox" :disabled="actionsBusy" />
+              <span>{{ $t('sessionViewer.optionCockpit') }}</span>
+            </label>
+            <label v-if="rpcCacheAvailable || cleanOptions.rpcCache" class="sv-menu-item" :title="$t('sessionViewer.optionRpcHint')">
+              <input v-model="cleanOptions.rpcCache" type="checkbox" :disabled="actionsBusy" />
+              <span>{{ $t('sessionViewer.optionRpc') }}</span>
+            </label>
             <template v-if="magpieStoreAvailable">
               <div class="sv-menu-divider"></div>
               <button class="sv-menu-item sv-menu-action" :disabled="actionsBusy" @click="closeMenu(true); cleanMagpieProbes()">
@@ -167,8 +175,11 @@
       <div v-if="ccSwitchVerificationPending" ref="ccSwitchBanner" class="sv-feedback sv-notice" role="status">
         {{ $t('sessionViewer.ccSwitchVerificationPending') }}
       </div>
+      <div v-if="cockpitCleanupPending" class="sv-feedback sv-notice" role="status">
+        {{ $t('sessionViewer.cockpitCleanupPending') }}
+      </div>
       <div v-if="usageMonitorCleanupPending" ref="usageMonitorBanner" class="sv-feedback sv-notice" role="status">
-        {{ $t('sessionViewer.usageMonitorCleanupPending') }}
+        {{ isMac ? $t('sessionViewer.usageMonitorCleanupPendingMac') : $t('sessionViewer.usageMonitorCleanupPending') }}
       </div>
     </div>
 
@@ -186,7 +197,10 @@
           {{ $t('sessionViewer.scanning') }}
         </div>
         <div v-else-if="!filteredSessions.length" class="sv-empty">
-          <template v-if="!scanError || sessions.length">
+          <template v-if="filterOrigin === 'magpie' && magpieStoreAvailable && !sessions.some(row => row.providerId === 'magpie')">
+            {{ $t('sessionViewer.emptyMagpie') }}
+          </template>
+          <template v-else-if="!scanError || sessions.length">
             {{ $t(sessions.length ? 'sessionViewer.noMatches' : 'sessionViewer.noSessions') }}
           </template>
         </div>
@@ -330,7 +344,7 @@
                 :index-only="!canBatchExport"
                 @choose="batchExport"
               />
-              <button class="sv-danger-btn solid" :disabled="actionsBusy" :aria-label="$t('sessionViewer.batchDelete')" @click="batchDelete">
+              <button v-if="deletableRows.length" class="sv-danger-btn solid" :disabled="actionsBusy" :aria-label="$t('sessionViewer.batchDelete')" @click="batchDelete">
                 {{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteShort') }}
               </button>
             </template>
@@ -389,6 +403,7 @@
                   @choose="exportSession"
                 />
                 <button
+                  v-if="canDelete(selectedSession)"
                   class="sv-danger-btn"
                   :title="$t('sessionViewer.deleteSession')"
                   :disabled="actionsBusy"
@@ -412,6 +427,7 @@
               >
                 {{ $t('sessionViewer.providersShort.' + selectedSession.origin) }}
               </span>
+              <span v-if="!canDelete(selectedSession)" class="sv-index-only">{{ $t('sessionViewer.readOnly') }}</span>
               <span v-if="selectedSession.indexOnly" class="sv-index-only">{{ indexLabel(selectedSession) }}</span>
               <button
                 v-if="selectedSession.projectDir"
@@ -526,7 +542,7 @@ interface Subagent {
  * Metadata for a local session before its messages are loaded
  */
 interface SessionMeta {
-  providerId: 'antigravity' | 'agy';
+  providerId: 'antigravity' | 'agy' | 't3code' | 'magpie';
   origin: Provider | 'unknown';
   forkParentId: string | null;
   subagent: Subagent | null;
@@ -559,10 +575,13 @@ interface RecoveryStatus {
   warnings: string[];
   ccSwitchVerificationPending: boolean;
   usageMonitorCleanupPending: boolean;
+  cockpitCleanupPending: boolean;
 }
 
 interface CleanOptions {
   ccSwitch: boolean;
+  cockpit: boolean;
+  rpcCache: boolean;
   usageMonitor: boolean;
   appCache: boolean;
 }
@@ -579,10 +598,12 @@ const CLEAN_OPTIONS_KEY = 'anti-power-clean-options';
 const HIDE_INDEX_ONLY_KEY = 'anti-power-hide-index-only';
 
 function loadCleanOptions(): CleanOptions {
-  const options: CleanOptions = { ccSwitch: false, usageMonitor: false, appCache: false };
+  const options: CleanOptions = { ccSwitch: false, cockpit: false, rpcCache: false, usageMonitor: false, appCache: false };
   try {
     const saved = JSON.parse(localStorage.getItem(CLEAN_OPTIONS_KEY) ?? '{}');
     options.ccSwitch = saved?.ccSwitch === true;
+    options.cockpit = saved?.cockpit === true;
+    options.rpcCache = saved?.rpcCache === true;
     options.usageMonitor = saved?.usageMonitor === true;
     options.appCache = saved?.appCache === true;
   } catch {
@@ -592,7 +613,8 @@ function loadCleanOptions(): CleanOptions {
 }
 
 const clientIds = ['antigravity', 'agy', 'vscode'] as const;
-type Provider = typeof clientIds[number];
+const externalIds = ['t3code', 'magpie'] as const;
+type Provider = typeof clientIds[number] | typeof externalIds[number];
 const versions = ref<Partial<Record<Provider, string | null>>>({});
 function sourceLabel(provider: Provider) {
   const name = t('sessionViewer.providers.' + provider);
@@ -609,9 +631,11 @@ async function refreshVersions() {
 const originOptions = computed(() => {
   const counts = new Map<string, number>();
   for (const session of searchedSessions.value) counts.set(session.origin, (counts.get(session.origin) ?? 0) + 1);
+  const bridges = externalIds.filter(id => (id === 'magpie' && magpieStoreAvailable.value)
+    || sessions.value.some(row => row.providerId === id));
   return [
     { value: '', label: t('sessionViewer.filterAll'), title: t('sessionViewer.filterAll'), version: null, count: searchedSessions.value.length },
-    ...clientIds.map(provider => ({
+    ...[...clientIds, ...bridges].map(provider => ({
       value: provider,
       label: t('sessionViewer.providersShort.' + provider),
       title: sourceLabel(provider),
@@ -670,9 +694,12 @@ const isDeleting = computed(() => deletionPhase.value === 'deleting');
 const scanError = ref('');
 const scanWarnings = ref<string[]>([]);
 const magpieStoreAvailable = ref(false);
+const rpcCacheAvailable = ref(false);
+const cockpitCleanupPending = ref(false);
 const magpieFeedback = ref<{ text: string; error: boolean } | null>(null);
 const ccSwitchVerificationPending = ref(false);
 const usageMonitorCleanupPending = ref(false);
+const isMac = navigator.platform.toLowerCase().includes('mac');
 const messageError = ref('');
 const isExporting = ref(false);
 interface BatchExportResult {
@@ -801,6 +828,7 @@ const sessionOwner = computed(() => {
 });
 
 function indexLabel(session: SessionMeta): string {
+  if (session.providerId === 't3code' || session.providerId === 'magpie') return t('sessionViewer.indexOnlyShort');
   return t('sessionViewer.indexOnly', { store: t('sessionViewer.stores.' + session.providerId) });
 }
 
@@ -850,6 +878,10 @@ const filteredSessions = computed(() => {
 
 const matchedSessions = computed(() => new Set(filteredSessions.value));
 const checkedRows = computed(() => filteredSessions.value.filter(row => checkedSessions.value.has(sessionKey(row))));
+function canDelete(row: SessionMeta) {
+  return row.providerId !== 'magpie' && (row.providerId !== 't3code' || row.indexOnly);
+}
+const deletableRows = computed(() => checkedRows.value.filter(canDelete));
 const canBatchExport = computed(() => checkedRows.value.some(row => !row.indexOnly));
 const searching = computed(() => Boolean(searchQuery.value.trim()));
 const treeRows = computed(() => {
@@ -1017,15 +1049,20 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
     const result = await invoke<RecoveryStatus & {
       sessions: SessionMeta[];
       magpieStoreAvailable: boolean;
+      rpcCacheAvailable: boolean;
       orphanHubs: OrphanHub[];
       orphanHubStopSupported: boolean;
     }>('scan_sessions', { sweepUsageMonitor });
     if (disposed) return;
-    sessions.value = result.sessions;
-    if (filterOrigin.value === 'unknown' && !sessions.value.some(row => row.origin === 'unknown')) {
+    magpieStoreAvailable.value = result.magpieStoreAvailable;
+    // Filter T3 Code and Magpie by store regardless of the recorded client
+    sessions.value = result.sessions.map(row =>
+      row.providerId === 'magpie' || row.providerId === 't3code' ? { ...row, origin: row.providerId } : row);
+    if (!originOptions.value.some(option => option.value === filterOrigin.value)) {
       filterOrigin.value = '';
     }
-    magpieStoreAvailable.value = result.magpieStoreAvailable;
+    rpcCacheAvailable.value = result.rpcCacheAvailable;
+    cockpitCleanupPending.value = result.cockpitCleanupPending;
     orphanHubs.value = result.orphanHubs;
     orphanHubStopSupported.value = result.orphanHubStopSupported;
     scanWarnings.value = result.warnings;
@@ -1299,7 +1336,7 @@ function toggleAllChecked() {
 }
 
 function deleteSelectedSession() {
-  if (!selectedSession.value) return;
+  if (!selectedSession.value || !canDelete(selectedSession.value)) return;
   const session = selectedSession.value;
   const id = session.sessionId.toLowerCase();
   const hasOtherSources = sessions.value.some(other =>
@@ -1317,9 +1354,11 @@ function deleteSelectedSession() {
 }
 
 function batchDelete() {
-  const selected = checkedRows.value;
+  const selected = deletableRows.value;
   if (!selected.length) return;
-  void deleteSessions(selected, t('sessionViewer.batchDeleteConfirmMessage', { count: selected.length }));
+  const skipped = checkedRows.value.length - selected.length;
+  const message = t('sessionViewer.batchDeleteConfirmMessage', { count: selected.length });
+  void deleteSessions(selected, skipped ? message + '\n\n' + t('sessionViewer.skipReadOnly', { count: skipped }) : message);
 }
 
 async function confirmDeletion(message: string): Promise<boolean> {
@@ -1340,6 +1379,7 @@ async function confirmDeletion(message: string): Promise<boolean> {
 function recordPendingCleanup(result: RecoveryStatus) {
   ccSwitchVerificationPending.value ||= result.ccSwitchVerificationPending;
   usageMonitorCleanupPending.value ||= result.usageMonitorCleanupPending;
+  cockpitCleanupPending.value ||= result.cockpitCleanupPending;
 }
 
 async function cleanMagpieProbes() {
@@ -1383,9 +1423,13 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
       providerId, sourcePath, sessionId, indexOnly,
     }));
     const options = { ...cleanOptions.value };
+    if (targets.every(row => row.providerId === 't3code')) {
+      options.appCache = options.ccSwitch = options.usageMonitor = options.rpcCache = false;
+    }
     const preview = await invoke<{
       subagentCount: number;
       matchingIndexCount: number;
+      matchingIndexes: { providerId: string }[];
       orphanIndexes: { sourcePath: string }[];
       indexWarning: string | null;
       cascadeWarnings: string[];
@@ -1399,6 +1443,10 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
       preview.cascadeWarnings.length > 0 && t('sessionViewer.cascadePreviewFailed', { error: preview.cascadeWarnings.join('\n') }),
       preview.skippedMatching.length > 0 && t('sessionViewer.skippedMatching', { records: preview.skippedMatching.join('\n') }),
       preview.indexWarning && t('sessionViewer.orphanScanFailed', { error: preview.indexWarning }),
+      (targets.some(row => row.providerId === 't3code') || preview.matchingIndexes.some(row => row.providerId === 't3code'))
+        && t('sessionViewer.confirmT3Indexes'),
+      options.cockpit && t('sessionViewer.confirmCockpit'),
+      options.rpcCache && t('sessionViewer.confirmRpc'),
       options.appCache && t('sessionViewer.confirmAppCache'),
       options.ccSwitch && t('sessionViewer.confirmCcSwitch'),
       options.usageMonitor && t('sessionViewer.confirmUsageMonitor'),
@@ -1537,7 +1585,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   flex-shrink: 0;
   max-width: 100%;
   padding: 3px;
-  border-radius: var(--radius-pill);
+  border-radius: 17px;
   background: var(--ag-surface-2);
   box-shadow: inset 0 0 0 1px var(--ag-border);
 }
@@ -1627,6 +1675,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   z-index: 20;
   width: max-content;
   max-width: min(320px, 80vw);
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: var(--radius-lg);
   background: var(--ag-surface-elevated);
@@ -2221,8 +2271,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   flex-shrink: 0;
 }
 
-.sv-provider-antigravity { background: var(--ag-accent-subtle); color: var(--ag-accent); }
-.sv-provider-agy { background: var(--ag-bronze-subtle); color: var(--ag-bronze); }
+.sv-provider-antigravity, .sv-provider-t3code { background: var(--ag-accent-subtle); color: var(--ag-accent); }
+.sv-provider-agy, .sv-provider-magpie { background: var(--ag-bronze-subtle); color: var(--ag-bronze); }
 .sv-provider-vscode { background: var(--ag-success-subtle); color: var(--ag-success); }
 .sv-provider-unknown { background: var(--ag-surface-2); color: var(--ag-text-secondary); }
 

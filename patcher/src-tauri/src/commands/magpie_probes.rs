@@ -6,7 +6,7 @@ use super::antigravity_clean::{
 use super::antigravity_scan::{
     has_conversation_data, history_matches, open_db, require_idle_store,
 };
-use super::antigravity_store::{checked_file, checked_path, valid_id, INDEX_DB};
+use super::antigravity_store::{checked_file, checked_path, store_override, valid_id, INDEX_DB};
 use super::index_only::require_empty_path;
 use super::sessions::MagpieProbePreview;
 use super::subagents::AgentMetadata;
@@ -21,8 +21,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(super) fn root(home: &Path) -> Result<Option<PathBuf>> {
     resolve_root(
         home,
-        std::env::var_os("AGY_BRIDGE_GEMINI_DIR").as_deref(),
-        std::env::var_os("XDG_STATE_HOME").as_deref(),
+        store_override("AGY_BRIDGE_GEMINI_DIR").as_deref(),
+        store_override("XDG_STATE_HOME").as_deref(),
     )
 }
 

@@ -4,9 +4,13 @@ use super::antigravity_clean::{
     conversation_db_id, index_name, indexed_ids, store_read_lock, with_store_lock,
 };
 use super::antigravity_scan::live_ids;
-use super::antigravity_store::{checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP};
+use super::antigravity_store::{
+    checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP, MAGPIE, T3,
+};
 use super::cleanup_extras::{parse_node_json, replace_file, Cleaned};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{
+    config::DbConfig, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -22,7 +26,8 @@ const BACKUP: &str = "trajectory_usage_cache.json.bak";
 const LEDGER: &str = "trajectory_store.sqlite";
 const DEEP_STATS: &str = ".deep_stats_cache.json";
 const EPOCH_KEY: &str = "ledger_epoch";
-const DELETED: &str = "已删除会话 / Deleted session";
+// Usage Monitor recognizes this exact title when backfilling its search index
+const DELETED: &str = "[Deleted Session]";
 const STEP_PROMPTS: [&str; 3] = ["turnPrompt", "turnPromptClean", "userPrompt"];
 const PANEL_DATA_DIRS: [&str; 2] = [
     "sidecar_data/usage-monitor/panel/data",
@@ -167,6 +172,14 @@ fn clean_caches(
                     sources.cli |= is_cli;
                 }
             }
+        }
+    }
+
+    // Bridge stores protect shared IDs without adding their plugin data to cleanup
+    for provider in [T3, MAGPIE] {
+        for root in strict_roots(home, provider)? {
+            locks.push(store_read_lock(&root)?);
+            sources.live.extend(live_ids(home, &root, provider, None)?);
         }
     }
 
@@ -456,6 +469,8 @@ fn clean_sqlite(
             changed += update_steps.execute(params![id, paths[0], paths[1], paths[2]])?;
         }
     }
+    let search_changes = redact_search(&tx, &matched, sources)?;
+    changed += search_changes;
     if changed > 0 {
         // Force cached readers to reload even when only step details changed
         let bumped = tx.execute(
@@ -470,12 +485,16 @@ fn clean_sqlite(
         if tx.total_changes() != (changed + bumped) as u64 {
             return Err("Unexpected changes while redacting the Usage Monitor ledger".into());
         }
+        if search_changes > 0 {
+            // FTS5 writes shadow tables, so rebuild after checking the ordinary row counts
+            rebuild_search(&tx)?;
+        }
         if writer_running()? {
             return Ok(None);
         }
     }
     tx.commit()?;
-    let checkpoint_pending = !matched.is_empty()
+    let checkpoint_pending = (!matched.is_empty() || !sources.deleted.is_empty())
         && conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             row.get::<_, i64>(0)
         })? != 0;
@@ -483,6 +502,67 @@ fn clean_sqlite(
         ids: matched,
         checkpoint_pending,
     }))
+}
+
+fn redact_search(db: &Connection, matched: &BTreeSet<String>, sources: &Sources) -> Result<usize> {
+    // v1.6.4 adds an optional search index without changing the ledger schema version
+    if !db.table_exists(None, "session_search_docs")? {
+        return Ok(0);
+    }
+    // Defer FTS updates to one rebuild per batch
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    let mut update = db.prepare(
+        "UPDATE session_search_docs SET title = '', workspace_path = '', prompts_text = '',
+             prompt_turns_json = '[]', artifact_names = '', is_archived = 1, is_redacted = 1,
+             source_write_seq = max(source_write_seq, coalesce(
+                 (SELECT write_seq FROM conversations WHERE lower_id = ?1), 0))
+         WHERE lower_id = ?1 AND (app_source IN ('app', 'cli') OR (app_source = 'ide' AND ?2))
+             AND (title != '' OR workspace_path != '' OR prompts_text != ''
+             OR prompt_turns_json != '[]' OR artifact_names != '' OR is_archived != 1
+             OR is_redacted != 1 OR source_write_seq < (
+                 SELECT write_seq FROM conversations WHERE lower_id = ?1))",
+    )?;
+    let mut changed = 0;
+    for id in matched {
+        changed += update.execute(params![id, sources.selected.contains(id)])?;
+    }
+    // A receipt can also cover a stale search document whose ledger row is already gone
+    let mut orphan = db.prepare(
+        "DELETE FROM session_search_docs WHERE lower_id = ?1
+         AND (app_source IN ('app', 'cli') OR (app_source = 'ide' AND ?2))
+         AND NOT EXISTS (SELECT 1 FROM conversations WHERE lower_id = ?1)",
+    )?;
+    for id in sources.deleted.difference(matched) {
+        if valid_id(id) && !sources.live.contains(id) {
+            changed += orphan.execute(params![id, sources.selected.contains(id)])?;
+        }
+    }
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, true)?;
+    Ok(changed)
+}
+
+fn rebuild_search(db: &Connection) -> Result<()> {
+    let definition: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'session_search_fts' COLLATE NOCASE",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(definition) = definition else {
+        return Ok(());
+    };
+    let sql = definition
+        .to_ascii_lowercase()
+        .replace(char::is_whitespace, "");
+    if !sql.contains("usingfts5(") || !sql.contains("content='session_search_docs'") {
+        return Err("Unknown Usage Monitor search index layout".into());
+    }
+    db.execute(
+        "INSERT INTO session_search_fts(session_search_fts) VALUES ('rebuild')",
+        [],
+    )?;
+    Ok(())
 }
 
 fn reads_history(home: &Path) -> bool {
@@ -558,6 +638,10 @@ fn redact_header(record: &mut Value) -> bool {
         .is_some_and(|fields| fields.remove("remoteIncMeta").is_some());
     if record["title"].as_str() != Some(DELETED) {
         record["title"] = DELETED.into();
+        changed = true;
+    }
+    if record["archived"] != true {
+        record["archived"] = true.into();
         changed = true;
     }
     if let Some(swarm) = record.get_mut("swarmMeta").and_then(Value::as_object_mut) {
@@ -876,6 +960,20 @@ pub(super) fn protect_new_archives(
     Ok(())
 }
 
+fn menu_bar_writer(executable: &str, args: &[std::ffi::OsString]) -> bool {
+    // UsageMonitorBar passes the standalone script path via the environment
+    executable == "usagemonitorbar"
+        || matches!(executable, "node" | "nodejs" | "bun")
+            && args.windows(2).any(|pair| {
+                pair[0] == "-e"
+                    && pair[1].to_str().is_some_and(|script| {
+                        script.contains("USAGE_MONITOR_STANDALONE_ENTRY")
+                            && script.contains("USAGE_MONITOR_MENUBAR_PORT")
+                            && script.contains("runStandaloneCli")
+                    })
+            })
+}
+
 // Standalone Usage Monitor can still republish its in-memory cache after Antigravity exits
 pub(super) fn writer_running() -> Result<bool> {
     let mut system = System::new()?;
@@ -898,6 +996,9 @@ pub(super) fn writer_running() -> Result<bool> {
             .unwrap_or_else(|| process.name())
             .to_string_lossy()
             .to_ascii_lowercase();
+        if cfg!(target_os = "macos") && menu_bar_writer(&executable, process.cmd()) {
+            return Ok(true);
+        }
         if !matches!(
             executable.trim_end_matches(".exe"),
             "node" | "nodejs" | "bun"
@@ -930,6 +1031,26 @@ mod tests {
 
     const GONE: &str = "03c99748-3260-4cd8-bc4f-0dc527ac4101";
     const LIVE: &str = "aac8ef39-9b48-4f89-a778-39df18634944";
+
+    #[test]
+    fn recognizes_the_menu_bar_app_and_its_standalone_watchdog() {
+        let args = [
+            "node".into(),
+            "--input-type=module".into(),
+            "-e".into(),
+            "const entry = process.env.USAGE_MONITOR_STANDALONE_ENTRY;
+             await mod.runStandaloneCli(['--port', process.env.USAGE_MONITOR_MENUBAR_PORT]);"
+                .into(),
+        ];
+        assert!(menu_bar_writer("usagemonitorbar", &[]));
+        assert!(menu_bar_writer("node", &args));
+        assert!(!menu_bar_writer("node", &args[..3]));
+        assert!(!menu_bar_writer(
+            "node",
+            &["-e".into(), "runStandaloneCli()".into()]
+        ));
+        assert!(!menu_bar_writer("other", &args));
+    }
 
     fn panel_data(root: &Path) -> PathBuf {
         let data = root.join(PANEL_DATA_DIRS[0]);
@@ -1027,6 +1148,58 @@ mod tests {
             assert_eq!(gone["title"], DELETED);
             assert_eq!(gone["totalTokens"], tokens);
         }
+    }
+
+    fn check_cli_search(home: &Path, data: &Path, before: bool) {
+        let Some(cli) = std::env::var_os("USAGE_MONITOR_TEST_CLI_USAGE") else {
+            return;
+        };
+        let cli = PathBuf::from(cli).canonicalize().unwrap();
+        let search = cli
+            .parent()
+            .unwrap()
+            .join("backend/storage/ledger/search.mjs");
+        if !search.is_file() {
+            return;
+        }
+        let script = r#"
+            import assert from 'node:assert/strict';
+            import {DatabaseSync} from 'node:sqlite';
+            import {pathToFileURL} from 'node:url';
+            const [search, cli, path, live, gone, before] = process.argv.slice(1);
+            const {searchLedgerSqliteFile} = await import(pathToFileURL(search));
+            const {runCliSessionSearch} = await import(pathToFileURL(cli));
+            const expected = before === 'true' ? [live, gone].sort() : [live];
+            for (const query of ['private title', 'clean prompt', 'pr', 'privateworkspace']) {
+                const index = searchLedgerSqliteFile(path, {query});
+                const result = runCliSessionSearch({query, dataDir: process.env.USAGE_MONITOR_DATA_DIR});
+                for (const report of [index, result]) {
+                    assert.deepEqual(report.results.map(r => r.cascadeId).sort(), expected);
+                }
+            }
+            if (before === 'false') {
+                // Simulate backfill after a plugin upgrade
+                const db = new DatabaseSync(path);
+                db.prepare('DELETE FROM session_search_docs WHERE lower_id=?').run(gone);
+                db.close();
+                const rebuilt = searchLedgerSqliteFile(path, {query:'privateworkspace'});
+                assert.equal(rebuilt.backfill.indexed, 1);
+                assert.deepEqual(rebuilt.results.map(r => r.cascadeId), [live]);
+            }
+        "#;
+        assert!(std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .arg(search)
+            .arg(cli)
+            .arg(data.join(LEDGER))
+            .args([LIVE, GONE, &before.to_string()])
+            .env("ANTIGRAVITY_GEMINI_DIR", home.join(".gemini"))
+            .env("USAGE_MONITOR_DATA_DIR", data)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .status()
+            .unwrap()
+            .success());
     }
 
     #[test]
@@ -1151,7 +1324,7 @@ mod tests {
                 &sessions,
                 &DeletePreview::default(),
                 CleanOptions::default(),
-                check_clients,
+                |_| check_clients(),
                 &|_, _, _| panic!("Unexpected cascade confirmation"),
             );
             report.errors.into_iter().next().unwrap()
@@ -1437,6 +1610,7 @@ mod tests {
         )
         .unwrap();
         let meta = json!({"title":"private title", "appSource":"cli", "swarmMeta":{"title":"private swarm"},
+            "workspaceUri":"file:///privateworkspace",
             "remoteIncMeta":{"trajectoryMetadata":{"subagentSpec":{"role":"private question"}}}});
         let accounting = "[1,1794124800000,0,\"M\",\"\",\"\",\"\",\"\",null,19,3,7,1,6]";
         let details = json!({"turnPrompt":"private prompt", "turnPromptClean":"clean prompt",
@@ -1455,6 +1629,7 @@ mod tests {
         }
         drop(db);
         let mut backup_row = meta.clone();
+        check_cli_search(home, &data, true);
         backup_row["steps"] = json!([{"turnPrompt":"old prompt", "inputTokens":19}]);
         let backup = data.join(BACKUP);
         fs::write(
@@ -1526,6 +1701,7 @@ mod tests {
             if id == GONE {
                 let mut redacted = meta.clone();
                 redacted["title"] = json!(DELETED);
+                redacted["archived"] = true.into();
                 redacted["swarmMeta"] = json!({});
                 redacted.as_object_mut().unwrap().remove("remoteIncMeta");
                 assert_eq!(
@@ -1559,6 +1735,7 @@ mod tests {
         assert_eq!(after["titleMap"][&key], DELETED);
         assert_eq!(after["perConvo"], deep["perConvo"]);
         check_cli_history(home, &data, &["--include-deleted"], 84);
+        check_cli_search(home, &data, false);
 
         // A SQLite orphan does not authorize masking an IDE record in the migration backup
         backup_row["appSource"] = "ide".into();
@@ -1569,7 +1746,138 @@ mod tests {
     }
 
     #[test]
-    fn redacts_only_titles_and_prompt_fields_without_a_verified_accounting_copy() {
+    fn scrubs_search_without_losing_usage_or_exposing_protected_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().canonicalize().unwrap().join(LEDGER);
+        let db = open_test_ledger(&path);
+        db.execute_batch(
+            "INSERT INTO ledger_meta VALUES ('ledger_epoch', '1');
+             ALTER TABLE conversations ADD COLUMN lower_id TEXT;
+             ALTER TABLE conversations ADD COLUMN write_seq INTEGER DEFAULT 3;
+             CREATE TABLE session_search_docs (
+                doc_id INTEGER PRIMARY KEY, lower_id TEXT UNIQUE, app_source TEXT,
+                title TEXT, workspace_path TEXT, prompts_text TEXT, prompt_turns_json TEXT,
+                artifact_names TEXT, is_archived INTEGER, is_redacted INTEGER, source_write_seq INTEGER
+             );
+             CREATE VIRTUAL TABLE session_search_fts USING fts5(
+                title, prompts_text, artifact_names, workspace_path,
+                content='session_search_docs', content_rowid='doc_id', tokenize='trigram'
+             );
+             CREATE TRIGGER session_search_docs_au AFTER UPDATE ON session_search_docs BEGIN
+                INSERT INTO session_search_fts(session_search_fts, rowid, title, prompts_text, artifact_names, workspace_path)
+                VALUES ('delete', old.doc_id, old.title, old.prompts_text, old.artifact_names, old.workspace_path);
+             END;",
+        )
+        .unwrap();
+        let ide = "00000000-0000-4000-8000-000000000003";
+        let orphan = "00000000-0000-4000-8000-000000000004";
+        for (id, source, word) in [
+            (GONE, "cli", "retired"),
+            (LIVE, "cli", "current"),
+            (ide, "ide", "unselected"),
+            (orphan, "app", "leftover"),
+        ] {
+            if id != orphan {
+                let meta = json!({"appSource":source, "title":"已删除会话 / Deleted session",
+                    "workspaceUri":"file:///private", "archived":true});
+                db.execute(
+                    "INSERT INTO conversations VALUES (upper(?1), 1, ?2, ?1, 3)",
+                    params![id, meta.to_string()],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO steps VALUES (upper(?1), 0, '[19]', '{}')",
+                    [id],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO session_search_docs VALUES (NULL, ?1, ?2, ?3, '/private', ?3, '[[0,7,1]]',
+                 'plan.txt', 0, 0, 1)",
+                params![id, source, word],
+            ).unwrap();
+        }
+        db.execute(
+            "INSERT INTO session_search_fts(session_search_fts) VALUES ('rebuild')",
+            [],
+        )
+        .unwrap();
+        let sources = Sources {
+            cli: true,
+            live: [LIVE.to_owned()].into(),
+            deleted: [GONE, LIVE, ide, orphan].map(str::to_owned).into(),
+            ..Default::default()
+        };
+        let clean = |running| clean_sqlite(&path, &sources, running, &mut BTreeSet::new());
+        let hits = |word: &str| {
+            db.query_row(
+                "SELECT count(*) FROM session_search_fts WHERE session_search_fts MATCH ?1",
+                [word],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        assert!(clean(|| Ok(true)).unwrap().is_none());
+        assert_eq!(hits("retired"), 1);
+        assert_eq!(hits("leftover"), 1);
+        for _ in 0..2 {
+            clean(|| Ok(false)).unwrap().unwrap();
+            assert_eq!(hits("retired"), 0);
+            assert_eq!(hits("leftover"), 0);
+            assert_eq!(hits("current"), 1);
+            assert_eq!(hits("unselected"), 1);
+            assert!(db.query_row(
+                "SELECT title='' AND prompts_text='' AND workspace_path='' AND artifact_names=''
+                 AND prompt_turns_json='[]' AND is_redacted=1 AND is_archived=1 AND source_write_seq=3
+                 FROM session_search_docs WHERE lower_id=?1", [GONE], |row| row.get::<_, bool>(0)
+            ).unwrap());
+            assert_eq!(
+                db.query_row(
+                    "SELECT value FROM ledger_meta WHERE key='ledger_epoch'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "2"
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT accounting_json FROM steps WHERE cascade_id=upper(?1)",
+                    [GONE],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "[19]"
+            );
+        }
+        // An unknown index layout must roll back the plaintext and epoch updates
+        db.execute_batch(
+            "DROP TRIGGER session_search_docs_au; DROP TABLE session_search_fts;
+            CREATE TABLE session_search_fts(session_search_fts TEXT);
+            UPDATE session_search_docs SET prompts_text='stale' WHERE is_redacted=1;",
+        )
+        .unwrap();
+        assert!(clean(|| Ok(false)).is_err());
+        assert!(db.query_row(
+            "SELECT prompts_text='stale' AND (SELECT value FROM ledger_meta WHERE key='ledger_epoch')='2'
+             FROM session_search_docs WHERE lower_id=?1", [GONE], |row| row.get::<_, bool>(0)
+        ).unwrap());
+        // The plugin can also store substring search documents without FTS5
+        db.execute_batch("DROP TABLE session_search_fts").unwrap();
+        clean(|| Ok(false)).unwrap().unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT prompts_text FROM session_search_docs WHERE lower_id=?1",
+                [GONE],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn archives_unverified_records_without_losing_usage_or_attribution() {
         let (mut row, archive) = fixture();
         row["subagentSpec"] = json!({"typeName":" Side_Question ", "initialPrompt":"private prompt",
             "role":"private role","model":"retained"});
@@ -1588,6 +1896,7 @@ mod tests {
         assert!(clean_records(&mut entries, &sources, &BTreeSet::new(), false).0);
         let mut expected = row.clone();
         expected["title"] = DELETED.into();
+        expected["archived"] = true.into();
         expected["subagentSpec"] = json!({"typeName":" Side_Question ", "model":"retained"});
         expected["swarmMeta"]
             .as_object_mut()
@@ -1601,6 +1910,34 @@ mod tests {
         assert_eq!(entries[&history_key(GONE)], archive);
         assert_eq!(entries["future:entry"], json!([1]));
         assert!(!clean_records(&mut entries, &sources, &BTreeSet::new(), false).0);
+    }
+
+    #[test]
+    fn bridge_copies_protect_shared_records_without_cleaning_bridge_caches() {
+        for store in [
+            ".t3/userdata/providers/antigravity/demo/antigravity-acp",
+            ".local/state/magpie-agy-bridge/agy-home/antigravity-cli",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = &temp.path().canonicalize().unwrap();
+            let cli = home.join(".gemini/antigravity-cli");
+            fs::create_dir_all(cli.join("conversations")).unwrap();
+            let bridge = home.join(store);
+            fs::create_dir_all(bridge.join("conversations")).unwrap();
+            fs::write(bridge.join(format!("conversations/{LIVE}.pb")), b"copy").unwrap();
+            let cache = panel_data(&cli).join(CACHE);
+            let other = panel_data(&bridge).join(CACHE);
+            let (record, _) = fixture();
+            let entries = json!({LIVE:record, GONE:record});
+            for file in [&cache, &other] {
+                fs::write(file, entries.to_string()).unwrap();
+            }
+            sweep(home, || Ok(false)).unwrap();
+            let after = read_cache(&cache);
+            assert_eq!(after[LIVE], record);
+            assert_eq!(after[GONE]["title"], DELETED);
+            assert_eq!(read_cache(&other), entries);
+        }
     }
 
     #[test]
