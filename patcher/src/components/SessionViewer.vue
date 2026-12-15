@@ -534,7 +534,7 @@ interface SessionMeta extends TreeRow {
   summary: string | null;
   projectDir: string | null;
   titleOnlyPath?: string;
-  magpieBackground?: boolean;
+  backgroundRequest: boolean;
 }
 
 interface DeleteResult {
@@ -660,7 +660,7 @@ function hasSessionData(row: SessionMeta) {
   return !row.indexOnly && !row.titleOnlyPath;
 }
 function isConversation(row: SessionMeta) {
-  return hasSessionData(row) && !row.magpieBackground;
+  return hasSessionData(row) && !row.backgroundRequest;
 }
 const conversations = computed(() => hideAuxiliary.value ? sessions.value.filter(isConversation) : sessions.value);
 const externalSources = computed(() => scanStatus.value.externalApps.map(id => ({
@@ -761,7 +761,9 @@ function recordPath(session: SessionMeta) {
 }
 
 function sessionName(session: SessionMeta): string {
-  if (session.magpieBackground && !session.title) return t('sessionViewer.modelProbe', { id: session.sessionId.slice(0, 8) });
+  if (session.providerId === 'magpie' && session.backgroundRequest && !session.title) {
+    return t('sessionViewer.modelProbe', { id: session.sessionId.slice(0, 8) });
+  }
   return session.title || session.sessionId.slice(0, 12);
 }
 

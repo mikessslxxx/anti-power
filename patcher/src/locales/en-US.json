@@ -139,7 +139,7 @@
         "subagentWithParent": "Deleted and backed up with parent",
         "subagentStandalone": "Select separately to delete or back up",
         "hideAuxiliary": "Hide empty and background records",
-        "hideAuxiliaryHint": "Hide index-only, title-only, and background records (empty probes, title and suggestion requests). Search by full ID to find them.",
+        "hideAuxiliaryHint": "Hide index-only, title-only, and background records (such as empty probes, automatic titles, and input suggestions). Search by full ID to find them.",
         "hiddenRecords": "Records are hidden. Turn off the filter in Options to see them.",
         "titleOnly": "Title only",
         "titleOnlyHint": "Only the title remains. No conversation content was found.",

@@ -50,7 +50,7 @@ Download an installer from [Releases](https://github.com/mikessslxxx/anti-power/
 - **macOS (Universal)**: `anti-power-macos-universal.dmg` (ad hoc signed; if macOS reports it is damaged, run `xattr -cr /Applications/Anti-Power.app`)
 - **Linux**: `anti-power-linux.AppImage`
 
-Install prereleases manually. Anti-Power checks for stable releases at startup and every six hours. It downloads updates in the background, verifies the signature and version, and installs on quit. Hiding or minimizing the window keeps the app running. Open **About** to track the download and choose **Update and quit** or **Update and restart**.
+Install prereleases and upgrades from v5.6.6 or earlier manually. From v5.7.0 onward, Anti-Power checks for stable releases at startup and every 24 hours. It downloads updates in the background, verifies the signature and version, and installs on quit (hiding or minimizing the window keeps the app running). Open **About** to check manually, track the download, and choose **Update and quit** or **Update and restart**.
 
 Running from source requires Node.js 22.12+ and Rust 1.95+:
 
@@ -97,7 +97,7 @@ Cleanup removes the following data by source and session ID:
 
 For App and CLI indexes, the list shows the store next to **Index only** and infers the originating client from matching full copies (or **Unknown origin** if missing or conflicting).
 
-In **Options**, **Hide empty and background records** is on by default (affecting visibility and sidebar counts only); clear it to see index-only records, title-only T3 Code entries, empty Magpie model probes, and automatic title or suggestion requests, or search by full session ID to find them directly. The cleanup options below it are off by default, and each choice is remembered separately.
+In **Options**, **Hide empty and background records** is on by default and affects only the list and sidebar counts. It hides index-only records; T3 Code title-only entries and temporary text generation requests; and Magpie empty model probes, automatic titles, and input suggestions. Clear the option or search by full session ID to see them. The cleanup options below it are off by default, and each choice is remembered separately.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-en-dark.png">

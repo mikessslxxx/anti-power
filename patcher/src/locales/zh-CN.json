@@ -139,7 +139,7 @@
         "subagentWithParent": "删除或备份父会话时一并处理",
         "subagentStandalone": "删除或备份时需单独选择",
         "hideAuxiliary": "隐藏仅索引、仅标题和后台记录",
-        "hideAuxiliaryHint": "隐藏仅索引、仅标题和后台记录（空探测、标题和建议请求）；输入完整 ID 仍可查找",
+        "hideAuxiliaryHint": "隐藏仅索引、仅标题和后台记录（空探测、自动标题、输入建议等）；输入完整 ID 仍可查找",
         "hiddenRecords": "记录已隐藏，可在「选项」中取消勾选以查看全部记录",
         "titleOnly": "仅标题",
         "titleOnlyHint": "此记录只剩标题，未找到会话正文",

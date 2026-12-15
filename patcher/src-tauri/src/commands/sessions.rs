@@ -48,7 +48,7 @@ pub struct SessionMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_only_path: Option<String>,
     /// Display classification only, never used as permission to delete
-    pub magpie_background: bool,
+    pub background_request: bool,
 }
 
 /// Expected follow-up work is reported separately from recovery failures

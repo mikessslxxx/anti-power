@@ -4,6 +4,31 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.0 (2026-12-15)
+
+### App updates
+- When upgrading from v5.6.6 or earlier, install v5.7.0 manually. Anti-Power downloads future stable releases in the background, verifies the signature and version, and installs them on quit
+- Open **About** to track the download and choose **Update and quit** or **Update and restart**. Hiding or minimizing the window keeps the app running and postpones installation
+
+### Session management
+- Browse and export Antigravity sessions from T3 Code and Magpie in the sidebar. Matching IDs across profiles or accounts appear separately. Full sessions are read-only
+- Hide index-only records, title-only T3 Code entries, and both apps' background requests (such as automatic titles and input suggestions) from the list and sidebar counts by default. Clear **Hide empty and background records** in **Options** or search by full session ID to see them
+- Clear selected or matching T3 Code indexes. Review the number of empty Magpie model probes in each store before cleanup
+- Speed up filtering and selection in large lists, reduce redraws in long conversations, and check indexes across stores faster before batch deletion
+- Fix intermittent cleanup lock conflicts after concurrent reads. Preserve matching indexes when a Token Monitor cache directory and session ID differ only in case
+
+### Plugins and cleanup
+- Add **Task log guard** to find task logs of 5 MiB or more and open their sessions. Checks are read-only by default, with optional gentle rules or a strict command hook
+- Rename Usage Monitor to **用量监控** in the Chinese interface. Optional session cleanup removes matching search entries in Usage Monitor 1.6.4 once no local copy remains, preserving usage and cost history. Titles and prompts stay intact while T3 Code or Magpie still holds a copy
+- Optionally clear cached session records in Cockpit Tools v6 by source when deleting sessions, preserving account quota history and settings
+
+### Interface and compatibility
+- Widen the transcript and keep messages visible below long titles. Compact the sidebar and session actions in narrow windows while keeping deletion and export progress visible
+- Fix an intermittent black screen when closing a full-screen window on macOS
+- Check session storage on macOS with Antigravity App 2.40.1, CLI 1.5.30, and the VS Code extension 1.14.0
+
+---
+
 ## v5.7.0-rc.2 (2026-12-15)
 
 ### Session management

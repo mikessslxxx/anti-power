@@ -357,9 +357,9 @@ mod tests {
             assert_eq!(rows.len(), 1);
             rows.pop().unwrap()
         };
-        assert!(row().index_only && row().magpie_background);
+        assert!(row().index_only && row().background_request);
         let db = session_database(&root);
-        assert!(!row().index_only && row().magpie_background);
+        assert!(!row().index_only && row().background_request);
         assert!(!root.join(".anti-power-clean.lock").exists());
         assert_eligible(&root, &summary, true);
         fs::write(
@@ -367,10 +367,10 @@ mod tests {
             format!(r#"{{"conversationId":"{PROBE}"}}"#),
         )
         .unwrap();
-        assert!(!row().magpie_background);
+        assert!(!row().background_request);
         fs::write(root.join(HISTORY), "").unwrap();
         db.execute("INSERT INTO steps VALUES (1)", []).unwrap();
-        assert!(!row().magpie_background);
+        assert!(!row().background_request);
         assert_eligible(&root, &summary, false);
     }
 

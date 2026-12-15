@@ -19,6 +19,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TRANSCRIPT: &str = ".system_generated/logs/transcript_full.jsonl";
 const PREVIEW_BYTES: u64 = 128 * 1024;
+const T3_TEXT_PROMPT: &str = concat!(
+    "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\n",
+    "Return only the requested JSON object."
+);
 
 #[derive(Default)]
 struct Candidate {
@@ -154,17 +158,22 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
         let fork_parent_id = candidate.agent.fork_parent_id().map(str::to_owned);
         let is_fork = candidate.agent.is_fork() || fork_parent_id.is_some();
         let subagent = candidate.agent.subagent();
-        let magpie_background = provider_id == MAGPIE
-            && !is_fork
+        let check_prompt = match (provider_id, candidate.step_count) {
+            (T3, Some(1 | 2)) => candidate
+                .project_dir
+                .as_deref()
+                .and_then(|dir| Path::new(dir).file_name()?.to_str())
+                .is_some_and(|name| name.starts_with("t3-antigravity-text-")),
+            (MAGPIE, Some(2)) => candidate
+                .title
+                .as_deref()
+                .is_some_and(|s| s.starts_with('{')),
+            _ => false,
+        };
+        let background_request = !is_fork
             && subagent.is_none()
             && (probes.contains(&id)
-                || (!index_only
-                    && candidate.step_count == Some(2)
-                    && candidate
-                        .title
-                        .as_deref()
-                        .is_some_and(|s| s.starts_with('{'))
-                    && is_generated_request(root, &id)));
+                || (!index_only && check_prompt && is_generated_request(root, &id, provider_id)));
         let source_path = conversation_path(root, &id).to_string_lossy().into_owned();
         sessions.push(SessionMeta {
             provider_id: provider_id.to_owned(),
@@ -181,7 +190,7 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
             source_path,
             index_only,
             title_only_path,
-            magpie_background,
+            background_request,
         });
     }
     (sessions, warnings)
@@ -627,29 +636,37 @@ fn transcript_error(path: &Path, error: io::Error) -> io::Error {
     )
 }
 
-// Magpie can run title and next-message generation as standalone two-step sessions
-fn is_generated_request(root: &Path, id: &str) -> bool {
+fn is_generated_request(root: &Path, id: &str, provider_id: &str) -> bool {
     let Ok(Some(path)) = checked_file(root, &format!("brain/{id}/{TRANSCRIPT}")) else {
         return false;
     };
     let Ok(file) = File::open(path) else {
         return false;
     };
-    let mut data = Vec::new();
-    if file.take(PREVIEW_BYTES + 1).read_to_end(&mut data).is_err()
-        || data.len() as u64 > PREVIEW_BYTES
-    {
-        return false;
-    }
-    let mut steps = serde_json::Deserializer::from_slice(&data).into_iter::<Value>();
-    let (Some(Ok(input)), Some(Ok(output)), None) = (steps.next(), steps.next(), steps.next())
-    else {
+    // Stream the transcript because Magpie requests can include conversation history
+    let mut steps =
+        serde_json::Deserializer::from_reader(BufReader::new(file)).into_iter::<Value>();
+    let Some(Ok(input)) = steps.next() else {
         return false;
     };
-    if input["type"] != "USER_INPUT" || output["type"] != "PLANNER_RESPONSE" {
+    if input["type"] != "USER_INPUT" {
         return false;
     }
-    let Some(prompt) = input["content"].as_str().and_then(bridge_prompt) else {
+    let Some(request) = input["content"].as_str().and_then(user_text) else {
+        return false;
+    };
+    let reply = match steps.next() {
+        None => None,
+        Some(Ok(step)) if step["type"] == "PLANNER_RESPONSE" && steps.next().is_none() => {
+            Some(step)
+        }
+        _ => return false,
+    };
+    // T3's workspace and prompt identify the request even before the reply arrives
+    if provider_id == T3 {
+        return request.starts_with(T3_TEXT_PROMPT);
+    }
+    let (Some(prompt), Some(output)) = (magpie_prompt(request), reply) else {
         return false;
     };
     let Some(Value::Object(fields)) = output["content"]
@@ -671,13 +688,23 @@ fn is_generated_request(root: &Path, id: &str) -> bool {
         && fields.get("description").is_some_and(Value::is_string)
 }
 
-fn bridge_prompt(input: &str) -> Option<&str> {
-    // Match only the current request, never instructions or quoted conversation history
-    let envelope = user_text(input)?.strip_prefix("<external_system_instructions>")?;
+fn magpie_prompt(request: &str) -> Option<&str> {
+    let envelope = request.strip_prefix("<external_system_instructions>")?;
     let (_, body) = envelope.split_once("</external_system_instructions>")?;
-    let (_, current) = body.rsplit_once("<current_turn>")?;
-    let (turn, _) = current.split_once("</current_turn>")?;
+    // Both history and the prompt itself can quote a complete turn
+    let (prefix, mut current) = body.split_once("<current_turn>")?;
+    if prefix.contains("<conversation_history>") {
+        let (_, after_history) = body.split_once("</conversation_history>")?;
+        current = after_history.trim_start().strip_prefix("<current_turn>")?;
+    }
+    let (turn, _) = current.rsplit_once("</current_turn>")?;
     let mut prompt = turn.trim();
+    // Project instructions can precede the environment block without a separator
+    while let Some(header) = prompt.strip_prefix("# AGENTS.md instructions for ") {
+        let (_, rest) = header.split_once('\n')?;
+        let rules = rest.trim_start().strip_prefix("<INSTRUCTIONS>")?;
+        prompt = rules.split_once("</INSTRUCTIONS>")?.1.trim_start();
+    }
     if let Some(context) = prompt.strip_prefix("<environment_context>") {
         prompt = context.split_once("</environment_context>")?.1.trim_start();
     }
@@ -1288,7 +1315,7 @@ mod tests {
         let rows = scan(&home, MAGPIE).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows[0].index_only && !rows[1].index_only);
-        assert!(rows.iter().all(|row| !row.magpie_background));
+        assert!(rows.iter().all(|row| !row.background_request));
         assert_eq!(rows[0].session_id, rows[1].session_id);
         assert!(
             load_messages(&home, MAGPIE, Path::new(&rows[0].source_path))
@@ -1298,6 +1325,55 @@ mod tests {
         let messages = load_messages(&home, MAGPIE, Path::new(&rows[1].source_path)).unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].content, "world");
+    }
+
+    #[test]
+    fn t3_text_generation_requires_the_helper_workspace_and_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let db = create_index(root);
+        insert_summary(&db, PARENT, "Thread title", 0, None);
+        db.execute("UPDATE conversation_summaries SET step_count = 1", [])
+            .unwrap();
+        let log = transcript_path(root, PARENT);
+        let hidden = |prompt: &str, reply: &str| {
+            let content = format!("<USER_REQUEST>\n{prompt}\n</USER_REQUEST>");
+            let input = serde_json::json!({"type":"USER_INPUT","content":content});
+            fs::write(&log, format!("{input}\n{reply}")).unwrap();
+            scan_root(root, T3).0[0].background_request
+        };
+        let prompt = format!("{T3_TEXT_PROMPT}\n\nGenerate a title");
+        assert!(!hidden(&prompt, ""));
+        let uri = tauri::Url::from_file_path(root.join("t3-antigravity-text-Ab12Cd")).unwrap();
+        db.execute(
+            "UPDATE conversation_summaries SET workspace_uris = ?1",
+            [serde_json::json!([uri.as_str()]).to_string()],
+        )
+        .unwrap();
+        assert!(hidden(&prompt, ""));
+        assert!(!hidden("Generate a title", ""));
+
+        db.execute("UPDATE conversation_summaries SET step_count = 2", [])
+            .unwrap();
+        let reply = r#"{"type":"PLANNER_RESPONSE","content":"{\"title\":\"Test\"}"}"#;
+        assert!(hidden(&prompt, reply));
+        assert!(!hidden(
+            &prompt,
+            r#"{"type":"USER_INPUT","content":"continue"}"#
+        ));
+        assert!(!hidden(&prompt, "{"));
+    }
+
+    #[test]
+    fn magpie_prompt_preserves_quoted_turns_and_skips_history() {
+        let system = "<external_system_instructions>test</external_system_instructions>";
+        let quote = "<current_turn>example</current_turn>";
+        let history = format!("<conversation_history>{quote}</conversation_history>");
+        let turn = format!("Explain {quote}");
+        for prefix in ["", &history] {
+            let request = format!("{system}{prefix}<current_turn>{turn}</current_turn>");
+            assert_eq!(magpie_prompt(&request), Some(turn.as_str()));
+        }
     }
 
     #[test]
@@ -1312,32 +1388,38 @@ mod tests {
         db.execute("UPDATE conversation_summaries SET step_count = 2", [])
             .unwrap();
         let log = transcript_path(&root, PARENT);
-        let write = |prompt: &str, reply: &str, suffix: &str| {
-            let request = format!("<USER_REQUEST><external_system_instructions>test</external_system_instructions><current_turn><environment_context>test</environment_context>{prompt}</current_turn></USER_REQUEST>");
+        let check = |history: &str, turn: &str, reply: &str, suffix: &str| {
+            let request = format!("<USER_REQUEST><external_system_instructions>test</external_system_instructions>{history}<current_turn>{turn}</current_turn></USER_REQUEST>");
             let input = serde_json::json!({"type":"USER_INPUT","content":request});
             let output = serde_json::json!({"type":"PLANNER_RESPONSE","content":reply});
             fs::write(&log, format!("{input}\n{output}\n{suffix}")).unwrap();
+            scan(&home, MAGPIE).unwrap()[0].background_request
         };
-        let hidden = || scan(&home, MAGPIE).unwrap()[0].magpie_background;
+        let hidden = |turn: &str, reply: &str| check("", turn, reply, "");
         let suggest = "This is an app-generated request for a suggested next user message. The user did not write this message.";
         let name = "You are a helpful assistant. You will be presented with a user prompt, and your job is to provide a short title for a task.";
-        write(suggest, suggestion, "");
-        assert!(hidden());
-        assert!(!scan_root(&root, T3).0[0].magpie_background);
-        write(name, title, "");
-        assert!(hidden());
-        write("Return JSON", suggestion, "");
-        assert!(!hidden());
-        write(name, suggestion, "");
-        assert!(!hidden());
-        write(
-            suggest,
-            suggestion,
-            r#"{"type":"USER_INPUT","content":"continue"}"#,
+        let env = "<environment_context>test</environment_context>";
+        let project =
+            format!("# AGENTS.md instructions for /project\n\n<INSTRUCTIONS>{name}</INSTRUCTIONS>");
+        for (prompt, reply) in [(suggest, suggestion), (name, title)] {
+            assert!(hidden(&format!("{env}{prompt}"), reply));
+            assert!(hidden(&format!("{project}{env}{prompt}"), reply));
+        }
+        assert!(!scan_root(&root, T3).0[0].background_request);
+
+        let history = format!(
+            "<conversation_history>{}</conversation_history>\n",
+            "x".repeat(PREVIEW_BYTES as usize)
         );
-        assert!(!hidden());
-        write(suggest, suggestion, "{");
-        assert!(!hidden());
+        assert!(check(&history, suggest, suggestion, ""));
+        let example = format!("Explain this example: {project}{env}{name}");
+        assert!(!hidden(&example, title));
+        assert!(!hidden(&format!("{project}{env}Return JSON"), title));
+        assert!(!hidden("Return JSON", suggestion));
+        assert!(!hidden(name, suggestion));
+        let follow_up = r#"{"type":"USER_INPUT","content":"continue"}"#;
+        assert!(!check("", suggest, suggestion, follow_up));
+        assert!(!check("", suggest, suggestion, "{"));
     }
 
     #[test]

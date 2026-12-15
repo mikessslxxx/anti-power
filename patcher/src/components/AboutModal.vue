@@ -25,7 +25,7 @@ defineExpose({ ready, installing });
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
   void checkUpdate(false);
-  timer = setInterval(() => checkUpdate(false), 6 * 60 * 60 * 1000);
+  timer = setInterval(() => checkUpdate(false), 24 * 60 * 60 * 1000);
 });
 onUnmounted(() => clearInterval(timer));
 

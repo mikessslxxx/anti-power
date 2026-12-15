@@ -92,6 +92,7 @@ const session = (id, subagent = null) => ({
   forkParentId: null,
   subagent,
   indexOnly: false,
+  backgroundRequest: false,
   lastActiveAt: null,
 });
 const noPendingCleanup = {
@@ -1072,12 +1073,13 @@ test('sidebar sources separate bridge sessions and never submit full external co
 });
 
 test('the display option reveals background, index-only and title-only rows together', async t => {
-  const magpie = (id, magpieBackground, indexOnly = false) => ({
-    ...session(id), title: 'Example ' + id, providerId: 'magpie', magpieBackground, indexOnly,
+  const magpie = (id, backgroundRequest, indexOnly = false) => ({
+    ...session(id), title: 'Example ' + id, providerId: 'magpie', backgroundRequest, indexOnly,
   });
   const title = { ...session('title'), providerId: 't3code', titleOnlyPath: '/demo/annotations/title.pbtxt' };
+  const helper = { ...session('helper'), providerId: 't3code', backgroundRequest: true };
   const rows = [
-    session('app'), title, magpie('chat', false), magpie('ordinary-index', false, true),
+    session('app'), title, helper, magpie('chat', false), magpie('ordinary-index', false, true),
     magpie('probe', true), magpie('probe-index', true, true), magpie('automation', true),
   ];
   const state = await scannedViewer(t, {
@@ -1098,7 +1100,7 @@ test('the display option reveals background, index-only and title-only rows toge
   state.hideAuxiliary = false;
   assert.equal(state.checkedCount, 0);
   assert.equal(state.sessionCount, rows.length);
-  assert.deepEqual(state.externalSources.map(row => row.count), [5, 1]);
+  assert.deepEqual(state.externalSources.map(row => row.count), [5, 2]);
   assert.equal(state.filteredSessions.length, 5);
   state.toggleAllChecked();
   assert.equal(state.checkedRows.length, 5);
@@ -1113,16 +1115,21 @@ test('the display option reveals background, index-only and title-only rows toge
     assert.deepEqual(state.families.map(({ root }) => root.sessionId), [id]);
   }
   state.showSource('t3code');
+  state.searchQuery = 'helper';
+  assert.deepEqual(state.filteredSessions.map(row => row.sessionId), ['helper']);
   state.searchQuery = 'title';
   assert.deepEqual(state.filteredSessions.map(row => row.sessionId), ['title']);
   state.searchQuery = '';
   assert.equal(state.filteredSessions.length, 0);
   state.hideAuxiliary = false;
+  assert.deepEqual(state.filteredSessions.map(row => row.sessionId), ['title', 'helper']);
   await state.selectSession(state.filteredSessions[0]);
   assert.equal(state.messageError, '');
+  state.toggleCheck(state.selectedKey);
+  assert.equal(state.canBatchExport, false);
   state.toggleAllChecked();
   assert.equal(state.deletableRows.length, 0);
-  assert.equal(state.canBatchExport, false);
+  assert.equal(state.canBatchExport, true);
   state.hideAuxiliary = true;
   assert.equal(state.selectedSession, null);
 });
