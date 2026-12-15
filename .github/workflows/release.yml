@@ -88,6 +88,13 @@ jobs:
         working-directory: patcher
         run: npm ci
 
+      - name: Run regression tests
+        if: matrix.platform == 'macos-15'
+        working-directory: patcher
+        run: |
+          npm test
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+
       - name: Build Tauri app
         working-directory: patcher
         env:

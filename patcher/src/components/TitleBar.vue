@@ -51,37 +51,38 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue';
-import type { Window as TauriWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, type Window as TauriWindow } from '@tauri-apps/api/window';
 import { useI18n } from 'vue-i18n';
+import { isMac } from '../platform';
 
+defineProps<{ title?: string }>();
 const { locale } = useI18n();
+const themeKey = 'anti-power-theme';
+const isDark = ref(localStorage.getItem(themeKey) === 'dark');
+document.documentElement.dataset.theme = isDark.value ? 'dark' : 'light';
 
-const toggleLanguage = () => {
+function toggleLanguage() {
   locale.value = locale.value === 'zh-CN' ? 'en-US' : 'zh-CN';
   localStorage.setItem('anti-power-locale', locale.value);
-};
+}
 
-defineProps<{
-  title?: string;
-}>();
-
-
-const THEME_STORAGE_KEY = 'anti-power-theme';
-const THEME_DARK = 'dark';
-const THEME_LIGHT = 'light';
+function toggleTheme() {
+  isDark.value = !isDark.value;
+  const theme = isDark.value ? 'dark' : 'light';
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(themeKey, theme);
+}
 
 const isMaximized = ref(false);
-const isDark = ref(localStorage.getItem(THEME_STORAGE_KEY) === THEME_DARK);
-let appWindow: TauriWindow | null = null;
-let unlistenResize: (() => void) | null = null;
-let disposed = false;
+let appWindow: TauriWindow | undefined;
+let unlistenResize: (() => void) | undefined;
 let maximizeRequest = 0;
 
-async function refreshMaximized(win: TauriWindow) {
-  if (disposed) return;
+async function refreshMaximized() {
+  if (!appWindow) return;
   const request = ++maximizeRequest;
   try {
-    const maximized = await win.isMaximized();
+    const maximized = await appWindow.isMaximized();
     if (request === maximizeRequest) isMaximized.value = maximized;
   } catch (error) {
     if (request === maximizeRequest) console.error('Failed to read window state', error);
@@ -90,55 +91,30 @@ async function refreshMaximized(win: TauriWindow) {
 
 onMounted(async () => {
   try {
-    const win = await getWindow();
-    if (disposed) return;
-    const stop = await win.onResized(() => void refreshMaximized(win));
-    if (disposed) return stop();
+    appWindow = getCurrentWindow();
+    const stop = await appWindow.onResized(refreshMaximized);
+    if (!appWindow) return stop();
     unlistenResize = stop;
   } catch (error) {
-    if (!disposed) console.error('Failed to listen for window resizes', error);
+    console.error('Failed to listen for window resizes', error);
   }
-  if (appWindow) void refreshMaximized(appWindow);
+  void refreshMaximized();
 });
 
 onUnmounted(() => {
-  disposed = true;
+  appWindow = undefined;
   maximizeRequest++;
   unlistenResize?.();
 });
 
-const getWindow = async () => {
-  if (appWindow) return appWindow;
-  const { getCurrentWindow } = await import('@tauri-apps/api/window');
-  appWindow = getCurrentWindow();
-  return appWindow;
-};
+function minimize() {
+  return appWindow?.minimize();
+}
 
-const minimize = async () => {
-  const win = await getWindow();
-  if (!disposed) await win.minimize();
-};
-
-const toggleMaximize = async () => {
-  const win = await getWindow();
-  if (disposed) return;
-  await win.toggleMaximize();
-  await refreshMaximized(win);
-};
-
-const applyTheme = () => {
-  document.documentElement.dataset.theme = isDark.value ? THEME_DARK : THEME_LIGHT;
-};
-
-applyTheme();
-
-const toggleTheme = () => {
-  isDark.value = !isDark.value;
-  applyTheme();
-  localStorage.setItem(THEME_STORAGE_KEY, isDark.value ? THEME_DARK : THEME_LIGHT);
-};
-
-const isMac = navigator.platform.toLowerCase().includes('mac');
+async function toggleMaximize() {
+  await appWindow?.toggleMaximize();
+  await refreshMaximized();
+}
 </script>
 
 <style scoped>

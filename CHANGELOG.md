@@ -4,6 +4,20 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.0-rc.2 (2026-12-15)
+
+### Session management
+- Fix missing Magpie sessions in per-account stores; keep matching IDs across accounts separate when browsing and exporting, and list per-store probe counts in the cleanup confirmation
+- Hide index-only records, title-only T3 Code entries, and Magpie background requests by default (updating sidebar counts); clear **Hide empty and background records** in **Options** to show them, or search by full session ID
+- Remove the **Read-only** and **Index only** badges from session details (keeping **Index only** in the list); when all selected records are read-only, the batch bar shows **Read-only** while full sessions remain exportable
+- Speed up batch deletion previews for sessions with matching indexes in other stores, and reduce redraws when browsing large session lists and long conversations
+- Fix intermittent cleanup lock conflicts after concurrent reads
+
+### macOS
+- Fix an intermittent black screen when closing a full-screen window by leaving full screen before hiding
+
+---
+
 ## v5.7.0-rc.1 (2026-12-14)
 
 ### Session management

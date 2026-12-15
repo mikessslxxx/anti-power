@@ -1,6 +1,7 @@
 //! Install the upstream Usage Monitor release into the Antigravity plugin directory
 
 use super::antigravity_store::{checked_file, checked_path};
+use super::Result;
 use super::{plugin_links, vscode_quota_patch};
 use serde::Serialize;
 use serde_json::Value;
@@ -9,7 +10,6 @@ use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(super) const PLUGINS: &str = ".gemini/config/plugins";
 const NAME: &str = "usage-monitor";
 const RELEASE: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest/download/usage-monitor.zip";
@@ -426,7 +426,6 @@ pub fn set_vscode_quota_patch(
 pub fn launch_vscode_overlay(insiders: bool) -> std::result::Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        use std::process::Command;
         if !supports_vscode_overlay(&home_dir()?) {
             return Err(
                 "Install a Usage Monitor release with VS Code overlay support first".into(),
@@ -437,32 +436,7 @@ pub fn launch_vscode_overlay(insiders: bool) -> std::result::Result<bool, String
         } else {
             ("Code", "com.microsoft.VSCode")
         };
-        // macOS pgrep skips ancestor processes without -a
-        match Command::new("/usr/bin/pgrep")
-            .args(["-a", "-x", process])
-            .output()
-            .map_err(|error| error.to_string())?
-            .status
-            .code()
-        {
-            Some(0) => return Ok(false),
-            Some(1) => {}
-            _ => return Err("Could not check whether VS Code is running".into()),
-        }
-        let launch = Command::new("/usr/bin/open")
-            .args([
-                "-b",
-                bundle,
-                "--args",
-                "--remote-debugging-address=127.0.0.1",
-                "--remote-debugging-port=0",
-            ])
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !launch.status.success() {
-            return Err(String::from_utf8_lossy(&launch.stderr).trim().to_owned());
-        }
-        Ok(true)
+        launch_overlay(process, bundle, "VS Code")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -476,39 +450,45 @@ pub fn launch_vscode_overlay(insiders: bool) -> std::result::Result<bool, String
 pub fn launch_antigravity() -> std::result::Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        use std::process::Command;
         if installed(&home_dir()?)
             .map_err(|e| e.to_string())?
             .is_none()
         {
             return Err("Install Usage Monitor first".into());
         }
-        let running = Command::new("/usr/bin/pgrep")
-            .args(["-a", "-x", "Antigravity"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        match running.status.code() {
-            Some(0) => return Ok(false),
-            Some(1) => {}
-            _ => return Err("Could not check whether Antigravity is running".into()),
-        }
-        let launch = Command::new("/usr/bin/open")
-            .args([
-                "-b",
-                "com.google.antigravity",
-                "--args",
-                "--remote-debugging-address=127.0.0.1",
-                "--remote-debugging-port=0",
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !launch.status.success() {
-            return Err(String::from_utf8_lossy(&launch.stderr).trim().to_owned());
-        }
-        Ok(true)
+        launch_overlay("Antigravity", "com.google.antigravity", "Antigravity")
     }
     #[cfg(not(target_os = "macos"))]
     Err("This launcher requires macOS".into())
+}
+
+#[cfg(target_os = "macos")]
+fn launch_overlay(process: &str, bundle: &str, app: &str) -> std::result::Result<bool, String> {
+    use std::process::Command;
+    // macOS pgrep skips ancestor processes without -a
+    let running = Command::new("/usr/bin/pgrep")
+        .args(["-a", "-x", process])
+        .output()
+        .map_err(|e| e.to_string())?;
+    match running.status.code() {
+        Some(0) => return Ok(false),
+        Some(1) => {}
+        _ => return Err(format!("Could not check whether {app} is running")),
+    }
+    let launch = Command::new("/usr/bin/open")
+        .args([
+            "-b",
+            bundle,
+            "--args",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !launch.status.success() {
+        return Err(String::from_utf8_lossy(&launch.stderr).trim().to_owned());
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

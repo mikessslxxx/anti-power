@@ -168,12 +168,7 @@ const view = defineModel<View | SessionSource>({ required: true });
   transition: transform var(--transition-normal);
   width: 18px;
   height: 18px;
-  flex-shrink: 0;
-  fill: none;
-  stroke: currentColor;
   stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .nav-item:hover:not(:disabled) {

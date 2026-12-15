@@ -5,36 +5,28 @@
         <article
           v-for="(item, idx) in items"
           :key="idx"
+          v-memo="[item, providerId, locale, copiedIdx === idx, expanded.has(idx)]"
           :class="['cv-msg', 'cv-' + item.role, { 'cv-run': !item.first }]"
           :aria-label="$t('sessionViewer.roles.' + item.role, item.role)"
         >
           <template v-if="item.role === 'user'">
             <div v-if="item.time" class="cv-user-time">{{ item.time }}</div>
-            <div class="cv-user-row">
-              <div class="cv-bubble selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }">{{ item.content }}</div>
-              <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
-                <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-                <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
-              </button>
-            </div>
           </template>
-
-          <template v-else>
-            <header v-if="item.first" class="cv-head">
-              <span class="cv-avatar" aria-hidden="true">
-                <svg viewBox="0 0 16 16"><path d="M8 1.5c.4 3.3 1.9 5.1 5.5 6.5-3.6 1.4-5.1 3.2-5.5 6.5-.4-3.3-1.9-5.1-5.5-6.5C6.1 6.6 7.6 4.8 8 1.5z" /></svg>
-              </span>
-              <span class="cv-name">{{ $t('sessionViewer.providers.' + providerId) }}</span>
-              <span v-if="item.time" class="cv-time">{{ item.time }}</span>
-            </header>
-            <div class="cv-body">
-              <div class="cv-md selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }" v-html="item.html"></div>
-              <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
-                <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-                <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
-              </button>
-            </div>
-          </template>
+          <header v-else-if="item.first" class="cv-head">
+            <span class="cv-avatar" aria-hidden="true">
+              <svg viewBox="0 0 16 16"><path d="M8 1.5c.4 3.3 1.9 5.1 5.5 6.5-3.6 1.4-5.1 3.2-5.5 6.5-.4-3.3-1.9-5.1-5.5-6.5C6.1 6.6 7.6 4.8 8 1.5z" /></svg>
+            </span>
+            <span class="cv-name">{{ $t('sessionViewer.providers.' + providerId) }}</span>
+            <span v-if="item.time" class="cv-time">{{ item.time }}</span>
+          </header>
+          <div :class="item.role === 'user' ? 'cv-user-row' : 'cv-body'">
+            <div v-if="item.role === 'user'" class="cv-bubble selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }">{{ item.content }}</div>
+            <div v-else class="cv-md selectable" :class="{ 'cv-collapsed': isCollapsed(idx) }" v-html="item.html"></div>
+            <button class="cv-copy" :title="copyTitle(idx)" :aria-label="copyTitle(idx)" @click="copy(item.content, idx)">
+              <svg v-if="copiedIdx === idx" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
+              <svg v-else viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8" height="8" rx="1.75" /><path d="M10.75 5.25V4A1.75 1.75 0 0 0 9 2.25H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></svg>
+            </button>
+          </div>
 
           <button v-if="item.long" class="cv-toggle" :aria-expanded="expanded.has(idx)" @click="toggle(idx)">
             {{ expanded.has(idx) ? $t('sessionViewer.showLess') : $t('sessionViewer.showMore') }}
@@ -55,11 +47,18 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { openUrl, reveal } from '../platform';
 import { isLocalFilePath } from '../fileLink';
 import { renderMarkdown } from '../markdown';
 
+export interface SessionMessage {
+  role: string;
+  content: string;
+  ts: number | null;
+}
+
 const props = defineProps<{
-  messages: { role: string; content: string; ts: number | null }[];
+  messages: SessionMessage[];
   providerId: string;
 }>();
 
@@ -79,7 +78,7 @@ const items = computed(() => {
   const withDate = new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   return props.messages.map((msg, idx) => {
     const role = msg.role === 'user' ? 'user' : 'assistant';
-    const lines = msg.content.split('\n').length;
+    const [chars, lines] = role === 'user' ? [900, 14] : [2600, 36];
     // Out-of-range timestamps make an invalid Date, which Intl refuses to format
     const date = msg.ts !== null ? new Date(msg.ts) : null;
     const valid = date !== null && !Number.isNaN(date.getTime());
@@ -90,7 +89,7 @@ const items = computed(() => {
       // Consecutive replies share one header
       first: idx === 0 || (props.messages[idx - 1].role === 'user') !== (role === 'user'),
       time: valid ? (date.toDateString() === now.toDateString() ? timeOnly : withDate).format(date) : '',
-      long: role === 'user' ? lines > 14 || msg.content.length > 900 : lines > 36 || msg.content.length > 2600,
+      long: msg.content.length > chars || msg.content.split('\n', lines + 1).length > lines,
     };
   });
 });
@@ -130,17 +129,8 @@ async function onLinkClick(event: MouseEvent) {
   event.preventDefault();
   const path = link.dataset.path;
   const href = link.getAttribute('href') ?? '';
-  try {
-    if (path && isLocalFilePath(path)) {
-      const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-      await revealItemInDir(path);
-    } else if (/^(https?:|mailto:)/i.test(href)) {
-      const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(href);
-    }
-  } catch {
-    // The file may no longer exist
-  }
+  if (path && isLocalFilePath(path)) return reveal(path);
+  if (/^(https?:|mailto:)/i.test(href)) await openUrl(href).catch(() => {});
 }
 
 onMounted(() => {
@@ -298,16 +288,6 @@ onUnmounted(() => {
   left: 0;
 }
 
-.cv-copy svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .cv-msg:hover .cv-copy,
 .cv-copy:focus-visible {
   opacity: 1;
@@ -363,15 +343,7 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.cv-latest svg {
-  width: 13px;
-  height: 13px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
+.cv-latest svg { stroke-width: 1.6; }
 
 .cv-latest:hover {
   background: var(--ag-surface-2);

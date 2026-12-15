@@ -1,5 +1,5 @@
 <template>
-  <PluginPage :title="$t('pluginModal.title')" :busy="busy" :loading="loading" @refresh="refreshStatus">
+  <AppPage :title="$t('pluginModal.title')" :busy="busy" :loading="loading" @refresh="refreshStatus">
     <div class="um-scroll" :aria-busy="loading">
       <div aria-live="polite" class="um-feedback-list">
         <p v-if="status?.foreign" class="um-feedback um-error">{{ $t('pluginModal.foreign') }}</p>
@@ -8,19 +8,17 @@
       </div>
 
       <div class="um-group">
-        <div class="um-row">
-          <div class="um-row-main">
-            <h2 class="um-row-title">
-              Antigravity Usage &amp; Speed Monitor
-              <span v-if="status?.foreign" class="um-state um-state-error">{{ $t('pluginModal.foreignShort') }}</span>
-              <span v-else-if="status?.installedVersion" class="um-state um-state-ok">v{{ status.installedVersion }}</span>
-              <span v-else-if="status" class="um-state">{{ $t('pluginModal.notInstalled') }}</span>
-            </h2>
-            <p class="um-row-desc">{{ $t('pluginModal.desc') }}</p>
+        <PluginRow title="Antigravity Usage &amp; Speed Monitor" :description="$t('pluginModal.desc')">
+          <template #state>
+            <span v-if="status?.foreign" class="um-state um-state-error">{{ $t('pluginModal.foreignShort') }}</span>
+            <span v-else-if="status?.installedVersion" class="um-state um-state-ok">v{{ status.installedVersion }}</span>
+            <span v-else-if="status" class="um-state">{{ $t('pluginModal.notInstalled') }}</span>
+          </template>
+          <template #details>
             <i18n-t keypath="pluginModal.source" scope="global" tag="p" class="um-row-desc">
               <template #github><a :href="releaseUrl" @click.prevent="openReleasePage">GitHub</a></template>
             </i18n-t>
-          </div>
+          </template>
           <div class="um-row-side">
             <button v-if="!status?.installedVersion" class="um-btn primary" :disabled="busy || !status || status.foreign" @click="install">
               {{ $t('pluginModal.install') }}
@@ -32,35 +30,25 @@
               {{ $t('pluginModal.uninstall') }}
             </button>
           </div>
-        </div>
+        </PluginRow>
 
-        <div class="um-row">
-          <div class="um-row-main">
-            <h2 class="um-row-title">{{ $t('pluginModal.location') }}</h2>
+        <PluginRow :title="$t('pluginModal.location')">
+          <template #details>
             <p class="um-row-desc um-path" :title="status?.path">{{ status?.path ?? '—' }}</p>
-          </div>
+          </template>
           <div v-if="status?.installedVersion" class="um-row-side">
-            <button
-              class="um-icon-btn"
-              :title="$t('sessionViewer.revealFile')"
-              :aria-label="$t('sessionViewer.revealFile')"
-              @click="reveal(status.path)"
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.75h3.75V6.5M13.25 2.75 8 8M11.75 9.5v2.75c0 .55-.45 1-1 1h-7c-.55 0-1-.45-1-1v-7c0-.55.45-1 1-1H6.5" /></svg>
-            </button>
+            <RevealFileButton :path="status.path" />
           </div>
-        </div>
+        </PluginRow>
 
-        <div class="um-row">
-          <div class="um-row-main">
-            <h2 class="um-row-title">Antigravity App</h2>
-            <p class="um-row-desc">{{ $t('pluginModal.enable') }}</p>
+        <PluginRow title="Antigravity App" :description="$t('pluginModal.enable')">
+          <template #details>
             <p v-if="showLauncher" class="um-row-desc">{{ $t('pluginModal.launchHint') }}</p>
-          </div>
+          </template>
           <div v-if="showLauncher" class="um-row-side">
             <button class="um-btn" :disabled="!canLaunch" @click="launch">{{ $t('pluginModal.launch') }}</button>
           </div>
-        </div>
+        </PluginRow>
       </div>
 
       <template v-if="status && !status.vscodePatches.length">
@@ -74,15 +62,14 @@
           {{ $t('pluginModal.vscodeSection', { host: patch.insiders ? 'VS Code Insiders' : 'VS Code' }) }}
           <span class="um-row-meta">Antigravity v{{ patch.version }}</span>
         </h2>
-        <div class="um-group um-row">
-          <div class="um-row-main">
-            <h3 class="um-row-title">
-              {{ $t('pluginModal.statusBar') }}
-              <span :class="['um-state', patchState(patch).tone]">{{ $t(patchState(patch).label) }}</span>
-            </h3>
-            <p v-if="patch.available" class="um-row-desc">{{ $t('pluginModal.vscodePatchHint') }}</p>
-            <p v-else class="um-row-desc">{{ $t('pluginModal.vscodePatchUnsupported', { versions: patch.supportedVersions.join(' / ') }) }}</p>
-          </div>
+        <PluginRow
+          class="um-group" heading="h3" :title="$t('pluginModal.statusBar')"
+          :description="patch.available ? $t('pluginModal.vscodePatchHint')
+            : $t('pluginModal.vscodePatchUnsupported', { versions: patch.supportedVersions.join(' / ') })"
+        >
+          <template #state>
+            <span :class="['um-state', patchState(patch).tone]">{{ $t(patchState(patch).label) }}</span>
+          </template>
           <div v-if="patch.available || patch.enabled" class="um-row-side">
             <button v-if="patch.available && patch.needsUpdate" class="um-btn primary" :disabled="busy" @click="setQuotaPatch(patch, true)">
               {{ $t('pluginModal.vscodeUpdatePatch') }}
@@ -91,18 +78,21 @@
               {{ $t(patch.enabled ? 'pluginModal.vscodeRestore' : 'pluginModal.vscodePatch') }}
             </button>
           </div>
-        </div>
+        </PluginRow>
       </template>
     </div>
-  </PluginPage>
+  </AppPage>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import { ask } from '@tauri-apps/plugin-dialog';
+import { isMac, openUrl } from '../platform';
+import { useConfirm } from '../useConfirm';
 import { useI18n } from 'vue-i18n';
-import PluginPage from './PluginPage.vue';
+import AppPage from './AppPage.vue';
+import PluginRow from './PluginRow.vue';
+import RevealFileButton from './RevealFileButton.vue';
 
 interface PluginStatus {
   path: string;
@@ -124,6 +114,7 @@ interface VsCodePatch {
   needsUpdate: boolean;
 }
 
+const confirmAction = useConfirm();
 const props = defineProps<{ active: boolean }>();
 const emit = defineEmits<{ installed: [version: string | null | undefined] }>();
 const { t } = useI18n();
@@ -135,7 +126,7 @@ const loading = ref(false);
 const changing = ref(false);
 defineExpose({ changing });
 const busy = computed(() => loading.value || changing.value);
-const showLauncher = computed(() => status.value?.macosLauncher ?? navigator.platform.toLowerCase().includes('mac'));
+const showLauncher = computed(() => status.value?.macosLauncher ?? isMac);
 const canLaunch = computed(() => !busy.value && !!status.value?.macosLauncher && !!status.value.installedVersion && !status.value.foreign);
 const message = ref('');
 const messageIsError = ref(false);
@@ -159,35 +150,18 @@ function report(text: string, isError = false) {
   messageIsError.value = isError;
 }
 
-async function reveal(path: string) {
-  try {
-    const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-    await revealItemInDir(path);
-  } catch {
-    // The path may no longer exist
-  }
-}
-
-async function openReleasePage() {
-  try {
-    const { openUrl } = await import('@tauri-apps/plugin-opener');
-    await openUrl(releaseUrl);
-  } catch (error) {
-    report(String(error), true);
-  }
+function openReleasePage() {
+  return openUrl(releaseUrl).catch(error => report(String(error), true));
 }
 
 async function readStatus() {
   loading.value = true;
   statusError.value = '';
   try {
-    const current = await invoke<PluginStatus>('plugin_status');
-    if (!disposed) status.value = current;
+    status.value = await invoke<PluginStatus>('plugin_status');
   } catch (error) {
-    if (!disposed) {
-      status.value = null;
-      statusError.value = String(error);
-    }
+    status.value = null;
+    statusError.value = String(error);
   } finally {
     loading.value = false;
   }
@@ -201,13 +175,10 @@ async function runAction<T>(action: () => Promise<T>, onSuccess: (result: T) => 
   if (busy.value || disposed) return;
   changing.value = true;
   try {
-    const result = await action();
-    if (!disposed) onSuccess(result);
+    onSuccess(await action());
   } catch (error) {
-    if (!disposed) {
-      report(String(error), true);
-      await readStatus();
-    }
+    report(String(error), true);
+    if (!disposed) await readStatus();
   } finally {
     changing.value = false;
   }
@@ -232,13 +203,9 @@ function changePlugin(action: () => Promise<PluginStatus | undefined>, done = ''
 }
 
 // Read the status once at startup for the sidebar, then on every visit
-watch(
-  () => props.active,
-  (active, wasActive) => {
-    if (active || wasActive === undefined) void refreshStatus();
-  },
-  { immediate: true }
-);
+watch(() => props.active, (active, previous) => {
+  if (active || previous === undefined) void refreshStatus();
+}, { immediate: true });
 
 async function launch() {
   if (!canLaunch.value) return;
@@ -263,13 +230,9 @@ function uninstall() {
   return changePlugin(async () => {
     const prompt = t('pluginModal.uninstallConfirm')
       + (showLauncher.value ? '\n\n' + t('pluginModal.menuBarUninstall') : '');
-    const confirmed = await ask(prompt, {
-      title: t('pluginModal.title'),
-      kind: 'warning',
-      okLabel: t('pluginModal.uninstall'),
-      cancelLabel: t('sessionViewer.cancel'),
-    });
-    if (confirmed && !disposed) return invoke<PluginStatus>('uninstall_plugin');
+    if (await confirmAction(prompt, t('pluginModal.title'), t('pluginModal.uninstall'))) {
+      return invoke<PluginStatus>('uninstall_plugin');
+    }
   }, t('pluginModal.uninstalled'));
 }
 </script>
@@ -297,25 +260,5 @@ function uninstall() {
 
 .um-feedback-list {
   display: contents;
-}
-
-.um-icon-btn {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--ag-text-tertiary);
-  cursor: pointer;
-}
-
-.um-icon-btn svg {
-  width: 14px;
-  height: 14px;
-}
-
-.um-icon-btn:hover {
-  background: var(--ag-hover);
-  color: var(--ag-text-strong);
 }
 </style>

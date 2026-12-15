@@ -4,9 +4,6 @@ import test from 'node:test';
 import ts from 'typescript';
 import * as Vue from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
-import * as fileLink from '../src/fileLink.ts';
-import * as navigation from '../src/navigation.ts';
-import * as sessionTree from '../src/sessionTree.ts';
 
 const noop = () => {};
 const stub = { render: () => null };
@@ -24,8 +21,9 @@ const scripts = new Map();
 function setupScript(file) {
   if (!scripts.has(file)) {
     const source = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8');
-    const { descriptor } = parse(source, { filename: file });
-    const script = compileScript(descriptor, { id: file }).content;
+    const script = file.endsWith('.vue')
+      ? compileScript(parse(source, { filename: file }).descriptor, { id: file }).content
+      : source;
     const { outputText } = ts.transpileModule(script, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     });
@@ -44,15 +42,15 @@ function mount(t, file, { props, commands = {}, ask, modules, globals, render } 
       return commands[name](args);
     } },
     '@tauri-apps/plugin-dialog': { ask },
-    '../fileLink': fileLink,
+    '@tauri-apps/plugin-opener': {},
     '../markdown': {},
-    '../sessionTree': sessionTree,
-    './navigation': navigation,
+    '../package.json': { version: '1.0.0' },
     ...modules,
   };
   const requireMock = name => {
     if (Object.hasOwn(imports, name)) return imports[name];
     if (name.endsWith('.vue') || name.endsWith('.png')) return { default: stub };
+    if (/^\.\.?\/\w+$/.test(name)) return imports[name] = load(name.split('/').at(-1) + '.ts');
     assert.fail('Missing test mock for ' + name);
   };
   const bindings = {
@@ -61,11 +59,14 @@ function mount(t, file, { props, commands = {}, ask, modules, globals, render } 
     window: { matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }) },
     ...globals,
   };
-  const exports = {};
-  new Function('require', 'exports', ...Object.keys(bindings), setupScript(file))(
-    requireMock, exports, ...Object.values(bindings),
-  );
-  const component = exports.default;
+  function load(path) {
+    const exports = {};
+    new Function('require', 'exports', ...Object.keys(bindings), setupScript(path))(
+      requireMock, exports, ...Object.values(bindings),
+    );
+    return exports;
+  }
+  const component = load(file).default;
   const inputs = Vue.reactive({ ...props });
   let state;
   component.render = function () {
@@ -109,12 +110,24 @@ const cliSession = (id, profile) => ({
   sourcePath: `C:\\synthetic\\.cc-switch\\agy\\${profile}\\antigravity-cli\\conversations\\${id}.db`,
 });
 
-function viewer(t, commands, ask = async () => true) {
+const emptyPreview = () => ({
+  subagentCount: 0, matchingIndexCount: 0, matchingIndexes: [], orphanIndexes: [], indexWarning: null,
+  skippedMatching: [], cascadeWarnings: [],
+});
+
+function viewer(t, commands, ask = async () => true, localStorage) {
   return mount(t, 'components/SessionViewer.vue', {
     props: { active: true },
+    globals: localStorage && { localStorage },
     commands: { scan_sessions: () => inventory(), client_versions: () => ({}), get_export_directory: () => null, ...commands },
     ask,
   });
+}
+
+async function scannedViewer(t, ...args) {
+  const { state } = viewer(t, ...args);
+  await settled();
+  return state;
 }
 
 function titleBar(t, window) {
@@ -261,11 +274,10 @@ test('a CLI profile link exposes only that profile’s copy, including when it i
   const other = cliSession('copy', 'personal');
   const posix = { ...other, sourcePath: '/synthetic/.cc-switch/agy/a\\.cc-switch\\agy\\work space/antigravity-cli/conversations/copy.db' };
   const load = t.mock.fn(() => []);
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory([wanted, other, posix, session('copy')]),
     load_session_messages: load,
   });
-  await settled();
   const link = { ...target('copy'), provider: 'agy', profile: 'work space' };
   state.openSession(link);
   await settled();
@@ -289,8 +301,7 @@ test('fork navigation distinguishes same-title sources without a separate filter
   const fork = { ...session('fork'), forkParentId: 'source' };
   const scan = t.mock.fn(() => inventory([original, other]));
   scan.mock.mockImplementationOnce(() => inventory([fork, other, original]));
-  const { state } = viewer(t, { scan_sessions: scan, load_session_messages: () => [] });
-  await settled();
+  const state = await scannedViewer(t, { scan_sessions: scan, load_session_messages: () => [] });
   assert.equal(state.originOptions.some(o => o.value === 'forks'), false);
   state.searchQuery = fork.sessionId;
   assert.deepEqual(state.filteredSessions, [fork]);
@@ -315,8 +326,7 @@ test('checks follow the same store and path across scans and exclude search cont
   const child = session('child', { parentId: 'parent', rootId: 'parent', withParent: true });
   const updated = { ...child, title: 'Updated' };
   let rows = [child, cliSession('child', 'work')];
-  const { state } = viewer(t, { scan_sessions: () => inventory(rows) });
-  await settled();
+  const state = await scannedViewer(t, { scan_sessions: () => inventory(rows) });
   state.toggleAllChecked();
   assert.equal(state.isAllChecked, true);
   rows = [parent, updated];
@@ -344,11 +354,10 @@ test('batch Markdown exports the checked copies in order, independent of the ope
   const load = t.mock.fn(({ sourcePath }) => sourcePath === app.sourcePath
     ? first.promise : transcript(sourcePath === cli.sourcePath ? 'CLI text' : 'Viewer text'));
   const save = t.mock.fn(() => '/exports/result.md');
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory([app, cli, unchecked]),
     load_session_messages: load, export_session_markdown: save,
   });
-  await settled();
   for (const row of [app, cli]) state.toggleCheck(state.sessionKey(row));
   const exporting = state.batchExport('md');
   assert.equal(state.actionsBusy, true);
@@ -386,10 +395,10 @@ test('batch Markdown skips empty sessions and indexes and continues after read a
     if (title === 'bad') throw new Error('Write failed');
     return '/exports/good.md';
   });
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory(rows), load_session_messages: load, export_session_markdown: save,
   });
-  await settled();
+  state.hideAuxiliary = false;
   state.toggleCheck(state.sessionKey(rows[0]));
   assert.equal(state.canBatchExport, false);
   await state.batchExport('md');
@@ -410,11 +419,11 @@ test('batch ZIP uses the configured destination and exports only checked full se
   const configure = t.mock.fn(() => ({ path: '/custom', custom: true }));
   const save = t.mock.fn(({ title }) => '/custom/' + title + '.zip');
   const load = t.mock.fn();
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory(rows), configure_export_directory: configure,
     load_session_messages: load, export_session_archive: save,
   });
-  await settled();
+  state.hideAuxiliary = false;
   state.toggleAllChecked();
   await state.batchExport('folder');
   assert.deepEqual(callArgs(configure), [[{ restoreDefault: false }]]);
@@ -435,8 +444,7 @@ test('canceling a batch finishes the active archive and resumes queued navigatio
   const pending = Promise.withResolvers();
   const save = t.mock.fn(() => pending.promise);
   const scan = t.mock.fn(() => inventory(rows));
-  const { state } = viewer(t, { scan_sessions: scan, export_session_archive: save, load_session_messages: () => [] });
-  await settled();
+  const state = await scannedViewer(t, { scan_sessions: scan, export_session_archive: save, load_session_messages: () => [] });
   state.toggleAllChecked();
   const exporting = state.batchExport('zip');
   state.openSession(target('two'));
@@ -457,11 +465,10 @@ test('single export still uses the displayed transcript and supports folder chan
   const load = t.mock.fn(() => [{ role: 'user', content: 'Displayed', ts: null }]);
   const save = t.mock.fn(() => '/default/single.md');
   const configure = t.mock.fn(() => ({ path: '/default', custom: false }));
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory([row]), load_session_messages: load,
     export_session_markdown: save, configure_export_directory: configure,
   });
-  await settled();
   await state.selectSession(row);
   await state.exportSession('downloads');
   assert.deepEqual(callArgs(configure), [[{ restoreDefault: true }]]);
@@ -478,10 +485,9 @@ test('a failed scan for a link queued during a native action waits for manual re
   const scan = t.mock.fn(() => inventory([session('linked')]));
   scan.mock.mockImplementationOnce(() => inventory([], { orphanHubs: [hub], orphanHubStopSupported: true }));
   scan.mock.mockImplementationOnce(() => { throw new Error('Synthetic scan error'); }, 1);
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: scan, stop_orphan_hub: () => 'stopped', load_session_messages: () => [],
   }, () => confirm.promise);
-  await settled();
   const stopping = state.stopOrphanHub(hub);
   state.openSession(target('linked'));
   assert.equal(scan.mock.callCount(), 1);
@@ -504,14 +510,13 @@ test('manual refresh clears past actions but keeps current scan notices', async 
     orphanHubs: [hub], orphanHubStopSupported: true, magpieStoreAvailable: true,
     warnings: ['Pending recovery'], ccSwitchVerificationPending: true, usageMonitorCleanupPending: true,
   };
-  const preview = t.mock.fn(() => null);
-  preview.mock.mockImplementationOnce(() => ({ store: '/synthetic', ids: ['probe'] }));
-  const { state } = viewer(t, {
+  const preview = t.mock.fn(() => []);
+  preview.mock.mockImplementationOnce(() => [{ store: '/synthetic', ids: ['probe'] }]);
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory([], notices),
     preview_magpie_probes: preview, delete_magpie_probes: () => noPendingCleanup,
     stop_orphan_hub: () => 'connected',
   });
-  await settled();
   await state.cleanMagpieProbes();
   await state.cleanMagpieProbes();
   await state.stopOrphanHub(hub);
@@ -523,20 +528,19 @@ test('manual refresh clears past actions but keeps current scan notices', async 
   assert.equal(state.deleteResult, null);
   assert.equal(state.magpieFeedback, null);
   assert.equal(state.hubFeedback, null);
-  assert.deepEqual(state.scanWarnings, notices.warnings);
-  assert.deepEqual(state.orphanHubs, [hub]);
-  assert.equal(state.ccSwitchVerificationPending, true);
-  assert.equal(state.usageMonitorCleanupPending, true);
+  assert.deepEqual(state.scanStatus.warnings, notices.warnings);
+  assert.deepEqual(state.scanStatus.orphanHubs, [hub]);
+  assert.equal(state.scanStatus.ccSwitchVerificationPending, true);
+  assert.equal(state.scanStatus.usageMonitorCleanupPending, true);
 });
 
 test('a new scan error replaces a stale confirmation error on manual refresh', async t => {
   const scan = t.mock.fn(() => { throw new Error('Scan failed'); });
   scan.mock.mockImplementationOnce(() => inventory());
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: scan,
     preview_session_deletion: () => { throw new Error('Preview failed'); },
   });
-  await settled();
   await state.deleteSessions([session('one')], 'Confirm');
   assert.equal(state.confirmationError, 'Preview failed');
   await state.refreshSessions();
@@ -549,11 +553,10 @@ test('switching sessions ignores a late transcript error from the previous selec
   const second = session('second');
   const slow = Promise.withResolvers();
   const messages = [{ role: 'user', content: 'Synthetic prompt', ts: null }];
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory([first, second]),
     load_session_messages: ({ sourcePath }) => sourcePath === first.sourcePath ? slow.promise : messages,
   });
-  await settled();
   state.openSessionRow(first);
   state.openSessionRow(second);
   await settled();
@@ -572,8 +575,7 @@ test('a refresh rebinds selected metadata without restarting a transcript opened
   const load = t.mock.fn(() => transcript.promise);
   const scanSessions = t.mock.fn(() => scan.promise);
   scanSessions.mock.mockImplementationOnce(() => inventory([row]));
-  const { state } = viewer(t, { scan_sessions: scanSessions, load_session_messages: load });
-  await settled();
+  const state = await scannedViewer(t, { scan_sessions: scanSessions, load_session_messages: load });
   const refreshing = state.refreshSessions();
   state.openSessionRow(row);
   scan.resolve(inventory([{ ...row, title: 'Updated title' }]));
@@ -596,40 +598,38 @@ test('a failed post-delete scan clears stale rows and preserves pending cleanup 
   const scan = t.mock.fn(() => inventory([remaining]));
   scan.mock.mockImplementationOnce(() => inventory([row, child, remaining]));
   scan.mock.mockImplementationOnce(() => { throw new Error('Synthetic refresh error'); }, 1);
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: scan,
-    preview_session_deletion: () => ({
-      subagentCount: 1, matchingIndexCount: 0, matchingIndexes: [], orphanIndexes: [], indexWarning: null,
-      cascadeWarnings: [], skippedMatching: [],
-    }),
+    preview_session_deletion: () => ({ ...emptyPreview(), subagentCount: 1 }),
     delete_sessions: () => ({
       ...noPendingCleanup, errors: [null], orphanIndexesDeleted: 0,
       ccSwitchVerificationPending: true, usageMonitorCleanupPending: true,
     }),
   });
-  await settled();
   await state.deleteSessions([row], 'Synthetic confirmation');
   assert.equal(state.scanError, 'Synthetic refresh error');
   assert.equal(state.deleteResult.deleted, 1);
   assert.deepEqual(state.sessions, []);
-  assert.equal(state.ccSwitchVerificationPending, true);
-  assert.equal(state.usageMonitorCleanupPending, true);
+  assert.equal(state.scanStatus.ccSwitchVerificationPending, true);
+  assert.equal(state.scanStatus.usageMonitorCleanupPending, true);
   await state.refreshSessions();
   assert.deepEqual(state.sessions, [remaining]);
-  assert.equal(state.ccSwitchVerificationPending, false);
-  assert.equal(state.usageMonitorCleanupPending, false);
+  assert.equal(state.scanStatus.ccSwitchVerificationPending, false);
+  assert.equal(state.scanStatus.usageMonitorCleanupPending, false);
 });
 
 test('Magpie deletion receives the exact store and IDs from the confirmed preview', async t => {
-  const preview = { store: '/synthetic/Magpie/antigravity-cli', ids: ['probe-one', 'probe-two'] };
+  const preview = [
+    { store: '/synthetic/Magpie/one/antigravity-cli', ids: ['probe-one', 'probe-two'] },
+    { store: '/synthetic/Magpie/two/antigravity-cli', ids: ['probe-one'] },
+  ];
   const confirmation = Promise.withResolvers();
   const ask = t.mock.fn(() => confirmation.promise);
   const remove = t.mock.fn(() => noPendingCleanup);
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     preview_magpie_probes: () => preview,
     delete_magpie_probes: remove,
   }, ask);
-  await settled();
   const cleaning = state.cleanMagpieProbes();
   await settled();
   assert.equal(ask.mock.callCount(), 1);
@@ -638,8 +638,30 @@ test('Magpie deletion receives the exact store and IDs from the confirmed previe
   assert.equal(remove.mock.callCount(), 0);
   confirmation.resolve(true);
   await cleaning;
-  assert.deepEqual(callArgs(remove), [[preview]]);
+  assert.deepEqual(callArgs(remove), preview.map(item => [item]));
+  assert.equal(state.deleteResult.deleted, 3);
   assert.equal(state.deletionPending, false);
+});
+
+test('a failed Magpie store stops cleanup and a failed rescan clears stale rows after a commit', async t => {
+  const scan = t.mock.fn(() => { throw new Error('Offline'); });
+  scan.mock.mockImplementationOnce(() => inventory([{ ...session('id'), providerId: 'magpie' }]));
+  const remove = t.mock.fn(({ store }) => {
+    if (store === '/two') throw new Error('Store changed');
+    return noPendingCleanup;
+  });
+  const state = await scannedViewer(t, {
+    scan_sessions: scan,
+    preview_magpie_probes: () => ['/one', '/two', '/three'].map(store => ({ store, ids: ['id'] })),
+    delete_magpie_probes: remove,
+  });
+  await state.cleanMagpieProbes();
+  assert.equal(remove.mock.callCount(), 2);
+  assert.equal(state.deleteResult.deleted, 1);
+  assert.equal(state.magpieFeedback.error, true);
+  assert.equal(scan.mock.callCount(), 2);
+  assert.equal(state.scanError, 'Offline');
+  assert.deepEqual(state.sessions, []);
 });
 
 test('compact layout follows window changes until unmount', t => {
@@ -648,7 +670,6 @@ test('compact layout follows window changes until unmount', t => {
     globals: { window: { matchMedia: () => media } },
     commands: { 'plugin:deep-link|get_current': () => null },
     modules: {
-      '../package.json': { version: '1.0.0' },
       '@tauri-apps/api/event': { listen: async () => noop },
     },
   });
@@ -671,7 +692,6 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
   const { state, unmount } = mount(t, 'App.vue', {
     commands: { 'plugin:deep-link|get_current': () => initial.promise },
     modules: {
-      '../package.json': { version: '1.0.0' },
       '@tauri-apps/api/event': { listen: async (_name, callback) => { receive = callback; return stop; } },
     },
     render: state => { state.viewer = { openSession, cancelPendingSession, showSource: noop }; },
@@ -689,12 +709,11 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
   assert.equal(cancelPendingSession.mock.callCount(), 1);
   receive({ payload: [url] });
   assert.equal(state.view, 'sessions');
-  state.switchView('monitor');
-  assert.equal(state.view, 'monitor');
-  assert.equal(cancelPendingSession.mock.callCount(), 2);
-  state.switchView('guard');
-  assert.equal(state.view, 'guard');
-  assert.equal(cancelPendingSession.mock.callCount(), 3);
+  for (const [view, count] of [['monitor', 2], ['guard', 3]]) {
+    state.switchView(view);
+    assert.equal(state.view, view);
+    assert.equal(cancelPendingSession.mock.callCount(), count);
+  }
   state.findLogSession(id);
   assert.equal(state.view, 'sessions');
   assert.deepEqual(callArgs(openSession).pop(), [{ ...target(id), provider: null }]);
@@ -906,8 +925,8 @@ test('replacing messages clears expansion and discards a pending copy from the o
 
 test('transcript clicks reveal local files and send external links to the native opener', async t => {
   t.mock.getter(navigator, 'platform', () => 'Win32');
-  const revealItemInDir = t.mock.fn();
-  const openUrl = t.mock.fn();
+  const revealItemInDir = t.mock.fn(async () => {});
+  const openUrl = t.mock.fn(async () => {});
   const { state } = transcript(t, {
     modules: { '@tauri-apps/plugin-opener': { revealItemInDir, openUrl } },
   });
@@ -991,18 +1010,11 @@ test('a failed Usage Monitor change rereads status while keeping the action erro
 test('cleanup ignores retired preferences and confirms enabled options in menu order', async t => {
   const ask = t.mock.fn(async () => false);
   const saved = { rpcCache: true, cockpit: true, usageMonitor: true, appCache: true, ccSwitch: true };
-  const { state } = mount(t, 'components/SessionViewer.vue', {
-    props: { active: true },
-    globals: { localStorage: { getItem: key => key === 'anti-power-clean-options' ? JSON.stringify(saved) : null } },
-    commands: {
-      scan_sessions: () => inventory([session('one')]),
-      client_versions: () => ({}),
-      get_export_directory: () => null,
-      preview_session_deletion: () => ({ matchingIndexes: [], orphanIndexes: [], skippedMatching: [], cascadeWarnings: [] }),
-    },
-    ask,
-  });
-  await settled();
+  const state = await scannedViewer(t, {
+    scan_sessions: () => inventory([session('one')]), preview_session_deletion: emptyPreview,
+  }, ask, { getItem: key => key === 'anti-power-clean-options' ? JSON.stringify(saved) : null, setItem: noop });
+  assert.equal(state.activeOptionCount, 5);
+  state.hideAuxiliary = false;
   assert.equal(state.activeOptionCount, 4);
   state.toggleAllChecked();
   await state.batchDelete();
@@ -1019,18 +1031,15 @@ test('sidebar sources separate bridge sessions and never submit full external co
     })),
     { ...session('index'), providerId: 't3code', origin: 'unknown', indexOnly: true },
   ];
-  const preview = t.mock.fn(() => ({
-    subagentCount: 0, matchingIndexCount: 0, matchingIndexes: [], orphanIndexes: [], indexWarning: null,
-    skippedMatching: [], cascadeWarnings: [],
-  }));
+  const preview = t.mock.fn(emptyPreview);
   const ask = t.mock.fn(async () => false);
   const load = t.mock.fn(() => [{ role: 'assistant', content: 'Bridge reply' }]);
-  const { state } = viewer(t, {
+  const state = await scannedViewer(t, {
     scan_sessions: () => inventory(rows, { externalApps: ['t3code', 'magpie'] }),
     load_session_messages: load,
     preview_session_deletion: preview,
   }, ask);
-  await settled();
+  state.hideAuxiliary = false;
   assert.equal(state.cleanOptions.cockpit, false);
   assert.deepEqual(state.externalSources, [{ id: 't3code', count: 2 }, { id: 'magpie', count: 1 }]);
   for (const id of ['t3code', 'magpie']) {
@@ -1040,7 +1049,9 @@ test('sidebar sources separate bridge sessions and never submit full external co
     assert.equal(state.externalSource, id);
     assert.equal(state.originOptions.some(o => o.value === id), false);
     assert.equal(state.checkedCount, 0);
-    state.toggleAllChecked();
+    state.toggleCheck(JSON.stringify([row.providerId, row.sourcePath]));
+    assert.equal(state.deletableRows.length, 0);
+    assert.equal(state.canBatchExport, true);
     await state.selectSession(row);
     assert.equal(load.mock.calls.at(-1).arguments[0].providerId, id);
     state.deleteSelectedSession();
@@ -1052,23 +1063,125 @@ test('sidebar sources separate bridge sessions and never submit full external co
   assert.equal(state.checkedCount, 4);
   assert.equal(state.canBatchExport, true);
   state.cleanOptions.cockpit = true;
-  state.batchDelete();
-  await settled();
+  await state.batchDelete();
   assert.deepEqual(preview.mock.calls[0].arguments[0].sessions.map(row => row.sessionId), ['shared', 'index']);
-  assert.match(ask.mock.calls[0].arguments[0], /skipReadOnly/);
-  assert.match(ask.mock.calls[0].arguments[0], /confirmT3Indexes/);
-  assert.match(ask.mock.calls[0].arguments[0], /cleanup\.cockpit\.confirm/);
+  const [[message]] = callArgs(ask);
+  assert.match(message, /skipReadOnly/);
+  assert.match(message, /confirmT3Indexes/);
+  assert.match(message, /cleanup\.cockpit\.confirm/);
+});
+
+test('the display option reveals background, index-only and title-only rows together', async t => {
+  const magpie = (id, magpieBackground, indexOnly = false) => ({
+    ...session(id), title: 'Example ' + id, providerId: 'magpie', magpieBackground, indexOnly,
+  });
+  const title = { ...session('title'), providerId: 't3code', titleOnlyPath: '/demo/annotations/title.pbtxt' };
+  const rows = [
+    session('app'), title, magpie('chat', false), magpie('ordinary-index', false, true),
+    magpie('probe', true), magpie('probe-index', true, true), magpie('automation', true),
+  ];
+  const state = await scannedViewer(t, {
+    scan_sessions: () => inventory(rows, { externalApps: ['magpie', 't3code'], magpieStoreAvailable: true }),
+  });
+  assert.equal(state.hideAuxiliary, true);
+  assert.equal(state.sessionCount, 2);
+  assert.deepEqual(state.externalSources.map(row => row.count), [1, 0]);
+  assert.equal(state.originOptions[0].count, 2);
+  assert.equal(state.scanStatus.magpieStoreAvailable, true);
+  state.showSource('magpie');
+  state.searchQuery = 'Exam';
+  const visibleTree = state.listTree;
+  state.searchQuery = 'Example';
+  assert.equal(state.listTree, visibleTree);
+  state.toggleAllChecked();
+  assert.deepEqual(state.checkedRows.map(row => row.sessionId), ['chat']);
+  state.hideAuxiliary = false;
+  assert.equal(state.checkedCount, 0);
+  assert.equal(state.sessionCount, rows.length);
+  assert.deepEqual(state.externalSources.map(row => row.count), [5, 1]);
+  assert.equal(state.filteredSessions.length, 5);
+  state.toggleAllChecked();
+  assert.equal(state.checkedRows.length, 5);
+  assert.equal(state.deletableRows.length, 0);
+  state.hideAuxiliary = true;
+  assert.equal(state.checkedCount, 0);
+  state.searchQuery = 'probe-';
+  assert.equal(state.filteredSessions.length, 0);
+  for (const id of ['probe-index', 'automation']) {
+    state.searchQuery = id.toUpperCase();
+    assert.deepEqual(state.filteredSessions.map(row => row.sessionId), [id]);
+    assert.deepEqual(state.families.map(({ root }) => root.sessionId), [id]);
+  }
+  state.showSource('t3code');
+  state.searchQuery = 'title';
+  assert.deepEqual(state.filteredSessions.map(row => row.sessionId), ['title']);
+  state.searchQuery = '';
+  assert.equal(state.filteredSessions.length, 0);
+  state.hideAuxiliary = false;
+  await state.selectSession(state.filteredSessions[0]);
+  assert.equal(state.messageError, '');
+  state.toggleAllChecked();
+  assert.equal(state.deletableRows.length, 0);
+  assert.equal(state.canBatchExport, false);
+  state.hideAuxiliary = true;
+  assert.equal(state.selectedSession, null);
+});
+
+test('the previous display choice survives the filter change and never changes cleanup settings', async t => {
+  const save = t.mock.fn();
+  const state = await scannedViewer(t, {
+    scan_sessions: () => inventory([{ ...session('idx'), indexOnly: true }]),
+  }, undefined, { getItem: key => key === 'anti-power-hide-index-only' ? 'false' : null, setItem: save });
+  assert.equal(state.filteredSessions.length, 1);
+  assert.equal(state.activeOptionCount, 0);
+  state.hideAuxiliary = true;
+  await settled();
+  assert.equal(state.filteredSessions.length, 0);
+  assert.deepEqual(callArgs(save), [['anti-power-hide-index-only', 'true']]);
+});
+
+test('mixed selection exports full copies and deletes only writable rows after confirmation', async t => {
+  const bridge = (providerId, indexOnly) => ({
+    ...session(providerId + (indexOnly ? '-index' : '-full')), providerId, indexOnly,
+  });
+  const full = [session('app'), bridge('t3code', false), bridge('magpie', false)];
+  const indexes = [bridge('t3code', true), bridge('magpie', true)];
+  const titleOnly = { ...session('title-only'), providerId: 't3code', titleOnlyPath: '/demo/annotations/title.pbtxt' };
+  const rows = [...full, ...indexes, titleOnly];
+  const md = t.mock.fn(() => '/exports/example.md');
+  const zip = t.mock.fn(() => '/exports/example.zip');
+  const preview = t.mock.fn(emptyPreview);
+  const remove = t.mock.fn(() => ({ ...noPendingCleanup, errors: [null, null], orphanIndexesDeleted: 0 }));
+  const ask = t.mock.fn(async () => true);
+  const state = await scannedViewer(t, {
+    scan_sessions: () => inventory(rows, { externalApps: ['t3code', 'magpie'] }),
+    load_session_messages: ({ providerId }) => [{ role: 'user', content: providerId, ts: null }],
+    export_session_markdown: md, export_session_archive: zip,
+    preview_session_deletion: preview, delete_sessions: remove,
+  }, ask);
+  state.hideAuxiliary = false;
+  state.toggleAllChecked();
+  await state.batchExport('md');
+  assert.deepEqual(callArgs(md).map(([arg]) => arg.title), full.map(row => row.sessionId));
+  await state.batchExport('zip');
+  assert.deepEqual(callArgs(zip).map(([arg]) => arg.sourcePath), full.map(row => row.sourcePath));
+  assert.deepEqual(state.batchResult.issues.map(issue => issue.sourcePath), [...indexes.map(row => row.sourcePath), titleOnly.titleOnlyPath]);
+  await state.batchDelete();
+  assert.match(callArgs(ask)[0][0], /skipReadOnly/);
+  for (const command of [preview, remove]) {
+    assert.deepEqual(callArgs(command)[0][0].sessions.map(row => row.sessionId), ['app', 't3code-index']);
+  }
+  assert.equal(state.deleteResult.deleted, 2);
 });
 
 test('refresh discovers installed apps before their first session and keeps an empty source open', async t => {
   const scan = t.mock.fn(() => inventory([], { externalApps: ['magpie'] }));
   scan.mock.mockImplementationOnce(() => inventory());
-  const { state } = viewer(t, { scan_sessions: scan });
-  await settled();
+  const state = await scannedViewer(t, { scan_sessions: scan });
   assert.deepEqual(state.externalSources, []);
   await state.refreshSessions();
   assert.deepEqual(state.externalSources, [{ id: 'magpie', count: 0 }]);
-  assert.equal(state.magpieStoreAvailable, false);
+  assert.equal(state.scanStatus.magpieStoreAvailable, false);
   state.showSource('magpie');
   await state.refreshSessions();
   assert.equal(state.externalSource, 'magpie');
@@ -1081,8 +1194,7 @@ test('a sidebar choice supersedes a pending deep link and clears its search', as
   const next = Promise.withResolvers();
   const scan = t.mock.fn(() => next.promise);
   scan.mock.mockImplementationOnce(() => result);
-  const { state } = viewer(t, { scan_sessions: scan, load_session_messages: () => [] });
-  await settled();
+  const state = await scannedViewer(t, { scan_sessions: scan, load_session_messages: () => [] });
   state.searchQuery = 'app';
   state.openSession(target('app'));
   state.showSource('t3code');
@@ -1098,13 +1210,12 @@ test('refresh clears a missing bridge filter and updates the pending Cockpit not
   scan.mock.mockImplementationOnce(() => inventory([{ ...session('demo'), providerId: 'magpie' }], {
     externalApps: ['magpie'], magpieStoreAvailable: true, cockpitCleanupPending: true,
   }));
-  const { state } = viewer(t, { scan_sessions: scan });
-  await settled();
-  assert.equal(state.cockpitCleanupPending, true);
+  const state = await scannedViewer(t, { scan_sessions: scan });
+  assert.equal(state.scanStatus.cockpitCleanupPending, true);
   state.showSource('magpie');
   await state.refreshSessions();
   assert.equal(state.filterOrigin, '');
-  assert.equal(state.cockpitCleanupPending, false);
+  assert.equal(state.scanStatus.cockpitCleanupPending, false);
   assert.deepEqual(state.externalSources, []);
-  assert.equal(state.magpieStoreAvailable, false);
+  assert.equal(state.scanStatus.magpieStoreAvailable, false);
 });

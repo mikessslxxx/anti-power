@@ -4,14 +4,13 @@ use super::antigravity_clean::{store_read_lock, with_store_lock};
 use super::antigravity_scan::{contains_id, live_ids, mentions_any};
 use super::antigravity_store::{checked_file, checked_path, strict_roots, APP_DATA, CLI, DESKTOP};
 use super::usage_ledger;
+use super::Result;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const APP_STORAGE: &str = "app_storage.json";
 const APP_CACHES: [&str; 2] = ["Cache", "Code Cache"];

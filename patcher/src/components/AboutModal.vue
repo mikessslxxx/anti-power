@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { openUrl } from '../platform';
 import AppModal from './AppModal.vue';
 
 const props = defineProps<{
@@ -27,11 +28,6 @@ onMounted(() => {
   timer = setInterval(() => checkUpdate(false), 6 * 60 * 60 * 1000);
 });
 onUnmounted(() => clearInterval(timer));
-
-async function openUrl(url: string) {
-  const opener = await import('@tauri-apps/plugin-opener');
-  await opener.openUrl(url);
-}
 
 // Keep the download alive when the user closes About
 async function checkUpdate(manual: boolean) {

@@ -2,12 +2,13 @@
 //!
 //! Compatibility with ledgers written by the former bundled plugin
 
-use super::antigravity_clean::{conversation_db_id, store_read_lock, STAGE_PREFIX};
-use super::antigravity_scan::contains_id;
+use super::antigravity_clean::{conversation_db_id, store_read_lock, StoreLock};
+use super::antigravity_scan::{contains_id, require_idle_store};
 use super::antigravity_store::{
     checked_file, checked_path, ledger_roots, strict_roots, CLI, DESKTOP,
 };
 use super::cleanup_extras::{parse_node_json, Cleaned};
+use super::Result;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +16,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(super) const PLUGIN: &str = "anti-power-usage";
 const LEDGER: &str = "ledger.json";
@@ -145,7 +144,7 @@ fn live_copies(
     stores: &[PathBuf],
     selected: &Path,
     ids: &BTreeSet<String>,
-    locks: &mut Vec<fs::File>,
+    locks: &mut Vec<StoreLock>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut live = BTreeMap::<String, BTreeSet<String>>::new();
     for root in stores {
@@ -155,15 +154,7 @@ fn live_copies(
         if root != selected {
             locks.push(store_read_lock(&root)?);
         }
-        for entry in fs::read_dir(&root)? {
-            if entry?
-                .file_name()
-                .to_string_lossy()
-                .starts_with(STAGE_PREFIX)
-            {
-                return Err("Another session cleanup is pending recovery".into());
-            }
-        }
+        require_idle_store(&root)?;
         if let Some(dir) = checked_path(&root, Path::new("conversations"))? {
             let key = store_key(home, &root)?;
             for entry in fs::read_dir(dir)? {

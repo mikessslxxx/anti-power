@@ -3,6 +3,7 @@
 use super::antigravity_store::{checked_file, is_t3_store};
 use super::cleanup_extras::Cleaned;
 use super::usage_monitor::CacheCleanup;
+use super::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -10,8 +11,6 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 // Match AntigravityScanner::cache_file_path, including canonical T3 paths
 fn relative_cache(home: &Path, source: &Path) -> Result<Option<PathBuf>> {
@@ -253,17 +252,12 @@ mod tests {
     }
 
     fn delete_target(home: &Path, root: &Path, provider: &str) {
-        let source = root.join("conversations").join(format!("{TARGET}.db"));
+        let selected = [SessionRef::in_store(root, provider, TARGET, provider == T3)];
+        let source = &selected[0].source_path;
         fs::create_dir_all(source.parent().unwrap()).unwrap();
         if provider == DESKTOP {
             fs::write(source.with_extension("pb"), b"sample").unwrap();
         }
-        let selected = [SessionRef {
-            provider_id: provider.into(),
-            session_id: TARGET.into(),
-            index_only: provider == T3,
-            source_path: source.clone(),
-        }];
         let (report, _) = delete_with_indexes(
             home,
             &selected,

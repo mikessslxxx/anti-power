@@ -3,6 +3,8 @@
 //! Browse and clean local Antigravity sessions, and install the usage plugin
 
 mod commands;
+#[cfg(target_os = "macos")]
+mod macos;
 mod updates;
 
 use commands::{
@@ -18,6 +20,8 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 fn focus_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "macos")]
+        macos::cancel_hide(app);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -26,6 +30,8 @@ fn focus_main(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    let mut fullscreen_observer = None;
     tauri::Builder::default()
         .manage(updates::Updates::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -34,6 +40,8 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.manage(macos::PendingHide::default());
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |_| focus_main(&handle));
             #[cfg(target_os = "linux")]
@@ -86,7 +94,7 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| match event {
+        .run(move |app, event| match event {
             tauri::RunEvent::ExitRequested { api, code, .. }
                 if code.is_none() || code == Some(0) =>
             {
@@ -99,16 +107,19 @@ pub fn run() {
                 ..
             } if label == "main" => {
                 if let Some(window) = app.get_webview_window(&label) {
-                    if window.hide().is_ok() {
-                        api.prevent_close();
+                    api.prevent_close();
+                    if let Err(error) = macos::close(&window, &mut fullscreen_observer) {
+                        eprintln!("Could not hide the main window: {error}");
                     }
                 }
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen {
-                has_visible_windows: false,
+                has_visible_windows,
                 ..
-            } => focus_main(app),
+            } if !has_visible_windows || app.state::<macos::PendingHide>().is_pending() => {
+                focus_main(app)
+            }
             _ => {}
         });
 }

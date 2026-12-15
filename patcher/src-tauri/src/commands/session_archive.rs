@@ -1,13 +1,14 @@
 //! Portable single-session stores, including nested agents and local attachments
 
 use super::antigravity_clean::{
-    index_name, related_ids, session_index_subset, store_read_lock, HISTORY, RECENTS,
+    index_name, related_ids, session_index_subset, store_read_lock, table_schema, HISTORY, RECENTS,
 };
 use super::antigravity_scan::{
     checked_source, contains_id, history_row_id, open_db, require_idle_store,
 };
 use super::antigravity_store::{checked_file, checked_path, locate, DESKTOP, INDEX_DB, METADATA};
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use super::Result;
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use same_file::Handle;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +16,6 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, ZipWriter};
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(super) fn write_archive(
     home: &Path,
@@ -241,14 +240,9 @@ fn copy_summary_rows(source: &Connection, path: &Path, ids: &BTreeSet<String>) -
         "conversations_fts",
         "search_schema_version",
     ] {
-        let schema: Option<String> = source
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
-                [table],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(schema) = schema else { continue };
+        let Some(schema) = table_schema(source, table)? else {
+            continue;
+        };
         tx.execute(&schema, [])?;
         // External-content FTS addresses summary rows by their original SQLite rowids
         let has_rowid: bool = source.query_row(
@@ -416,27 +410,40 @@ mod tests {
     const FORK: &str = "10000000-0000-4000-8000-000000000003";
 
     #[test]
-    fn t3_backup_uses_the_selected_profile_and_preserves_the_store_name() -> Result<()> {
+    fn bridge_backup_uses_the_selected_profile_and_preserves_the_store_name() -> Result<()> {
+        use crate::commands::antigravity_store::{MAGPIE, T3};
         let temp = tempfile::tempdir()?;
         let home = temp.path().canonicalize()?;
-        let provider = crate::commands::antigravity_store::T3;
-        let profiles = home.join(".t3/userdata/providers/antigravity");
-        for profile in ["work", "personal"] {
-            let root = profiles.join(profile).join("antigravity-acp/conversations");
-            fs::create_dir_all(&root)?;
-            fs::write(root.join(format!("{MAIN}.pb")), profile)?;
+        for (provider, base, store) in [
+            (T3, ".t3/userdata/providers/antigravity", "antigravity-acp"),
+            (
+                MAGPIE,
+                ".local/state/agy-bridge/accounts",
+                ".gemini/antigravity-cli",
+            ),
+        ] {
+            let conversations = |profile: &str| {
+                home.join(base)
+                    .join(profile)
+                    .join(store)
+                    .join("conversations")
+            };
+            for profile in ["work", "personal"] {
+                let root = conversations(profile);
+                fs::create_dir_all(&root)?;
+                fs::write(root.join(format!("{MAIN}.pb")), profile)?;
+            }
+            let source = conversations("work").join(format!("{MAIN}.db"));
+            let mut file = tempfile::tempfile()?;
+            write_archive(&home, provider, &source, &home, &mut file)?;
+            let mut archive = zip::ZipArchive::new(file)?;
+            let mut text = String::new();
+            let prefix = Path::new(store).file_name().unwrap().to_str().unwrap();
+            archive
+                .by_name(&format!("{prefix}/conversations/{MAIN}.pb"))?
+                .read_to_string(&mut text)?;
+            assert_eq!(text, "work");
         }
-        let source = profiles
-            .join("work/antigravity-acp/conversations")
-            .join(format!("{MAIN}.db"));
-        let mut file = tempfile::tempfile()?;
-        write_archive(&home, provider, &source, &home, &mut file)?;
-        let mut archive = zip::ZipArchive::new(file)?;
-        let mut text = String::new();
-        archive
-            .by_name(&format!("antigravity-acp/conversations/{MAIN}.pb"))?
-            .read_to_string(&mut text)?;
-        assert_eq!(text, "work");
         Ok(())
     }
 

@@ -1,5 +1,7 @@
 //! Tauri commands
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 mod antigravity_clean;
 mod antigravity_scan;
 mod antigravity_store;

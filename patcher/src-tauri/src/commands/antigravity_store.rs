@@ -78,11 +78,12 @@ fn store_roots(
     match provider_id {
         DESKTOP => return Ok(vec![session_store_path(gemini.join("antigravity"))?]),
         MAGPIE => {
-            return super::magpie_probes::root(home)
+            let notices = (scan == ProfileScan::Listing).then_some(warnings);
+            return super::magpie_probes::roots(home, notices)
                 .map_err(|error| io::Error::other(error.to_string()))?
+                .into_iter()
                 .map(session_store_path)
-                .transpose()
-                .map(|root| root.into_iter().collect())
+                .collect();
         }
         CLI => roots.push(session_store_path(gemini.join("antigravity-cli"))?),
         T3 => {}

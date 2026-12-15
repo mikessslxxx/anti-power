@@ -2,18 +2,17 @@
 
 use super::antigravity_clean::{
     locate_store, require_matching_artifact_spelling, selected_spellings, store_read_lock,
-    NestedSessions,
+    NestedSessions, StoreLock,
 };
 use super::antigravity_scan::require_idle_store;
 use super::index_only::{self, index_target_path};
 use super::sessions::SessionRef;
+use super::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 pub(super) type StoreIds = BTreeMap<PathBuf, BTreeSet<String>>;
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +31,7 @@ pub struct DeletePreview {
     cascade_warnings: Vec<String>,
 }
 
-fn nested_sessions(root: &Path) -> Result<(File, NestedSessions)> {
+fn nested_sessions(root: &Path) -> Result<(StoreLock, NestedSessions)> {
     let lock = store_read_lock(root)?;
     require_idle_store(root)?;
     Ok((lock, NestedSessions::read_store(root)?))
@@ -153,15 +152,26 @@ pub(super) fn preview(home: &Path, selected: &[SessionRef]) -> DeletePreview {
                 continue;
             }
         };
+        // Check shared files once under the store lock, keeping eligibility branch-specific
+        let roots: Vec<_> = rows.iter().map(|row| row.session_id.as_str()).collect();
+        let mut remaining = tree.related(&roots);
+        remaining.retain(|id| !selected_paths.contains(&source_path(&root, id)));
+        let conflicts = index_only::preview_matching_indexes(&root, &remaining);
         for row in rows {
             let roots = [row.session_id.as_str()];
             let related = tree.checked_related(&roots).and_then(|related| {
-                let remaining = related
-                    .iter()
-                    .filter(|id| !selected_paths.contains(&source_path(&root, id)))
-                    .cloned()
-                    .collect();
-                index_only::require_matching_index_targets(&root, &remaining)?;
+                if let Ok(blocked) = &conflicts {
+                    if let Some(reason) = related
+                        .iter()
+                        .find_map(|id| blocked.get(&id.to_ascii_lowercase()))
+                    {
+                        return Err(reason.clone().into());
+                    }
+                } else {
+                    // Isolate a bad file or spelling conflict to the affected branches
+                    let branch = related.intersection(&remaining).cloned().collect();
+                    index_only::require_matching_index_targets(&root, &branch)?;
+                }
                 Ok(related)
             });
             let related = match related {
@@ -242,16 +252,11 @@ mod tests {
             params![id, parent, i64::from(parent.is_some())],
         )
         .unwrap();
-        let source_path = root.join("conversations").join(format!("{id}.db"));
+        let row = SessionRef::in_store(&root, provider, id, !full);
         if full {
-            fs::write(source_path.with_extension("pb"), b"session").unwrap();
+            fs::write(row.source_path.with_extension("pb"), b"session").unwrap();
         }
-        SessionRef {
-            provider_id: provider.to_owned(),
-            session_id: id.to_owned(),
-            source_path,
-            index_only: !full,
-        }
+        row
     }
 
     #[test]
@@ -308,6 +313,43 @@ mod tests {
             assert!(!indexed(home, &index));
             assert_eq!(fs::read_to_string(event).unwrap(), bytes);
             assert_eq!(fs::read_to_string(log).unwrap(), lines);
+        }
+    }
+
+    #[test]
+    fn shared_preview_checks_keep_protected_branches_and_allow_unrelated_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let selected = [P, D, E, F].map(|id| row(home, DESKTOP, id, None, true));
+        let [parent, cached, archived, empty] =
+            [P, D, E, F].map(|id| row(home, CLI, id, None, false));
+        let child = row(home, CLI, C, Some(P), false);
+        let root = locate_store(home, &parent).unwrap();
+        let cache = root
+            .join(crate::commands::antigravity_store::TOKEN_MONITOR_CACHE)
+            .join(D);
+        let backups = home.join(".gemini/.um-session-migration-backups/archived-sources/cli");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&backups).unwrap();
+        fs::write(cache.join("manifest.json"), "{}").unwrap();
+        fs::write(backups.join(format!("{E}.protected.json")), "{}").unwrap();
+        fs::write(
+            root.join("history.jsonl"),
+            format!(r#"{{"conversationId":"{}"}}"#, C.to_ascii_uppercase()),
+        )
+        .unwrap();
+        fs::write(&empty.source_path, []).unwrap();
+
+        let plan = preview(home, &selected);
+        assert_eq!(plan.matching_index_count, 1);
+        assert_eq!(plan.matching_indexes[0].session_id, F);
+        assert_eq!(plan.skipped_matching.len(), 3);
+        assert!(plan.orphan_indexes.is_empty());
+        let report = delete_confirmed(home, &selected, &plan);
+        assert_eq!(report.errors, [None, None, None, None]);
+        assert!(!indexed(home, &empty));
+        for kept in [parent, child, cached, archived] {
+            assert!(indexed(home, &kept));
         }
     }
 
@@ -398,13 +440,7 @@ mod tests {
         let other_prompt = line(&C.to_ascii_uppercase());
         fs::write(app.join("history.jsonl"), line(P) + &other_prompt).unwrap();
         let plan = preview(home, &selected);
-        assert_eq!(
-            plan.orphan_indexes
-                .iter()
-                .map(|row| row.session_id.as_str())
-                .collect::<Vec<_>>(),
-            [D, E]
-        );
+        assert_eq!(orphan_ids(&plan), [D, E]);
 
         let late_prompt = line(D);
         fs::write(cli.join("history.jsonl"), &late_prompt).unwrap();
@@ -547,6 +583,13 @@ mod tests {
         assert_eq!(report.errors, [None]);
         assert!(report.recovery.warnings.is_empty());
         assert_eq!(report.orphan_indexes_deleted, 1);
+    }
+
+    fn orphan_ids(plan: &DeletePreview) -> Vec<&str> {
+        plan.orphan_indexes
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect()
     }
 
     fn delete_confirmed(home: &Path, rows: &[SessionRef], plan: &DeletePreview) -> DeleteReport {
@@ -703,10 +746,7 @@ mod tests {
     fn preview_skips_only_matching_branches_with_local_session_data() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let selected = [
-            row(home, DESKTOP, P, None, true),
-            row(home, DESKTOP, E, None, true),
-        ];
+        let selected = [P, E].map(|id| row(home, DESKTOP, id, None, true));
         let parent = row(home, CLI, P, None, false);
         let middle = row(home, CLI, C, Some(P), false);
         let child = row(home, CLI, D, Some(C), true);
@@ -738,10 +778,7 @@ mod tests {
     fn unreadable_selected_branch_keeps_its_children_and_previews_healthy_branches() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let selected = [
-            row(home, DESKTOP, P, None, true),
-            row(home, DESKTOP, D, None, true),
-        ];
+        let selected = [P, D].map(|id| row(home, DESKTOP, id, None, true));
         let broken = row(home, DESKTOP, C, Some(P), true);
         write_truncated_trajectory(&broken);
         let sibling = row(home, DESKTOP, E, Some(P), false);
@@ -829,10 +866,7 @@ mod tests {
     fn unreadable_matching_branch_keeps_its_summary_only_children() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let selected = [
-            row(home, DESKTOP, P, None, true),
-            row(home, DESKTOP, E, None, true),
-        ];
+        let selected = [P, E].map(|id| row(home, DESKTOP, id, None, true));
         let parent = row(home, CLI, P, None, false);
         let broken = row(home, CLI, C, Some(P), true);
         write_truncated_trajectory(&broken);
@@ -874,10 +908,7 @@ mod tests {
         for (provider, blocked_at_preview) in [(DESKTOP, true), (CLI, true), (CLI, false)] {
             let temp = tempfile::tempdir().unwrap();
             let home = temp.path();
-            let selected = [
-                row(home, DESKTOP, P, None, true),
-                row(home, DESKTOP, D, None, true),
-            ];
+            let selected = [P, D].map(|id| row(home, DESKTOP, id, None, true));
             let parent = if provider == CLI {
                 row(home, CLI, P, None, false)
             } else {
@@ -900,13 +931,7 @@ mod tests {
                 plan.skipped_matching.len(),
                 usize::from(provider == CLI && blocked_at_preview)
             );
-            assert_eq!(
-                plan.orphan_indexes
-                    .iter()
-                    .map(|row| row.session_id.as_str())
-                    .collect::<Vec<_>>(),
-                [G, F]
-            );
+            assert_eq!(orphan_ids(&plan), [G, F]);
             let plan = serde_json::from_value(serde_json::to_value(plan).unwrap()).unwrap();
             if !blocked_at_preview {
                 write_truncated_trajectory(&broken);
@@ -974,10 +999,7 @@ mod tests {
     fn locked_fork_metadata_blocks_the_parent_but_not_unrelated_targets() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let selected = [
-            row(home, DESKTOP, P, None, true),
-            row(home, DESKTOP, D, None, true),
-        ];
+        let selected = [P, D].map(|id| row(home, DESKTOP, id, None, true));
         let child = row(home, DESKTOP, C, Some(P), true);
         let db = Connection::open(&child.source_path).unwrap();
         db.execute_batch(
@@ -1157,10 +1179,7 @@ mod tests {
     fn unrelated_damaged_cache_allows_verified_matches_and_preserves_orphans() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let selected = [
-            row(home, DESKTOP, P, None, true),
-            row(home, DESKTOP, E, None, true),
-        ];
+        let selected = [P, E].map(|id| row(home, DESKTOP, id, None, true));
         let remote = row(home, CLI, P, None, false);
         let leftover = row(home, CLI, D, None, false);
         let referenced = row(home, CLI, E, None, false);

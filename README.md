@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.40.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.40.1-green.svg" alt="Antigravity App">
   <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.30-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity for VS Code 1.14.0"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
@@ -35,12 +35,12 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 - Labels **Fork** sessions, links them to their source in the same store (or shows the source ID if missing), and lists direct forks on the source
 - Exports one or more sessions as Markdown transcripts or ZIP backups with attachments (saved to Downloads by default, or a remembered custom folder)
 - Deletes single or multiple sessions and reports the outcome for each
-- Shows each index-only record's store with options to hide or delete it; infers origin from matching complete copies, or "Unknown origin" when missing or conflicting
+- Marks **Index only** records in the session list; choose **Open full session** in details when only one full copy shares the same ID
 - Reads and exports Antigravity sessions from T3 Code and Magpie in the sidebar; full sessions stay read-only
-- Previews and clears empty model probe sessions in Magpie's separate store
+- Previews and clears empty Magpie model probes by storage directory
 - Finds large task logs and their sessions with [Task log guard](#task-log-guard)
 
-Session storage checked on macOS with Antigravity App 2.40.0, Antigravity CLI 1.5.30, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Session storage checked on macOS with Antigravity App 2.40.1, Antigravity CLI 1.5.30, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Installation
 
@@ -62,7 +62,7 @@ npm run tauri:dev
 
 ## Export and migration
 
-For batch export, check sessions and choose a format under **Export** at the bottom of the list. Each session saves to its own file (duplicate names are numbered); index-only records are skipped, and Markdown also skips empty sessions. Failures do not stop the rest; expand the result for reasons, or click **Cancel** to stop after the current session.
+For batch export, check sessions and choose a format under **Export** at the bottom of the list. Each session saves to its own file (duplicate names are numbered); index-only and title-only records are skipped, and Markdown also skips empty sessions. Failures do not stop the rest; expand the result for reasons, or click **Cancel** to stop after the current session.
 
 Markdown includes full user and assistant messages with timestamps. ZIP preserves session IDs and bundles database snapshots, annotations, summary indexes, session caches, and `brain/<id>/` attachments for the session and its nested agents; export forks separately, and check `manifest.json` for skipped symlinks.
 
@@ -95,11 +95,13 @@ Cleanup removes the following data by source and session ID:
 - Runtime logs (`log/`) and files written to `/tmp` or project folders are left untouched.
 - Compacts `conversation_summaries.db` after cleanup to clear deleted-row fragments (deferred if another tool is reading it). Deleted files are not wiped at the disk level.
 
-In the toolbar's **Options** menu, choose extra data to remove on deletion (all start unchecked and are remembered).
+For App and CLI indexes, the list shows the store next to **Index only** and infers the originating client from matching full copies (or **Unknown origin** if missing or conflicting).
+
+In **Options**, **Hide empty and background records** is on by default (affecting visibility and sidebar counts only); clear it to see index-only records, title-only T3 Code entries, empty Magpie model probes, and automatic title or suggestion requests, or search by full session ID to find them directly. The cleanup options below it are off by default, and each choice is remembered separately.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-en-dark.png">
-  <img src="docs/assets/screenshots/options-en.png" width="252" alt="Session cleanup options and a separate action for Magpie model probes">
+  <img src="docs/assets/screenshots/options-en.png" width="271" alt="Display filter, session cleanup options, and the separate action for Magpie model probes">
 </picture>
 
 - **Antigravity App web cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. These shared folders may hold session IDs; the app rebuilds them, so the next launch is a little slower.
@@ -121,15 +123,17 @@ If cleanup is interrupted, quit any running Antigravity clients and reopen Anti-
 
 ### T3 Code and Magpie sessions
 
-Anti-Power detects installed **T3 Code** and **Magpie** apps at startup and on **Refresh**, listing them in the sidebar even before their first session; **All** includes both. Markdown export requires a readable transcript, and a ZIP backup needs the original `.db` or `.pb`; matching IDs in different profiles stay separate.
+Anti-Power detects installed **T3 Code** and **Magpie** apps at startup and on **Refresh**, listing them in the sidebar even before their first session. **All** includes both. Matching IDs in different profiles stay separate.
 
-T3 Code reads `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (an absolute `T3CODE_HOME` inside your home directory can replace `~/.t3`). Quit T3 Code before clearing selected index-only rows or matching indexes shown in the deletion preview; cleanup preserves unrelated T3 Code indexes, full sessions, subagent trees with local data, and plugin events and logs.
+Batch exports include full read-only sessions. Markdown requires a readable transcript, and a ZIP backup needs the original `.db` or `.pb`. Batch deletion skips read-only records and shows the skipped count before you confirm. If every selected record is read-only, the batch bar shows **Read-only** and hides the delete button.
+
+T3 Code reads `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (an absolute `T3CODE_HOME` inside your home directory can replace `~/.t3`). Title-only records stay read-only, and you can reveal the remaining annotation file. Quit T3 Code before clearing selected index-only rows or matching indexes shown in the deletion preview; cleanup preserves unrelated T3 Code indexes, full sessions, subagent trees with local data, and plugin events and logs.
 
 ### Magpie model probes
 
-When Anti-Power detects Magpie and its separate agy store, **Clean Magpie model probes** appears in the **Options** menu (the confirmation shows the store and count). Quit Magpie and Antigravity clients to recheck and permanently delete `magpie-agy-models-*` sessions with zero steps and no input, along with their index entries, while keeping regular sessions.
+Records in the Magpie list are read-only. Quit Magpie and Antigravity clients, then select **Clean Magpie model probes** in **Options**. After you confirm the directories and counts, Anti-Power rechecks each store and permanently removes empty `magpie-agy-models-*` probes with zero steps and no input, including their indexes; regular sessions, automatic title and suggestion requests, and their indexes stay intact.
 
-Uses `antigravity-cli/` under `AGY_BRIDGE_GEMINI_DIR` (absolute path) when set, or `magpie-agy-bridge/agy-home/antigravity-cli/` under `XDG_STATE_HOME` or `~/.local/state` otherwise.
+Under `XDG_STATE_HOME` (default `~/.local/state`), Anti-Power looks for `antigravity-cli/` in `agy-bridge/accounts/<account>/.gemini/`, `agy-bridge/agy-home/`, and the older `magpie-agy-bridge/agy-home/`. If `AGY_BRIDGE_GEMINI_DIR` points to a custom absolute path, only its `antigravity-cli/` is used.
 
 ## Task log guard
 

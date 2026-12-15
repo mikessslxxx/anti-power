@@ -7,6 +7,7 @@ use super::antigravity_store::{
 };
 use super::sessions::{SessionMessage, SessionMeta, SessionOrigin};
 use super::subagents::AgentMetadata;
+use super::Result as ScanResult;
 use rusqlite::{types::ValueRef, Connection, OpenFlags, Row};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
@@ -27,6 +28,8 @@ struct Candidate {
     project_dir: Option<String>,
     indexed_at: Option<u64>,
     file_at: Option<SystemTime>,
+    has_content_file: bool,
+    step_count: Option<i64>,
 }
 
 #[derive(Default)]
@@ -48,10 +51,11 @@ fn record_spelling(spellings: &mut HashMap<String, Option<String>>, id: &str) {
 }
 
 impl Candidates {
-    fn record_file(&mut self, id: &str, modified: SystemTime) {
+    fn record_file(&mut self, id: &str, modified: SystemTime) -> &mut Candidate {
         record_spelling(&mut self.spellings, id);
         let row = self.rows.entry(id.to_owned()).or_default();
         row.file_at = row.file_at.max(Some(modified));
+        row
     }
 
     fn indexed(&mut self, id: &str) -> &mut Candidate {
@@ -64,7 +68,6 @@ impl Candidates {
             .or_default()
     }
 }
-type ScanResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[cfg(test)]
 pub(super) fn scan(home: &Path, provider_id: &str) -> Result<Vec<SessionMeta>, String> {
@@ -112,8 +115,14 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
         }
         Ok(())
     });
+    // If a store cannot be verified, leave its records visible
+    let probes = if provider_id == MAGPIE {
+        super::magpie_probes::empty_probe_ids(root).unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
     for (id, mut candidate) in candidates.rows {
-        if candidate.title.is_none() {
+        if candidate.title.is_none() && candidate.has_content_file {
             if let Ok(preview) = transcript_messages(root, &id, PREVIEW_BYTES) {
                 if let Some(message) = preview.iter().find(|message| message.role == "user") {
                     candidate.title = Some(shorten(&message.content, 80));
@@ -124,17 +133,44 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
             }
         }
         let index_only = candidate.file_at.is_none();
+        let title_only_path = if provider_id == T3
+            && !index_only
+            && !candidate.has_content_file
+            && candidate.step_count.unwrap_or(0) == 0
+            && candidate.summary.is_none()
+        {
+            title_annotation(root, &id).map(|(path, title)| {
+                candidate.title.get_or_insert(title);
+                path
+            })
+        } else {
+            None
+        };
         let origin = if index_only {
             SessionOrigin::Unknown
         } else {
             trajectory_origin(root, &id, provider_id, &mut candidate.agent)
         };
+        let fork_parent_id = candidate.agent.fork_parent_id().map(str::to_owned);
+        let is_fork = candidate.agent.is_fork() || fork_parent_id.is_some();
+        let subagent = candidate.agent.subagent();
+        let magpie_background = provider_id == MAGPIE
+            && !is_fork
+            && subagent.is_none()
+            && (probes.contains(&id)
+                || (!index_only
+                    && candidate.step_count == Some(2)
+                    && candidate
+                        .title
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with('{'))
+                    && is_generated_request(root, &id)));
         let source_path = conversation_path(root, &id).to_string_lossy().into_owned();
         sessions.push(SessionMeta {
             provider_id: provider_id.to_owned(),
             origin,
-            fork_parent_id: candidate.agent.fork_parent_id().map(str::to_owned),
-            subagent: candidate.agent.subagent(),
+            fork_parent_id,
+            subagent,
             session_id: id,
             title: candidate.title,
             summary: candidate.summary,
@@ -144,9 +180,28 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
                 .or_else(|| candidate.file_at.and_then(epoch_millis)),
             source_path,
             index_only,
+            title_only_path,
+            magpie_background,
         });
     }
     (sessions, warnings)
+}
+
+// Only recognize a single title field; keep unknown or richer annotations visible
+fn title_annotation(root: &Path, id: &str) -> Option<(String, String)> {
+    let path = checked_file(root, &format!("annotations/{id}.pbtxt")).ok()??;
+    let mut text = String::new();
+    File::open(&path)
+        .ok()?
+        .take(4097)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() > 4096 {
+        return None;
+    }
+    let value = text.trim().strip_prefix("title:")?.trim();
+    let title: String = serde_json::from_str(value).ok()?;
+    Some((path.to_str()?.to_owned(), shorten(title.trim(), 120)))
 }
 
 fn trajectory_origin(
@@ -171,7 +226,9 @@ fn trajectory_origin(
 pub(super) fn resolve_index_origins(sessions: &mut [SessionMeta]) {
     let mut origins = HashMap::new();
     for session in sessions.iter().filter(|row| {
-        !row.index_only && row.origin != SessionOrigin::Unknown && row.provider_id != T3
+        !row.index_only
+            && row.origin != SessionOrigin::Unknown
+            && !matches!(row.provider_id.as_str(), T3 | MAGPIE)
     }) {
         origins
             .entry(session.session_id.to_ascii_lowercase())
@@ -182,7 +239,10 @@ pub(super) fn resolve_index_origins(sessions: &mut [SessionMeta]) {
             })
             .or_insert(session.origin);
     }
-    for session in sessions.iter_mut().filter(|row| row.index_only) {
+    for session in sessions
+        .iter_mut()
+        .filter(|row| row.index_only && row.provider_id != MAGPIE)
+    {
         if let Some(origin) = origins.get(&session.session_id.to_ascii_lowercase()) {
             session.origin = *origin;
         }
@@ -200,15 +260,19 @@ pub(super) fn load_messages(
         .map_err(|error| format!("{}: {error}", root.display()))
 }
 
-pub(super) fn mentions_any(bytes: &[u8], ids: &BTreeSet<String>) -> bool {
-    ids.iter().any(|id| mentions_id(bytes, id))
+// UUIDs may be adjacent, mixed case or embedded in damaged binary data
+pub(super) fn embedded_ids(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
+    bytes.windows(36).filter_map(|part| {
+        if part[8] != b'-' || part[13] != b'-' || part[18] != b'-' || part[23] != b'-' {
+            return None;
+        }
+        let id = std::str::from_utf8(part).ok()?;
+        valid_id(id).then(|| id.to_ascii_lowercase())
+    })
 }
 
-pub(super) fn mentions_id(bytes: &[u8], id: &str) -> bool {
-    !id.is_empty()
-        && bytes
-            .windows(id.len())
-            .any(|part| part.eq_ignore_ascii_case(id.as_bytes()))
+pub(super) fn mentions_any(bytes: &[u8], ids: &BTreeSet<String>) -> bool {
+    embedded_ids(bytes).any(|id| contains_id(ids, &id))
 }
 
 pub(super) fn contains_id(ids: &BTreeSet<String>, target: &str) -> bool {
@@ -216,7 +280,7 @@ pub(super) fn contains_id(ids: &BTreeSet<String>, target: &str) -> bool {
 }
 
 // Keep all top-level owner fields decoded before corruption, including ambiguous duplicates
-fn history_owners(line: &[u8]) -> Vec<Option<String>> {
+fn history_owners(mut line: &[u8]) -> Vec<Option<String>> {
     struct Owner<'a>(&'a mut Vec<Option<String>>);
     impl<'de> Visitor<'de> for Owner<'_> {
         type Value = ();
@@ -243,24 +307,16 @@ fn history_owners(line: &[u8]) -> Vec<Option<String>> {
         }
     }
     let mut owners = Vec::new();
-    let mut cursor = io::Cursor::new(line);
-    let mut records = 0usize;
-    loop {
-        let pos = cursor.position() as usize;
-        let Some(offset) = line[pos..]
-            .iter()
-            .position(|byte| !byte.is_ascii_whitespace())
-        else {
-            break;
-        };
-        cursor.set_position((pos + offset) as u64);
+    let mut records = 0;
+    line = line.trim_ascii_start();
+    while !line.is_empty() {
+        let mut parser = serde_json::Deserializer::from_slice(line);
         records += 1;
-        if serde_json::Deserializer::from_reader(&mut cursor)
-            .deserialize_map(Owner(&mut owners))
-            .is_err()
-        {
+        if parser.deserialize_map(Owner(&mut owners)).is_err() {
             break;
         }
+        // A torn history line can contain more than one top-level object
+        line = line[parser.into_iter::<IgnoredAny>().byte_offset()..].trim_ascii_start();
     }
     if records > 1 && owners.len() <= 1 {
         owners.push(None);
@@ -286,12 +342,13 @@ pub(super) fn history_matches(root: &Path, ids: &HashSet<String>) -> ScanResult<
     let Some(path) = checked_file(root, HISTORY)? else {
         return Ok(matches);
     };
-    for line in BufReader::new(File::open(path)?).split(b'\n') {
-        let line = line?;
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
         let owners = history_owners(&line);
         if !matches!(owners.as_slice(), [Some(_)]) && !line.iter().all(u8::is_ascii_whitespace) {
             // Preserve candidates named in rows with ambiguous ownership
-            matches.extend(ids.iter().filter(|id| mentions_id(&line, id)).cloned());
+            matches.extend(embedded_ids(&line).filter(|id| ids.contains(id)));
         }
         for owner in owners.into_iter().flatten() {
             if let Some(id) = ids.get(&owner.to_ascii_lowercase()) {
@@ -301,6 +358,7 @@ pub(super) fn history_matches(root: &Path, ids: &HashSet<String>) -> ScanResult<
         if matches.len() == ids.len() {
             break;
         }
+        line.clear();
     }
     Ok(matches)
 }
@@ -520,19 +578,14 @@ fn session_artifact_ids(root: &Path, skip_placeholders: bool) -> ScanResult<Hash
 pub(super) fn checked_source(home: &Path, root: &Path, provider: &str) -> io::Result<()> {
     // An explicit bridge directory can be outside the home directory
     if provider == MAGPIE && !root.starts_with(home) {
-        if super::magpie_probes::root(home)
-            .map_err(|e| io::Error::other(e.to_string()))?
-            .as_deref()
-            == Some(root)
+        if super::antigravity_store::roots(home, MAGPIE)?
+            .iter()
+            .any(|store| store == root)
         {
             return Ok(());
         }
         return Err(io::Error::other("Magpie store changed"));
     }
-    checked_root(home, root)
-}
-
-pub(super) fn checked_root(home: &Path, root: &Path) -> io::Result<()> {
     let relative = root
         .strip_prefix(home)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -572,6 +625,63 @@ fn transcript_error(path: &Path, error: io::Error) -> io::Error {
         error.kind(),
         format!("Cannot read {}: {error}", path.display()),
     )
+}
+
+// Magpie can run title and next-message generation as standalone two-step sessions
+fn is_generated_request(root: &Path, id: &str) -> bool {
+    let Ok(Some(path)) = checked_file(root, &format!("brain/{id}/{TRANSCRIPT}")) else {
+        return false;
+    };
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut data = Vec::new();
+    if file.take(PREVIEW_BYTES + 1).read_to_end(&mut data).is_err()
+        || data.len() as u64 > PREVIEW_BYTES
+    {
+        return false;
+    }
+    let mut steps = serde_json::Deserializer::from_slice(&data).into_iter::<Value>();
+    let (Some(Ok(input)), Some(Ok(output)), None) = (steps.next(), steps.next(), steps.next())
+    else {
+        return false;
+    };
+    if input["type"] != "USER_INPUT" || output["type"] != "PLANNER_RESPONSE" {
+        return false;
+    }
+    let Some(prompt) = input["content"].as_str().and_then(bridge_prompt) else {
+        return false;
+    };
+    let Some(Value::Object(fields)) = output["content"]
+        .as_str()
+        .and_then(|s| serde_json::from_str(s).ok())
+    else {
+        return false;
+    };
+    if prompt.starts_with("This is an app-generated request for a suggested next user message.") {
+        return fields.len() == 1
+            && fields
+                .get("suggestion")
+                .is_some_and(|v| v.is_string() || v.is_null());
+    }
+    prompt.starts_with("You are a helpful assistant. You will be presented with a user prompt, ")
+        && prompt.contains("your job is to provide a short title for a task")
+        && fields.len() == 2
+        && fields.get("title").is_some_and(Value::is_string)
+        && fields.get("description").is_some_and(Value::is_string)
+}
+
+fn bridge_prompt(input: &str) -> Option<&str> {
+    // Match only the current request, never instructions or quoted conversation history
+    let envelope = user_text(input)?.strip_prefix("<external_system_instructions>")?;
+    let (_, body) = envelope.split_once("</external_system_instructions>")?;
+    let (_, current) = body.rsplit_once("<current_turn>")?;
+    let (turn, _) = current.split_once("</current_turn>")?;
+    let mut prompt = turn.trim();
+    if let Some(context) = prompt.strip_prefix("<environment_context>") {
+        prompt = context.split_once("</environment_context>")?.1.trim_start();
+    }
+    Some(prompt)
 }
 
 pub(super) fn open_db(path: &Path) -> Result<Connection, rusqlite::Error> {
@@ -664,6 +774,7 @@ fn read_index_table(
         if table == "conversation_summaries" {
             let (agent, _) = AgentMetadata::from_summary(row, &id);
             candidate.agent = agent;
+            candidate.step_count = row.get("step_count").ok();
             candidate.title = summary_text(index_text(row, "title"), 120);
             candidate.summary = summary_text(index_text(row, "preview"), 160);
             candidate.project_dir = index_text(row, "workspace_uris").and_then(workspace_dir);
@@ -781,7 +892,8 @@ fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<St
                 _ => continue,
             };
             if let Some(modified) = modified {
-                candidates.record_file(id, modified);
+                let row = candidates.record_file(id, modified);
+                row.has_content_file |= dir != "annotations";
             } else {
                 record_spelling(&mut placeholders, id);
             }
@@ -1033,32 +1145,14 @@ pub(super) fn parse_time(text: &str) -> Option<u64> {
         return numeric_time(value);
     }
     let (date, clock) = text.split_once(['T', ' '])?;
-    let mut date = date.split('-').map(str::parse::<i64>);
-    let year = date.next()?.ok()?;
-    let month = date.next()?.ok()?;
-    let day = date.next()?.ok()?;
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let month_days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if !(1..=9999).contains(&year)
-        || !(1..=12).contains(&month)
-        || !(1..=month_days[(month - 1) as usize]).contains(&day)
-        || date.next().is_some()
-    {
+    let (year, rest) = date.split_once('-')?;
+    let (month, day) = rest.split_once('-')?;
+    let year = year.parse().ok()?;
+    if !(1..=9999).contains(&year) {
         return None;
     }
+    let month = time::Month::try_from(month.parse::<u8>().ok()?).ok()?;
+    let date = time::Date::from_calendar_date(year, month, day.parse().ok()?).ok()?;
     let (clock, offset) = if let Some((clock, sign)) = clock.split_once(['+', '-']) {
         let (hours, minutes) = sign.split_once(':')?;
         let offset = clock_seconds(hours.parse().ok()?, minutes.parse().ok()?, 0)?;
@@ -1082,11 +1176,8 @@ pub(super) fn parse_time(text: &str) -> Option<u64> {
         .chain([b'0'; 3])
         .take(3)
         .fold(0, |sum, digit| sum * 10 + i64::from(digit - b'0'));
-    let year = year - i64::from(month <= 2);
-    let month = if month <= 2 { month + 9 } else { month - 3 };
-    let days =
-        365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 719469;
-    u64::try_from((days * 86400 + seconds - offset) * 1000 + millis).ok()
+    let midnight = date.midnight().assume_utc().unix_timestamp();
+    u64::try_from((midnight + seconds - offset) * 1000 + millis).ok()
 }
 
 fn clock_seconds(hour: i64, minute: i64, second: i64) -> Option<i64> {
@@ -1098,7 +1189,9 @@ fn clock_seconds(hour: i64, minute: i64, second: i64) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::antigravity_clean::locate_store;
     use super::super::antigravity_store::CLI;
+    use super::super::sessions::SessionRef;
     use super::*;
     use rusqlite::params;
 
@@ -1107,6 +1200,145 @@ mod tests {
     const FORK: &str = "856cc87c-870e-4263-a285-d76de34c9912";
     const ORPHAN: &str = "856cc87c-870e-4263-a285-d76de34c9913";
     const MISSING: &str = "856cc87c-870e-4263-a285-d76de34c9914";
+
+    fn session_ref(row: SessionMeta) -> SessionRef {
+        SessionRef {
+            provider_id: row.provider_id,
+            session_id: row.session_id,
+            source_path: row.source_path.into(),
+            index_only: row.index_only,
+        }
+    }
+
+    fn transcript_path(root: &Path, id: &str) -> PathBuf {
+        let file = root.join("brain").join(id).join(TRANSCRIPT);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        file
+    }
+
+    #[test]
+    fn damaged_records_can_name_multiple_sessions_even_outside_utf8() {
+        let bytes = [
+            b"\xff".as_slice(),
+            PARENT.to_ascii_uppercase().as_bytes(),
+            AGENT.as_bytes(),
+            b"\xfe",
+        ]
+        .concat();
+        assert_eq!(embedded_ids(&bytes).collect::<Vec<_>>(), [PARENT, AGENT]);
+        assert!(mentions_any(
+            &bytes,
+            &BTreeSet::from([AGENT.to_ascii_uppercase()])
+        ));
+        assert!(!mentions_any(&bytes, &BTreeSet::from([FORK.to_owned()])));
+    }
+
+    #[test]
+    fn timestamps_respect_leap_days_offsets_and_millisecond_precision() {
+        assert_eq!(
+            parse_time("2000-02-29 01:00:00.1234+01:00"),
+            Some(951782400123)
+        );
+        assert_eq!(parse_time("1969-12-31T23:00:00-01:00"), Some(0));
+        assert_eq!(parse_time("2100-02-29T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn t3_title_only_annotations_stay_read_only_and_do_not_mask_session_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join(".t3/userdata/providers/antigravity/demo/antigravity-acp");
+        let annotation = root.join(format!("annotations/{PARENT}.pbtxt"));
+        fs::create_dir_all(annotation.parent().unwrap()).unwrap();
+        fs::write(&annotation, "title: \"Example title\"\n").unwrap();
+        let read = || scan(&home, T3).unwrap().pop().unwrap();
+        let row = read();
+        assert!(!row.index_only);
+        assert_eq!(row.title_only_path.as_deref(), annotation.to_str());
+        assert_eq!(row.title.as_deref(), Some("Example title"));
+        assert!(locate_store(&home, &session_ref(row)).is_err());
+        fs::write(&annotation, "title: \"Other\"\nextra: true").unwrap();
+        assert!(read().title_only_path.is_none());
+        fs::write(&annotation, "title: \"Example title\"").unwrap();
+        let log = transcript_path(&root, PARENT);
+        fs::write(&log, r#"{"type":"USER_INPUT","content":"hello"}"#).unwrap();
+        assert!(read().title_only_path.is_none());
+        fs::write(&log, "").unwrap();
+        fs::create_dir_all(root.join("conversations")).unwrap();
+        fs::write(conversation_path(&root, PARENT), b"unreadable").unwrap();
+        assert!(read().title_only_path.is_none());
+    }
+
+    #[test]
+    fn magpie_keeps_index_only_and_full_copies_separate_across_accounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let accounts = home.join(".local/state/agy-bridge/accounts");
+        let one = accounts.join("one/.gemini/antigravity-cli");
+        let two = accounts.join("two/.gemini/antigravity-cli");
+        let index = create_index(&one);
+        insert_summary(&index, PARENT, "Index", 0, None);
+        let log = transcript_path(&two, PARENT);
+        fs::write(
+            log,
+            r#"{"type":"USER_INPUT","step_index":0,"content":"hello"}
+{"type":"PLANNER_RESPONSE","step_index":1,"content":"world"}"#,
+        )
+        .unwrap();
+        let rows = scan(&home, MAGPIE).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].index_only && !rows[1].index_only);
+        assert!(rows.iter().all(|row| !row.magpie_background));
+        assert_eq!(rows[0].session_id, rows[1].session_id);
+        assert!(
+            load_messages(&home, MAGPIE, Path::new(&rows[0].source_path))
+                .unwrap()
+                .is_empty()
+        );
+        let messages = load_messages(&home, MAGPIE, Path::new(&rows[1].source_path)).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content, "world");
+    }
+
+    #[test]
+    fn only_hide_verified_standalone_magpie_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join(".local/state/agy-bridge/agy-home/antigravity-cli");
+        let db = create_index(&root);
+        let suggestion = r#"{"suggestion":null}"#;
+        let title = r#"{"title":"Example","description":"Example task"}"#;
+        insert_summary(&db, PARENT, suggestion, 0, None);
+        db.execute("UPDATE conversation_summaries SET step_count = 2", [])
+            .unwrap();
+        let log = transcript_path(&root, PARENT);
+        let write = |prompt: &str, reply: &str, suffix: &str| {
+            let request = format!("<USER_REQUEST><external_system_instructions>test</external_system_instructions><current_turn><environment_context>test</environment_context>{prompt}</current_turn></USER_REQUEST>");
+            let input = serde_json::json!({"type":"USER_INPUT","content":request});
+            let output = serde_json::json!({"type":"PLANNER_RESPONSE","content":reply});
+            fs::write(&log, format!("{input}\n{output}\n{suffix}")).unwrap();
+        };
+        let hidden = || scan(&home, MAGPIE).unwrap()[0].magpie_background;
+        let suggest = "This is an app-generated request for a suggested next user message. The user did not write this message.";
+        let name = "You are a helpful assistant. You will be presented with a user prompt, and your job is to provide a short title for a task.";
+        write(suggest, suggestion, "");
+        assert!(hidden());
+        assert!(!scan_root(&root, T3).0[0].magpie_background);
+        write(name, title, "");
+        assert!(hidden());
+        write("Return JSON", suggestion, "");
+        assert!(!hidden());
+        write(name, suggestion, "");
+        assert!(!hidden());
+        write(
+            suggest,
+            suggestion,
+            r#"{"type":"USER_INPUT","content":"continue"}"#,
+        );
+        assert!(!hidden());
+        write(suggest, suggestion, "{");
+        assert!(!hidden());
+    }
 
     #[test]
     fn reads_external_transcripts_by_store_and_rejects_other_providers() {
@@ -1119,8 +1351,7 @@ mod tests {
             (t3.join("one/antigravity-acp"), "First"),
             (t3.join("two/antigravity-acp"), "Second"),
         ] {
-            let log = root.join("brain").join(PARENT).join(TRANSCRIPT);
-            fs::create_dir_all(log.parent().unwrap()).unwrap();
+            let log = transcript_path(&root, PARENT);
             fs::write(
                 log,
                 format!(r#"{{"type":"USER_INPUT","content":"{text}"}}"#),
@@ -1137,16 +1368,9 @@ mod tests {
         }
         let rows = scan(&home, MAGPIE).unwrap();
         assert_eq!(rows[0].title.as_deref(), Some("Magpie"));
-        assert!(super::super::antigravity_clean::locate_store(
-            &home,
-            &super::super::sessions::SessionRef {
-                provider_id: MAGPIE.into(),
-                session_id: PARENT.into(),
-                index_only: true,
-                source_path: rows[0].source_path.clone().into()
-            }
-        )
-        .is_err());
+        let mut index = session_ref(rows.into_iter().next().unwrap());
+        index.index_only = true;
+        assert!(locate_store(&home, &index).is_err());
     }
 
     #[cfg(unix)]
@@ -1439,8 +1663,7 @@ mod tests {
         }
         assert!(load_messages(home, "agy", Path::new(&desktop_rows[0].source_path)).is_err());
 
-        let transcript = profile.join("brain").join(PARENT).join(TRANSCRIPT);
-        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let transcript = transcript_path(&profile, PARENT);
         fs::write(&transcript, r#"{"role":"user","content":"Profile prompt"}"#).unwrap();
         let profile_messages =
             load_messages(home, "agy", Path::new(&cli_rows[1].source_path)).unwrap();
@@ -1619,8 +1842,7 @@ mod tests {
             [&meta],
         )
         .unwrap();
-        let log = root.join("brain").join(AGENT).join(TRANSCRIPT);
-        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let log = transcript_path(&root, AGENT);
         fs::write(log, r#"{"step_index":0,"type":"USER_INPUT","content":"Review"}
 {"step_index":1,"type":"PLANNER_RESPONSE","thinking":"internal","tool_calls":[{"name":"read_file","args":{"result":"tool output"}}]}
 {"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"finish","args":{"result":"Final report"}}]}"#).unwrap();
@@ -1658,8 +1880,7 @@ mod tests {
     fn falls_back_to_compact_messages_for_both_the_preview_and_the_export() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity");
-        let full = root.join("brain").join(PARENT).join(TRANSCRIPT);
-        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        let full = transcript_path(&root, PARENT);
         fs::write(
             full.with_file_name("transcript.jsonl"),
             r#"{"role":"user","content":"From compact log"}"#,
@@ -1797,7 +2018,6 @@ mod tests {
 
     #[test]
     fn selected_deletion_uses_the_scan_classification_for_empty_sqlite_databases() {
-        use super::super::sessions::SessionRef;
         use super::super::{antigravity_clean::delete_with_indexes, deletion_preview::preview};
 
         let home = tempfile::tempdir().unwrap();
@@ -1831,12 +2051,7 @@ mod tests {
         let selected: Vec<_> = scan(home, DESKTOP)
             .unwrap()
             .into_iter()
-            .map(|row| SessionRef {
-                provider_id: row.provider_id,
-                source_path: row.source_path.into(),
-                session_id: row.session_id,
-                index_only: row.index_only,
-            })
+            .map(session_ref)
             .collect();
         assert_eq!(
             selected
@@ -1880,8 +2095,7 @@ mod tests {
     fn loads_only_visible_turns_and_uses_latest_indexed_step() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".gemini/antigravity-cli");
-        let transcript = root.join("brain").join(PARENT).join(TRANSCRIPT);
-        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let transcript = transcript_path(&root, PARENT);
         fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE","step_index":1,"content":"draft"}
 {"type":"USER_INPUT","step_index":0,"content":"<USER_REQUEST>\nSynthetic prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>Hidden context</ADDITIONAL_METADATA>","created_at":"1970-01-01T02:00:01.234+02:00"}
 {"type":"TOOL_RESULT","step_index":2,"source":"MODEL","content":"Hidden event"}

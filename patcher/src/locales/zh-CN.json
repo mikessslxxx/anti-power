@@ -62,7 +62,7 @@
         "batchExportResult": "已导出 {saved} 条，跳过 {skipped} 条，失败 {failed} 条",
         "batchRemaining": "已取消，剩余 {count} 条",
         "batchExportIssues": "查看跳过或失败原因",
-        "exportIndexOnly": "仅索引会话无法导出",
+        "exportIndexOnly": "仅索引或仅标题的记录无法导出",
         "batchDeleteConfirmMessage": "要永久删除选中的 {count} 条会话吗？此操作无法撤销！",
         "cancel": "取消",
         "cleanMagpieFailed": "无法清理 Magpie 模型探测会话：{error}",
@@ -138,8 +138,12 @@
         "rootSession": "根会话",
         "subagentWithParent": "删除或备份父会话时一并处理",
         "subagentStandalone": "删除或备份时需单独选择",
-        "hideIndexOnly": "隐藏仅索引会话",
-        "hideIndexOnlyHint": "按完整会话 ID 搜索时仍显示匹配的仅索引会话",
+        "hideAuxiliary": "隐藏仅索引、仅标题和后台记录",
+        "hideAuxiliaryHint": "隐藏仅索引、仅标题和后台记录（空探测、标题和建议请求）；输入完整 ID 仍可查找",
+        "hiddenRecords": "记录已隐藏，可在「选项」中取消勾选以查看全部记录",
+        "titleOnly": "仅标题",
+        "titleOnlyHint": "此记录只剩标题，未找到会话正文",
+        "modelProbe": "模型探测 · {id}",
         "indexOnly": "{store} · 仅索引",
         "indexOnlyShort": "仅索引",
         "readOnly": "只读",
@@ -283,7 +287,7 @@
     "nav": {
         "label": "主导航",
         "sessions": "会话管理",
-        "sessionTotalHint": "筛选前的会话总数，包含仅索引会话",
+        "sessionTotalHint": "当前显示选项下的记录数，不受搜索影响",
         "monitor": "用量监控"
     }
 }

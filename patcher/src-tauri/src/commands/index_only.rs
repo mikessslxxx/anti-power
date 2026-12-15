@@ -2,21 +2,19 @@
 
 use super::antigravity_clean::{
     require_matching_artifact_spelling, session_files, store_read_lock, store_wide, NestedSessions,
+    StoreLock,
 };
 use super::antigravity_scan::{
-    cached_index, catalog_ids, history_matches, index_artifact_ids, mentions_id,
+    cached_index, catalog_ids, embedded_ids, history_matches, index_artifact_ids,
     require_idle_store, token_cache_ids, CachedIndex,
 };
-use super::antigravity_store::{
-    checked_path, conversation_path, roots, strict_roots, valid_id, CLI, DESKTOP, T3,
-};
+use super::antigravity_store::{checked_path, roots, strict_roots, valid_id, CLI, DESKTOP, T3};
 use super::sessions::SessionRef;
 use super::usage_monitor;
-use std::collections::{BTreeSet, HashSet};
-use std::fs::{self, File};
+use super::Result;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(super) struct Targets {
     pub matching: Vec<SessionRef>,
@@ -75,12 +73,7 @@ pub(super) fn discover(
                 if !seen.insert(key.clone()) {
                     continue;
                 }
-                let row = SessionRef {
-                    provider_id: provider.to_owned(),
-                    source_path: conversation_path(&root, &id),
-                    session_id: id,
-                    index_only: true,
-                };
+                let row = SessionRef::in_store(&root, provider, id, true);
                 if full_ids.contains(&key) && !selected_paths.contains(&index_target_path(&row)) {
                     if !local.contains(&key)
                         || require_no_session_data(&root, &BTreeSet::from([row.session_id.clone()]))
@@ -161,8 +154,12 @@ fn index_inventory(
         CachedIndex::Ids(cached) => ids.extend(cached),
         CachedIndex::Damaged(bytes, error) => {
             // Only independently verified, unrelated matches can survive a damaged cache
+            let mentioned: HashSet<_> = embedded_ids(&bytes)
+                .filter(|id| full_ids.contains(id))
+                .collect();
             ids.retain(|id| {
-                full_ids.contains(&id.to_ascii_lowercase()) && !mentions_id(&bytes, id)
+                let key = id.to_ascii_lowercase();
+                full_ids.contains(&key) && !mentioned.contains(&key)
             });
             warnings.push(format!("{}: {error}", root.display()));
         }
@@ -236,17 +233,51 @@ pub(super) fn require_matching_index_targets(root: &Path, ids: &BTreeSet<String>
     }
     require_matching_artifact_spelling(root, ids)?;
     require_no_session_data(root, ids)?;
-    let keys = ids.iter().map(|id| id.to_ascii_lowercase()).collect();
-    if let Some(id) = token_cache_ids(root, Some(&keys))?.into_iter().next() {
-        return Err(format!("Session {id} still has cached Token Monitor data").into());
-    }
-    if let Some(id) = history_matches(root, &keys)?.into_iter().next() {
-        return Err(format!("Session {id} has prompt history in {}", root.display()).into());
-    }
-    if let Some((id, _)) = usage_monitor::migration_archives(root, &keys)?.first() {
-        return Err(format!("Session {id} has a Usage Monitor migration archive").into());
+    if let Some(reason) = matching_index_conflicts(root, ids)?.into_values().next() {
+        return Err(reason.into());
     }
     Ok(())
+}
+
+// Preview uses the directory listing to skip absent files; commit checks every path again
+pub(super) fn preview_matching_indexes(
+    root: &Path,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let present = require_matching_artifact_spelling(root, ids)?;
+    let mut blocked = matching_index_conflicts(root, ids)?;
+    for id in present {
+        let key = id.to_ascii_lowercase();
+        if let Err(error) = require_no_session_data(root, &BTreeSet::from([id])) {
+            blocked.insert(key, error.to_string());
+        }
+    }
+    Ok(blocked)
+}
+
+fn matching_index_conflicts(
+    root: &Path,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut blocked = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(blocked);
+    }
+    let keys = ids.iter().map(|id| id.to_ascii_lowercase()).collect();
+    let mut block = |id: String, reason: &str| {
+        let message = format!("Session {id} {reason}");
+        blocked.entry(id).or_insert(message);
+    };
+    for id in token_cache_ids(root, Some(&keys))? {
+        block(id, "still has cached Token Monitor data");
+    }
+    for id in history_matches(root, &keys)? {
+        block(id, &format!("has prompt history in {}", root.display()));
+    }
+    for (id, _) in usage_monitor::migration_archives(root, &keys)? {
+        block(id, "has a Usage Monitor migration archive");
+    }
+    Ok(blocked)
 }
 
 pub(super) fn require_empty_path(path: &Path) -> Result<()> {
@@ -275,7 +306,7 @@ pub(super) fn lock_historical_sources(
     home: &Path,
     current: &Path,
     related: &BTreeSet<String>,
-) -> Result<Vec<File>> {
+) -> Result<Vec<StoreLock>> {
     let sources = orphan_sources(home).map_err(store_wide)?;
     let ids: HashSet<_> = related.iter().map(|id| id.to_ascii_lowercase()).collect();
     let mut locks = Vec::new();

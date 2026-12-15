@@ -62,7 +62,7 @@
         "batchExportResult": "{saved} exported, {skipped} skipped, {failed} failed",
         "batchRemaining": "Canceled, {count} left",
         "batchExportIssues": "Skipped or failed details",
-        "exportIndexOnly": "Index-only sessions cannot be exported",
+        "exportIndexOnly": "Index-only and title-only records cannot be exported",
         "batchDeleteConfirmMessage": "Permanently delete {count} selected session? This cannot be undone. | Permanently delete {count} selected sessions? This cannot be undone.",
         "cancel": "Cancel",
         "cleanMagpieFailed": "Could not clean Magpie model probes: {error}",
@@ -92,7 +92,7 @@
             }
         },
         "confirmT3Indexes": "Quit T3 Code before clearing its indexes. Full sessions in T3 Code will be kept.",
-        "confirmMagpieProbes": "Permanently delete {count} empty Magpie model probe from this store?\n{store}\n\nQuit Magpie and Antigravity clients first. This cannot be undone. | Permanently delete {count} empty Magpie model probes from this store?\n{store}\n\nQuit Magpie and Antigravity clients first. This cannot be undone.",
+        "confirmMagpieProbes": "Permanently delete {count} empty Magpie model probe?\n{store}\n\nQuit Magpie and Antigravity clients first. This cannot be undone. | Permanently delete {count} empty Magpie model probes?\n{store}\n\nQuit Magpie and Antigravity clients first. This cannot be undone.",
         "confirmMatchingIndexes": "Also clear {count} related index-only record in other sources. | Also clear {count} related index-only records in other sources.",
         "changedSubagents": "Found new subagent sessions after confirmation. Delete them together?",
         "cascadePreviewFailed": "Could not check subagents in these stores. Deletion will ask again if more appear.\n{error}",
@@ -138,8 +138,12 @@
         "rootSession": "Root session",
         "subagentWithParent": "Deleted and backed up with parent",
         "subagentStandalone": "Select separately to delete or back up",
-        "hideIndexOnly": "Hide index-only sessions",
-        "hideIndexOnlyHint": "Searching by full session ID still shows matching index-only sessions",
+        "hideAuxiliary": "Hide empty and background records",
+        "hideAuxiliaryHint": "Hide index-only, title-only, and background records (empty probes, title and suggestion requests). Search by full ID to find them.",
+        "hiddenRecords": "Records are hidden. Turn off the filter in Options to see them.",
+        "titleOnly": "Title only",
+        "titleOnlyHint": "Only the title remains. No conversation content was found.",
+        "modelProbe": "Model probe · {id}",
         "indexOnly": "{store} · Index only",
         "indexOnlyShort": "Index only",
         "readOnly": "Read-only",
@@ -283,7 +287,7 @@
     "nav": {
         "label": "Main navigation",
         "sessions": "Sessions",
-        "sessionTotalHint": "Total before filtering, including index-only sessions",
+        "sessionTotalHint": "Records included by the current display options, before search",
         "monitor": "Usage Monitor"
     }
 }

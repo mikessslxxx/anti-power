@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.40.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.40.1-green.svg" alt="Antigravity App">
   <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.30-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
@@ -35,12 +35,12 @@
 - 标出 **分支** 会话, 可跳转到同存储中的原会话 (缺失时显示来源 ID), 也可在原会话查看直接分支
 - 单条或批量导出 Markdown 正文或 ZIP 备份 (默认存至下载目录, 可自选并记住导出目录)
 - 单条或批量删除, 逐条显示结果
-- 标出仅索引记录所在的存储, 支持隐藏或删除; 按同 ID 完整记录推断来源, 缺失或冲突时显示 "来源未知"
+- 在会话列表中标出 **仅索引** 记录; 同 ID 的完整会话只有一条时, 可在详情中点击 **打开完整会话** 查看
 - 从侧边栏查看和导出 T3 Code 和 Magpie 的 Antigravity 会话; 完整会话只读
-- 预览并批量清理 Magpie 独立存储中的空模型探测会话
+- 按存储目录预览并批量清理 Magpie 空模型探测会话
 - 通过[任务日志防护](#任务日志防护)查找大日志和对应会话
 
-会话存储已在 macOS 上用 Antigravity App 2.40.0, Antigravity CLI 1.5.30 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+会话存储已在 macOS 上用 Antigravity App 2.40.1, Antigravity CLI 1.5.30 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 安装和运行
 
@@ -62,7 +62,7 @@ npm run tauri:dev
 
 ## 导出与迁移
 
-批量导出时勾选会话, 在列表底部点击 **导出** 并选择格式. 每条会话单独保存 (同名自动编号), 跳过仅索引会话, Markdown 还会跳过无消息会话. 单条失败不影响其余导出, 可在结果中查看原因, 点击 **取消** 会在当前条完成后停止.
+批量导出时勾选会话, 在列表底部点击 **导出** 并选择格式. 每条会话单独保存 (同名自动编号), 跳过仅索引和仅标题的记录, Markdown 还会跳过无消息会话. 单条失败不影响其余导出, 可在结果中查看原因, 点击 **取消** 会在当前条完成后停止.
 
 Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 包含所选会话及子会话的数据库快照, 注解, 摘要索引, 相关缓存和 `brain/<id>/` 附件; 分支会话需单独导出, `manifest.json` 会列出跳过的符号链接.
 
@@ -95,11 +95,13 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 - 不清理运行日志 (`log/`), 也不清理写到 `/tmp` 或项目目录里的文件.
 - 清理后会压缩 `conversation_summaries.db` 以清除已删记录碎片 (若正被其他工具读取则延至下次清理); 已删文件不做磁盘级擦除.
 
-在工具栏 **选项** 中可勾选随删除一并清理的数据, 均默认关闭并会记住选择.
+App 和 CLI 的 **仅索引** 记录会在旁边标出所在存储, 并按同 ID 的完整副本推断来源 (缺失或冲突时显示 **来源未知**).
+
+在 **选项** 中, **隐藏仅索引、仅标题和后台记录** 默认勾选 (仅影响显示和侧栏计数); 取消勾选可查看仅索引记录, T3 Code 仅标题记录, Magpie 空模型探测以及自动标题和输入建议请求, 按完整会话 ID 搜索始终可见. 下方随删除一并清理的选项默认关闭, 各项选择会单独保存.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-zh-dark.png">
-  <img src="docs/assets/screenshots/options-zh.png" width="213" alt="会话清理选项和单独清理 Magpie 模型探测会话的入口">
+  <img src="docs/assets/screenshots/options-zh.png" width="232" alt="显示筛选, 会话清理选项和 Magpie 空模型探测清理入口">
 </picture>
 
 - **Antigravity App 网页缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个共用目录可能留有会话 ID; 应用会自动重建缓存, 下次启动稍慢.
@@ -121,15 +123,17 @@ macOS 上打开会话管理或点击 **刷新** 时, 会检测 VS Code 扩展留
 
 ### T3 Code 和 Magpie 会话
 
-启动或点击 **刷新** 时检测本机已安装的 **T3 Code** 和 **Magpie**, 即使尚无会话也会显示在侧边栏; **全部** 同样包含这两个来源. 导出 Markdown 需要可读取的对话日志, ZIP 备份需要原始 `.db` 或 `.pb`; 不同配置档下的同 ID 会话分开显示.
+启动或点击 **刷新** 时检测本机已安装的 **T3 Code** 和 **Magpie**, 即使尚无会话也会显示在侧边栏. **全部** 同样包含这两个来源. 不同配置档下的同 ID 会话分开显示.
 
-T3 Code 默认读取 `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (可用用户主目录内的绝对路径 `T3CODE_HOME` 替换 `~/.t3`). 清理所选仅索引记录或删除预览中的同 ID 关联索引前, 请先退出 T3 Code; 清理会保留无关的 T3 Code 索引, 完整会话, 仍含本地数据的子代理树以及插件事件和日志.
+混选时, 只读的完整会话可以一同导出. Markdown 需要可读取的对话日志, ZIP 备份需要原始 `.db` 或 `.pb`. 批量删除会跳过只读记录, 确认框显示跳过的数量. 所选记录全部只读时, 列表底部显示 **只读** 并隐藏删除按钮.
+
+T3 Code 默认读取 `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (可用用户主目录内的绝对路径 `T3CODE_HOME` 替换 `~/.t3`). 仅标题记录保持只读, 可定位标注文件. 清理所选仅索引记录或删除预览中的同 ID 关联索引前, 请先退出 T3 Code; 清理会保留无关的 T3 Code 索引, 完整会话, 仍含本地数据的子代理树以及插件事件和日志.
 
 ### Magpie 模型探测会话
 
-检测到 Magpie 及其独立 agy 存储时, **选项** 菜单中会显示 **清理 Magpie 模型探测会话** (确认框列出目录和数量). 退出 Magpie 和 Antigravity 客户端后, 可复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的会话及其索引, 保留同存储中的正常会话.
+Magpie 列表中的记录均只读. 退出 Magpie 和 Antigravity 客户端后, 在 **选项** 中选择 **清理 Magpie 模型探测会话**, 确认各目录和数量后按目录复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的空探测会话及其索引; 普通会话, 自动标题和输入建议请求及其索引均保留.
 
-优先使用 `AGY_BRIDGE_GEMINI_DIR` (绝对路径) 下的 `antigravity-cli/`, 未设置时在 `XDG_STATE_HOME` 或 `~/.local/state` 下查找 `magpie-agy-bridge/agy-home/antigravity-cli/`.
+在 `XDG_STATE_HOME` (默认 `~/.local/state`) 下查找 `agy-bridge/accounts/<账号>/.gemini/`, `agy-bridge/agy-home/` 和旧版 `magpie-agy-bridge/agy-home/` 中的 `antigravity-cli/`. 若 `AGY_BRIDGE_GEMINI_DIR` 指向自定义绝对路径, 只使用该路径下的 `antigravity-cli/`.
 
 ## 任务日志防护
 

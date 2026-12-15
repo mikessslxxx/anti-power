@@ -4,12 +4,11 @@ use super::antigravity_clean::{has_column, store_read_lock};
 use super::antigravity_scan::{contains_id, live_ids};
 use super::antigravity_store::{checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP};
 use super::cleanup_extras::Cleaned;
+use super::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const CC_SWITCH_DB: &str = ".cc-switch/cc-switch.db";
 const CC_SWITCH_BACKUPS: &str = ".cc-switch/backups";

@@ -8,6 +8,7 @@ use super::antigravity_store::{
     checked_file, checked_path, strict_roots, valid_id, CLI, DESKTOP, MAGPIE, T3,
 };
 use super::cleanup_extras::{parse_node_json, replace_file, Cleaned};
+use super::Result;
 use rusqlite::{
     config::DbConfig, params, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
 };
@@ -19,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PLUGIN: &str = ".gemini/config/plugins/usage-monitor";
 const CACHE: &str = "trajectory_usage_cache.json";
 const BACKUP: &str = "trajectory_usage_cache.json.bak";
@@ -1312,12 +1312,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
-        let sessions = [SessionRef {
-            provider_id: CLI.into(),
-            source_path: source.clone(),
-            session_id: GONE.into(),
-            index_only: false,
-        }];
+        let sessions = [SessionRef::in_store(&root, CLI, GONE, false)];
         let clean = |check_clients: &dyn Fn() -> Result<()>| {
             let (report, _) = delete_with_indexes(
                 home,
@@ -1917,6 +1912,7 @@ mod tests {
         for store in [
             ".t3/userdata/providers/antigravity/demo/antigravity-acp",
             ".local/state/magpie-agy-bridge/agy-home/antigravity-cli",
+            ".local/state/agy-bridge/accounts/demo/.gemini/antigravity-cli",
         ] {
             let temp = tempfile::tempdir().unwrap();
             let home = &temp.path().canonicalize().unwrap();

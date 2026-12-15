@@ -1,60 +1,57 @@
 <template>
-  <section class="sv-panel" aria-labelledby="sv-title">
-    <header class="sv-header">
-      <h1 id="sv-title" class="sv-title">{{ externalSource ? sourceLabel(externalSource) : $t('sessionViewer.title') }}</h1>
-      <div class="sv-header-tools">
-        <div class="sv-search">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></svg>
-          <input
-            ref="searchInput"
-            v-model="searchQuery"
-            type="search"
-            :placeholder="$t('sessionViewer.searchPlaceholder')"
-            :aria-label="$t('sessionViewer.searchLabel')"
-            :disabled="deletionPending"
-            @input="editFilters"
-            @keydown.esc="!menuOpen && !$event.isComposing && clearSearch()"
-          />
-          <button v-if="searchQuery" class="sv-clear-search" :disabled="deletionPending" :aria-label="$t('sessionViewer.clearSearch')" @click="clearSearch">×</button>
-        </div>
-        <div ref="menuRoot" class="sv-menu">
-          <button ref="menuButton" class="sv-btn" :aria-expanded="menuOpen" aria-controls="sv-options-menu" @click="menuOpen = !menuOpen">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.75h6.5M12.25 4.75h1M2.75 11.25h1M6.75 11.25h6.5" /><circle cx="10.75" cy="4.75" r="1.5" /><circle cx="5.25" cy="11.25" r="1.5" /></svg>
-            <span>{{ $t('sessionViewer.options') }}</span>
-            <span v-if="activeOptionCount" class="sv-btn-count">{{ activeOptionCount }}</span>
-          </button>
-          <div v-show="menuOpen" id="sv-options-menu" class="sv-menu-panel">
-            <label class="sv-menu-item" :title="$t('sessionViewer.hideIndexOnlyHint')">
-              <input v-model="hideIndexOnly" type="checkbox" :disabled="deletionPending" @change="editFilters" />
-              <span>{{ $t('sessionViewer.hideIndexOnly') }}</span>
-            </label>
-            <div class="sv-menu-heading">{{ $t('sessionViewer.cleanOptions') }}</div>
-            <label
-              v-for="{ key, name } in cleanupItems" :key="key"
-              class="sv-menu-item" :title="$t('sessionViewer.cleanup.' + key + '.hint')"
-            >
-              <input v-model="cleanOptions[key]" type="checkbox" :disabled="actionsBusy"
-                :aria-describedby="key === 'usageMonitor' && cleanOptions.usageMonitor ? 'sv-refresh-hint' : undefined" />
-              <span>{{ name }}</span>
-              <span class="sv-menu-detail">{{ $t('sessionViewer.cleanup.' + key + '.label') }}</span>
-            </label>
-            <p v-if="cleanOptions.usageMonitor" id="sv-refresh-hint">
-              {{ $t('sessionViewer.cleanup.usageMonitor.refresh') }}
-            </p>
-            <template v-if="magpieStoreAvailable">
-              <div class="sv-menu-divider"></div>
-              <button class="sv-menu-item sv-menu-action" :disabled="actionsBusy" @click="closeMenu(true); cleanMagpieProbes()">
-                {{ $t('sessionViewer.cleanMagpieProbes') }}
-              </button>
-            </template>
-          </div>
-        </div>
-        <button class="sv-btn" :disabled="actionsBusy" @click="refreshSessions">
-          <svg :class="{ spinning: isScanning }" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.25 8A5.25 5.25 0 1 1 11.7 4.3" /><path d="M13.25 2.5v2.75H10.5" /></svg>
-          <span>{{ $t('sessionViewer.refresh') }}</span>
-        </button>
+  <AppPage
+    class="sv-panel"
+    :title="externalSource ? sourceLabel(externalSource) : $t('sessionViewer.title')"
+    :busy="actionsBusy" :loading="isScanning" @refresh="refreshSessions"
+  >
+    <template #tools>
+      <div class="sv-search">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></svg>
+        <input
+          ref="searchInput"
+          v-model="searchQuery"
+          type="search"
+          :placeholder="$t('sessionViewer.searchPlaceholder')"
+          :aria-label="$t('sessionViewer.searchLabel')"
+          :disabled="deletionPending"
+          @input="editFilters"
+          @keydown.esc="!menuOpen && !$event.isComposing && clearSearch()"
+        />
+        <button v-if="searchQuery" class="sv-clear-search" :disabled="deletionPending" :aria-label="$t('sessionViewer.clearSearch')" @click="clearSearch">×</button>
       </div>
-    </header>
+      <div ref="menuRoot" class="sv-menu">
+        <button ref="menuButton" class="page-btn" :aria-expanded="menuOpen" aria-controls="sv-options-menu" @click="menuOpen = !menuOpen">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.75h6.5M12.25 4.75h1M2.75 11.25h1M6.75 11.25h6.5" /><circle cx="10.75" cy="4.75" r="1.5" /><circle cx="5.25" cy="11.25" r="1.5" /></svg>
+          <span>{{ $t('sessionViewer.options') }}</span>
+          <span v-if="activeOptionCount" class="sv-btn-count">{{ activeOptionCount }}</span>
+        </button>
+        <div v-show="menuOpen" id="sv-options-menu" class="sv-menu-panel">
+          <label class="sv-menu-item" :title="$t('sessionViewer.hideAuxiliaryHint')">
+            <input v-model="hideAuxiliary" type="checkbox" :disabled="deletionPending" @change="editFilters" />
+            <span>{{ $t('sessionViewer.hideAuxiliary') }}</span>
+          </label>
+          <div class="sv-menu-heading">{{ $t('sessionViewer.cleanOptions') }}</div>
+          <label
+            v-for="{ key, name } in cleanupItems" :key="key"
+            class="sv-menu-item" :title="$t('sessionViewer.cleanup.' + key + '.hint')"
+          >
+            <input v-model="cleanOptions[key]" type="checkbox" :disabled="actionsBusy"
+              :aria-describedby="key === 'usageMonitor' && cleanOptions.usageMonitor ? 'sv-refresh-hint' : undefined" />
+            <span>{{ name }}</span>
+            <span class="sv-menu-detail">{{ $t('sessionViewer.cleanup.' + key + '.label') }}</span>
+          </label>
+          <p v-if="cleanOptions.usageMonitor" id="sv-refresh-hint">
+            {{ $t('sessionViewer.cleanup.usageMonitor.refresh') }}
+          </p>
+          <template v-if="scanStatus.magpieStoreAvailable">
+            <div class="sv-menu-divider"></div>
+            <button class="sv-menu-item sv-menu-action" :disabled="actionsBusy" @click="closeMenu(true); cleanMagpieProbes()">
+              {{ $t('sessionViewer.cleanMagpieProbes') }}
+            </button>
+          </template>
+        </div>
+      </div>
+    </template>
 
     <div v-if="!externalSource" class="sv-tabs" role="radiogroup" :aria-label="$t('sessionViewer.filterLabel')">
       <label
@@ -73,12 +70,12 @@
 
     <div ref="feedbackStack" class="sv-feedback-stack" role="region" :aria-label="$t('sessionViewer.feedbackLabel')" tabindex="0">
       <!-- Action results come before standing scan notices -->
-      <div v-if="folderError" ref="folderBanner" class="sv-feedback sv-error" role="alert">
+      <div v-if="folderError" v-reveal-result="folderError" class="sv-feedback sv-error" role="alert">
         {{ $t('sessionViewer.exportFolderFailed', { error: folderError }) }}
       </div>
       <div
         v-if="batchResult"
-        ref="batchBanner"
+        v-reveal-result="batchResult"
         class="sv-feedback"
         :class="batchResult.failed ? 'sv-error' : batchResult.issues.length || batchResult.remaining ? 'sv-notice' : 'sv-success'"
       >
@@ -89,7 +86,7 @@
             }) }}
             <span v-if="batchResult.remaining"> · {{ $t('sessionViewer.batchRemaining', { count: batchResult.remaining }) }}</span>
           </span>
-          <button v-if="batchResult.firstPath" class="sv-btn" :title="batchResult.firstPath" @click="reveal(batchResult.firstPath)">
+          <button v-if="batchResult.firstPath" class="page-btn" :title="batchResult.firstPath" @click="reveal(batchResult.firstPath)">
             {{ $t('sessionViewer.revealFile') }}
           </button>
         </div>
@@ -102,12 +99,12 @@
           </ul>
         </details>
       </div>
-      <div v-if="confirmationError" ref="confirmBanner" class="sv-feedback sv-error" role="alert">
+      <div v-if="confirmationError" v-reveal-result="confirmationError" class="sv-feedback sv-error" role="alert">
         {{ $t('sessionViewer.confirmFailed', { error: confirmationError }) }}
       </div>
       <div
         v-if="hubFeedback"
-        ref="hubFeedbackBanner"
+        v-reveal-result="hubFeedback"
         class="sv-feedback"
         :class="hubFeedback.error ? 'sv-error' : 'sv-success'"
         :role="hubFeedback.error ? 'alert' : 'status'"
@@ -116,7 +113,7 @@
       </div>
       <div
         v-if="magpieFeedback"
-        ref="magpieBanner"
+        v-reveal-result="magpieFeedback"
         class="sv-feedback"
         :class="magpieFeedback.error ? 'sv-error' : 'sv-notice'"
         :role="magpieFeedback.error ? 'alert' : 'status'"
@@ -125,7 +122,7 @@
       </div>
       <div
         v-if="deleteResult"
-        ref="deleteBanner"
+        v-reveal-result="deleteResult"
         class="sv-feedback"
         :class="deleteResult.failures.length || deleteResult.warnings.length ? 'sv-error' : 'sv-success'"
       >
@@ -147,33 +144,33 @@
           </ul>
         </template>
       </div>
-      <div v-if="scanError" ref="scanErrorBanner" class="sv-feedback sv-error" role="alert">
+      <div v-if="scanError" v-reveal-result="scanError" class="sv-feedback sv-error" role="alert">
         {{ $t('sessionViewer.scanFailed', { error: scanError }) }}
       </div>
-      <div v-if="scanWarnings.length" ref="recoveryBanner" class="sv-feedback sv-error" role="alert">
+      <div v-if="scanStatus.warnings.length" ref="recoveryBanner" class="sv-feedback sv-error" role="alert">
         <div>{{ $t('sessionViewer.recoveryPending') }}</div>
         <ul>
-          <li v-for="warning in scanWarnings" :key="warning">{{ warning }}</li>
+          <li v-for="warning in scanStatus.warnings" :key="warning">{{ warning }}</li>
         </ul>
       </div>
-      <div v-if="orphanHubs.length" ref="orphanHubsBanner" class="sv-feedback sv-notice">
-        <div v-for="hub in orphanHubs" :key="hub.pid" class="sv-feedback-row">
+      <div v-if="scanStatus.orphanHubs.length" ref="orphanHubsBanner" class="sv-feedback sv-notice">
+        <div v-for="hub in scanStatus.orphanHubs" :key="hub.pid" class="sv-feedback-row">
           <span role="status">{{ $t('sessionViewer.orphanHubFound', { pid: hub.pid }) }}</span>
-          <button v-if="orphanHubStopSupported" class="sv-btn" :disabled="actionsBusy" @click="stopOrphanHub(hub)">
+          <button v-if="scanStatus.orphanHubStopSupported" class="page-btn" :disabled="actionsBusy" @click="stopOrphanHub(hub)">
             {{ $t('sessionViewer.stopOrphanHub') }}
           </button>
         </div>
-        <div v-if="!orphanHubStopSupported" class="sv-feedback-row" role="status">
+        <div v-if="!scanStatus.orphanHubStopSupported" class="sv-feedback-row" role="status">
           {{ $t('sessionViewer.orphanHubStopUnavailable') }}
         </div>
       </div>
-      <div v-if="ccSwitchVerificationPending" ref="ccSwitchBanner" class="sv-feedback sv-notice" role="status">
+      <div v-if="scanStatus.ccSwitchVerificationPending" ref="ccSwitchBanner" class="sv-feedback sv-notice" role="status">
         {{ $t('sessionViewer.ccSwitchVerificationPending') }}
       </div>
-      <div v-if="cockpitCleanupPending" class="sv-feedback sv-notice" role="status">
+      <div v-if="scanStatus.cockpitCleanupPending" class="sv-feedback sv-notice" role="status">
         {{ $t('sessionViewer.cockpitCleanupPending') }}
       </div>
-      <div v-if="usageMonitorCleanupPending" ref="usageMonitorBanner" class="sv-feedback sv-notice" role="status">
+      <div v-if="scanStatus.usageMonitorCleanupPending" ref="usageMonitorBanner" class="sv-feedback sv-notice" role="status">
         {{ isMac ? $t('sessionViewer.usageMonitorCleanupPendingMac') : $t('sessionViewer.usageMonitorCleanupPending') }}
       </div>
     </div>
@@ -199,12 +196,19 @@
           <template v-if="externalSource && !scanError && !sessions.some(row => row.providerId === externalSource)">
             {{ $t('sessionViewer.emptySource', { name: sourceLabel(externalSource) }) }}
           </template>
-          <template v-else-if="!scanError || sessions.length">
-            {{ $t(sessions.length ? 'sessionViewer.noMatches' : 'sessionViewer.noSessions') }}
+          <template v-else-if="!scanError && onlyHiddenRecords">
+            {{ $t('sessionViewer.hiddenRecords') }}
+          </template>
+          <template v-else-if="!scanError || conversations.length">
+            {{ $t(conversations.length || searchQuery ? 'sessionViewer.noMatches' : 'sessionViewer.noSessions') }}
           </template>
         </div>
         <div v-else class="sv-list">
-          <section v-for="group in groupedSessions" :key="group.key" class="sv-group" :aria-labelledby="'sv-group-' + group.key">
+          <section
+            v-for="group in groupedSessions" :key="group.key"
+            v-memo="[group, locale, selectedKey, checkedRows, currentFamilyOpen, actionsBusy, deletionPending, Math.floor(Date.now() / 60000)]"
+            class="sv-group" :aria-labelledby="'sv-group-' + group.key"
+          >
             <h3 :id="'sv-group-' + group.key" class="sv-group-label">
               {{ $t('sessionViewer.groups.' + group.key) }}
               <span class="sv-group-count">{{ group.items.length }}</span>
@@ -223,7 +227,7 @@
                   <button
                     class="sv-item-open"
                     :aria-current="selectedKey === sessionKey(family.root) ? 'true' : undefined"
-                    :title="family.root.sourcePath"
+                    :title="recordPath(family.root)"
                     :disabled="deletionPending"
                     @click="openSessionRow(family.root)"
                   >
@@ -239,6 +243,7 @@
                       >
                         {{ $t('sessionViewer.providersShort.' + family.root.origin) }}
                       </span>
+                      <span v-if="family.root.titleOnlyPath">{{ $t('sessionViewer.titleOnly') }}</span>
                       <span v-if="family.root.indexOnly" class="sv-index-only">{{ indexLabel(family.root) }}</span>
                       <span v-if="family.root.forkParentId" class="sv-agent-tag sv-tone-3" :title="$t('sessionViewer.forkHint')">
                         {{ $t('sessionViewer.fork') }}
@@ -327,7 +332,7 @@
               </span>
               <button
                 v-if="batchProgress.current < batchProgress.total"
-                class="sv-btn"
+                class="page-btn"
                 :disabled="batchProgress.canceled"
                 @click="batchProgress.canceled = true"
               >
@@ -335,25 +340,15 @@
               </button>
             </template>
             <template v-else>
-              <span class="sv-batch-count">{{ $t('sessionViewer.selectedCount', { count: checkedCount }) }}</span>
-              <SessionExportMenu
-                batch
-                :disabled="actionsBusy"
-                :directory="exportDirectory"
-                :index-only="!canBatchExport"
-                @choose="batchExport"
+              <span class="sv-batch-count">
+                {{ $t('sessionViewer.selectedCount', { count: checkedCount }) }}
+                <template v-if="!deletableRows.length"> · {{ $t('sessionViewer.readOnly') }}</template>
+              </span>
+              <SessionActions
+                batch :disabled="actionsBusy" :directory="exportDirectory" :deleting="isDeleting"
+                :can-export="canBatchExport" :can-delete="deletableRows.length > 0"
+                @choose="batchExport" @delete="batchDelete"
               />
-              <button
-                v-if="deletableRows.length"
-                class="sv-danger-btn solid"
-                :disabled="actionsBusy"
-                :title="$t('sessionViewer.batchDelete')"
-                :aria-label="$t('sessionViewer.batchDelete')"
-                @click="batchDelete"
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.06.8.72 1.4 1.5 1.4h3.3c.78 0 1.44-.6 1.5-1.4l.6-8.6" /></svg>
-                <span class="layout-detail">{{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteShort') }}</span>
-              </button>
             </template>
           </div>
         </Transition>
@@ -405,24 +400,12 @@
             <div class="sv-msg-title-row">
               <h2 class="sv-msg-session-title">{{ sessionName(selectedSession) }}</h2>
               <div class="sv-session-actions">
-                <SessionExportMenu
-                  v-if="!selectedSession.indexOnly"
-                  :disabled="actionsBusy"
-                  :no-messages="!messages.length"
-                  :directory="exportDirectory"
-                  :exporting="isExporting && exportKey === selectedKey"
-                  @choose="exportSession"
+                <SessionActions
+                  :disabled="actionsBusy" :directory="exportDirectory" :deleting="isDeleting"
+                  :can-export="hasSessionData(selectedSession)" :can-delete="canDelete(selectedSession)"
+                  :no-messages="!messages.length" :exporting="isExporting && exportKey === selectedKey"
+                  @choose="exportSession" @delete="deleteSelectedSession"
                 />
-                <button
-                  v-if="canDelete(selectedSession)"
-                  class="sv-danger-btn"
-                  :title="$t('sessionViewer.deleteSession')"
-                  :disabled="actionsBusy"
-                  @click="deleteSelectedSession"
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6c.06.8.72 1.4 1.5 1.4h3.3c.78 0 1.44-.6 1.5-1.4l.6-8.6" /></svg>
-                  <span class="layout-detail">{{ $t(isDeleting ? 'sessionViewer.deleting' : 'sessionViewer.deleteSession') }}</span>
-                </button>
               </div>
             </div>
             <div v-if="exportKey === selectedKey && exportPath" class="sv-export-result" role="status">
@@ -438,8 +421,6 @@
               >
                 {{ $t('sessionViewer.providersShort.' + selectedSession.origin) }}
               </span>
-              <span v-if="!canDelete(selectedSession)" class="sv-index-only">{{ $t('sessionViewer.readOnly') }}</span>
-              <span v-if="selectedSession.indexOnly" class="sv-index-only">{{ indexLabel(selectedSession) }}</span>
               <button
                 v-if="selectedSession.projectDir"
                 class="sv-path-chip"
@@ -489,18 +470,10 @@
             </div>
             <div class="sv-msg-ids">
               <span class="sv-session-id">{{ $t('sessionViewer.sessionId', { id: selectedSession.sessionId }) }}</span>
-              <span class="sv-source-path" :title="selectedSession.sourcePath">
-                {{ $t('sessionViewer.sourcePath', { path: selectedSession.sourcePath }) }}
+              <span class="sv-source-path" :title="recordPath(selectedSession)">
+                {{ $t('sessionViewer.sourcePath', { path: recordPath(selectedSession) }) }}
               </span>
-              <button
-                v-if="!selectedSession.indexOnly"
-                class="sv-icon-btn"
-                :title="$t('sessionViewer.revealFile')"
-                :aria-label="$t('sessionViewer.revealFile')"
-                @click="reveal(selectedSession.sourcePath)"
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.75h3.75V6.5M13.25 2.75 8 8M11.75 9.5v2.75c0 .55-.45 1-1 1h-7c-.55 0-1-.45-1-1v-7c0-.55.45-1 1-1H6.5" /></svg>
-              </button>
+              <RevealFileButton v-if="!selectedSession.indexOnly" compact :path="recordPath(selectedSession)" />
             </div>
           </div>
           <div v-if="isLoadingMessages" class="sv-empty-msg" role="status">
@@ -511,8 +484,9 @@
             {{ $t('sessionViewer.loadFailed', { error: messageError }) }}
           </div>
           <div v-else-if="!messages.length" class="sv-empty-msg" role="status">
-            {{ $t(selectedSession.indexOnly ? 'sessionViewer.indexOnlyHint' : 'sessionViewer.noMessages') }}
-            <button v-if="completeCopy" class="sv-btn" :disabled="deletionPending" @click="openSessionRow(completeCopy)">
+            <template v-if="selectedSession.titleOnlyPath">{{ $t('sessionViewer.titleOnlyHint') }}</template>
+            <template v-else>{{ $t(selectedSession.indexOnly ? 'sessionViewer.indexOnlyHint' : 'sessionViewer.noMessages') }}</template>
+            <button v-if="completeCopy" class="page-btn" :disabled="deletionPending" @click="openSessionRow(completeCopy)">
               {{ $t('sessionViewer.openCompleteCopy') }}
             </button>
           </div>
@@ -525,20 +499,24 @@
         </template>
       </div>
     </div>
-  </section>
+  </AppPage>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, triggerRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, triggerRef, watch, type Directive } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { ExternalApp, SessionSource, SessionTarget } from '../navigation';
-import { ask } from '@tauri-apps/plugin-dialog';
+import { useConfirm } from '../useConfirm';
 import { useI18n } from 'vue-i18n';
-import SessionMessages from './SessionMessages.vue';
-import SessionExportMenu from './SessionExportMenu.vue';
-import { agentTone, buildSessionTree, type Family } from '../sessionTree';
+import RevealFileButton from './RevealFileButton.vue';
+import AppPage from './AppPage.vue';
+import SessionMessages, { type SessionMessage } from './SessionMessages.vue';
+import SessionActions, { type ExportAction, type ExportDirectory } from './SessionActions.vue';
+import { agentTone, buildSessionTree, type Family, type TreeRow } from '../sessionTree';
+import { isMac, reveal } from '../platform';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const confirmAction = useConfirm();
 const props = defineProps<{ active: boolean }>();
 
 interface Subagent {
@@ -548,30 +526,15 @@ interface Subagent {
   withParent: boolean;
 }
 
-/**
- * Metadata for a local session before its messages are loaded
- */
-interface SessionMeta {
+interface SessionMeta extends TreeRow {
   providerId: 'antigravity' | 'agy' | ExternalApp;
   origin: Provider | 'unknown';
-  forkParentId: string | null;
   subagent: Subagent | null;
-  sessionId: string;
   title: string | null;
   summary: string | null;
   projectDir: string | null;
-  lastActiveAt: number | null;
-  sourcePath: string;
-  indexOnly: boolean;
-}
-
-/**
- * Message in a local session
- */
-interface SessionMessage {
-  role: string;
-  content: string;
-  ts: number | null;
+  titleOnlyPath?: string;
+  magpieBackground?: boolean;
 }
 
 interface DeleteResult {
@@ -596,6 +559,13 @@ const cleanupItems = [
 ] as const;
 type CleanOptions = Record<typeof cleanupItems[number]['key'], boolean>;
 
+interface ScanStatus extends RecoveryStatus {
+  externalApps: ExternalApp[];
+  magpieStoreAvailable: boolean;
+  orphanHubs: OrphanHub[];
+  orphanHubStopSupported: boolean;
+}
+
 interface OrphanHub {
   pid: number;
   startedAtMicros: number;
@@ -605,7 +575,8 @@ interface OrphanHub {
 type StopHubOutcome = 'stopped' | 'changed' | 'connected' | 'unverified' | 'stillRunning' | 'unavailable';
 
 const CLEAN_OPTIONS_KEY = 'anti-power-clean-options';
-const HIDE_INDEX_ONLY_KEY = 'anti-power-hide-index-only';
+// Keep the previous checkbox preference when extending its scope
+const HIDE_AUXILIARY_KEY = 'anti-power-hide-index-only';
 
 function loadCleanOptions(): CleanOptions {
   const options: CleanOptions = { appCache: false, usageMonitor: false, ccSwitch: false, cockpit: false };
@@ -663,7 +634,7 @@ function closeMenu(restoreFocus = false) {
   if (restoreFocus) menuButton.value?.focus();
 }
 const activeOptionCount = computed(() =>
-  [hideIndexOnly.value, ...Object.values(cleanOptions.value)].filter(Boolean).length);
+  [hideAuxiliary.value, ...Object.values(cleanOptions.value)].filter(Boolean).length);
 function closeMenuOutside(event: PointerEvent) {
   if (menuOpen.value && !menuRoot.value?.contains(event.target as Node)) menuOpen.value = false;
 }
@@ -673,48 +644,41 @@ function closeMenuOnEscape(event: KeyboardEvent) {
   closeMenu(menuRoot.value?.contains(event.target as Node));
 }
 
-async function reveal(path: string) {
-  try {
-    const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-    await revealItemInDir(path);
-  } catch {
-    // The path may no longer exist
-  }
-}
-
 // Scans replace the snapshot, and the tree uses row identity for navigation
 const sessions = shallowRef<SessionMeta[]>([]);
 const selectedSession = shallowRef<SessionMeta | null>(null);
 const checkedSessions = shallowRef(new Set<string>());
-const messages = ref<SessionMessage[]>([]);
+const messages = shallowRef<SessionMessage[]>([]);
 const filterOrigin = ref('');
-const externalApps = ref<ExternalApp[]>([]);
-const externalSource = computed(() => externalApps.value.find(id => id === filterOrigin.value));
-const externalSources = computed(() => externalApps.value.map(id => ({
-  id, count: sessions.value.filter(row => row.providerId === id).length,
+const scanStatus = ref<ScanStatus>({
+  externalApps: [], magpieStoreAvailable: false, orphanHubs: [], orphanHubStopSupported: false,
+  warnings: [], ccSwitchVerificationPending: false, usageMonitorCleanupPending: false, cockpitCleanupPending: false,
+});
+const externalSource = computed(() => scanStatus.value.externalApps.find(id => id === filterOrigin.value));
+const hideAuxiliary = ref(localStorage.getItem(HIDE_AUXILIARY_KEY) !== 'false');
+function hasSessionData(row: SessionMeta) {
+  return !row.indexOnly && !row.titleOnlyPath;
+}
+function isConversation(row: SessionMeta) {
+  return hasSessionData(row) && !row.magpieBackground;
+}
+const conversations = computed(() => hideAuxiliary.value ? sessions.value.filter(isConversation) : sessions.value);
+const externalSources = computed(() => scanStatus.value.externalApps.map(id => ({
+  id, count: conversations.value.filter(row => row.providerId === id).length,
 })));
-const sessionCount = computed(() => sessions.value.length);
+const sessionCount = computed(() => conversations.value.length);
 const searchQuery = ref('');
 const searchInput = ref<HTMLInputElement | null>(null);
 const linkedSession = ref<SessionTarget | null>(null);
-const hideIndexOnly = ref(localStorage.getItem(HIDE_INDEX_ONLY_KEY) === 'true');
 const isScanning = ref(false);
 const isStoppingHub = ref(false);
-const orphanHubs = ref<OrphanHub[]>([]);
-const orphanHubStopSupported = ref(false);
 const hubFeedback = ref<{ text: string; error: boolean } | null>(null);
 const isLoadingMessages = ref(false);
 const deletionPhase = ref<'confirming' | 'deleting' | null>(null);
 const deletionPending = computed(() => deletionPhase.value !== null);
 const isDeleting = computed(() => deletionPhase.value === 'deleting');
 const scanError = ref('');
-const scanWarnings = ref<string[]>([]);
-const magpieStoreAvailable = ref(false);
-const cockpitCleanupPending = ref(false);
 const magpieFeedback = ref<{ text: string; error: boolean } | null>(null);
-const ccSwitchVerificationPending = ref(false);
-const usageMonitorCleanupPending = ref(false);
-const isMac = navigator.platform.toLowerCase().includes('mac');
 const messageError = ref('');
 const isExporting = ref(false);
 interface BatchExportResult {
@@ -727,7 +691,6 @@ interface BatchExportResult {
 const batchProgress = ref<{ current: number; total: number; canceled: boolean } | null>(null);
 const batchResult = ref<BatchExportResult | null>(null);
 const folderError = ref('');
-interface ExportDirectory { path: string; custom: boolean }
 const exportDirectory = ref<ExportDirectory | null>(null);
 const choosingDirectory = ref(false);
 const exportKey = ref('');
@@ -736,14 +699,7 @@ const exportError = ref('');
 const confirmationError = ref('');
 const deleteResult = ref<DeleteResult | null>(null);
 const feedbackStack = ref<HTMLElement | null>(null);
-const batchBanner = ref<HTMLElement | null>(null);
-const folderBanner = ref<HTMLElement | null>(null);
-const confirmBanner = ref<HTMLElement | null>(null);
-const hubFeedbackBanner = ref<HTMLElement | null>(null);
 const orphanHubsBanner = ref<HTMLElement | null>(null);
-const magpieBanner = ref<HTMLElement | null>(null);
-const deleteBanner = ref<HTMLElement | null>(null);
-const scanErrorBanner = ref<HTMLElement | null>(null);
 const recoveryBanner = ref<HTMLElement | null>(null);
 const ccSwitchBanner = ref<HTMLElement | null>(null);
 const usageMonitorBanner = ref<HTMLElement | null>(null);
@@ -772,31 +728,21 @@ function showFeedback(banner: HTMLElement | null) {
   revealPendingBanner();
 }
 
-watch(() => props.active, async active => {
-  if (!active) {
-    closeMenu();
-    return;
-  }
-  await nextTick();
-  revealPendingBanner();
-});
-for (const [source, banner] of [
-  [batchResult, batchBanner],
-  [folderError, folderBanner],
-  [confirmationError, confirmBanner],
-  [hubFeedback, hubFeedbackBanner],
-  [magpieFeedback, magpieBanner],
-  [deleteResult, deleteBanner],
-  [scanError, scanErrorBanner],
-] as const) {
-  watch(source, value => { if (value) showFeedback(banner.value); }, { flush: 'post' });
-}
+watch(() => props.active, active => {
+  if (active) revealPendingBanner();
+  else closeMenu();
+}, { flush: 'post' });
+
+const vRevealResult: Directive<HTMLElement> = (element, { value, oldValue }) => {
+  if (value !== oldValue) showFeedback(element);
+};
+
 const cleanOptions = ref(loadCleanOptions());
 watch(cleanOptions, options => {
   localStorage.setItem(CLEAN_OPTIONS_KEY, JSON.stringify(options));
 }, { deep: true });
-watch(hideIndexOnly, hide => {
-  localStorage.setItem(HIDE_INDEX_ONLY_KEY, String(hide));
+watch(hideAuxiliary, hide => {
+  localStorage.setItem(HIDE_AUXILIARY_KEY, String(hide));
 });
 let detailRequest = 0;
 
@@ -810,7 +756,12 @@ function sessionKey(session: SessionMeta): string {
   return key;
 }
 
+function recordPath(session: SessionMeta) {
+  return session.titleOnlyPath || session.sourcePath;
+}
+
 function sessionName(session: SessionMeta): string {
+  if (session.magpieBackground && !session.title) return t('sessionViewer.modelProbe', { id: session.sessionId.slice(0, 8) });
   return session.title || session.sessionId.slice(0, 12);
 }
 
@@ -854,9 +805,9 @@ function indexLabel(session: SessionMeta): string {
 
 const selectedKey = computed(() => selectedSession.value ? sessionKey(selectedSession.value) : null);
 const completeCopy = computed(() => {
-  if (!selectedSession.value?.indexOnly) return null;
+  if (!selectedSession.value || hasSessionData(selectedSession.value)) return null;
   const id = selectedSession.value.sessionId.toLowerCase();
-  const copies = sessions.value.filter(row => !row.indexOnly && row.sessionId.toLowerCase() === id);
+  const copies = sessions.value.filter(row => hasSessionData(row) && row.sessionId.toLowerCase() === id);
   return copies.length === 1 ? copies[0] : null;
 });
 const checkedCount = computed(() => checkedSessions.value.size);
@@ -880,13 +831,11 @@ const searchedSessions = computed(() => {
   const target = linkedSession.value;
   if (target) return sessions.value.filter(row => matchesTarget(row, target));
   const query = searchQuery.value.trim().toLowerCase();
-  const hideIndexes = hideIndexOnly.value;
-  if (!query && !hideIndexes) return sessions.value;
-  const matchesId = query && sessions.value.some(session => session.sessionId.toLowerCase() === query);
-  return sessions.value.filter(session => {
-    if (matchesId) return session.sessionId.toLowerCase() === query;
-    if (hideIndexes && session.indexOnly) return false;
-    if (!query) return true;
+  if (!query) return conversations.value;
+  // Exact ID searches and deep links can still open hidden records
+  const exact = sessions.value.filter(session => session.sessionId.toLowerCase() === query);
+  if (exact.length) return exact;
+  return conversations.value.filter(session => {
     return [session.title, session.summary, session.projectDir, session.sessionId, session.subagent?.name]
       .some(value => value?.toLowerCase().includes(query));
   });
@@ -897,6 +846,12 @@ const filteredSessions = computed(() => {
   if (origin === 'subagents') return searchedSessions.value.filter(row => row.subagent);
   if (origin) return searchedSessions.value.filter(row => row.origin === origin);
   return searchedSessions.value;
+});
+
+const onlyHiddenRecords = computed(() => {
+  if (!hideAuxiliary.value || searching.value || linkedSession.value) return false;
+  const source = filterOrigin.value;
+  return sessions.value.some(row => !source || (source === 'subagents' ? row.subagent : row.origin === source));
 });
 
 const matchedSessions = computed(() => new Set(filteredSessions.value));
@@ -912,19 +867,17 @@ function canDelete(row: SessionMeta) {
   return row.providerId !== 'magpie' && (row.providerId !== 't3code' || row.indexOnly);
 }
 const deletableRows = computed(() => checkedRows.value.filter(canDelete));
-const canBatchExport = computed(() => checkedRows.value.some(row => !row.indexOnly));
+const canBatchExport = computed(() => checkedRows.value.some(hasSessionData));
 const searching = computed(() => Boolean(searchQuery.value.trim()));
+// Keep the same tree across keystrokes unless an exact match reveals hidden rows
 const treeRows = computed(() => {
   if (!searching.value) return filteredSessions.value;
-  if (!hideIndexOnly.value) return sessions.value;
-  // An exact ID match can still reveal an index-only row
-  return sessions.value.filter(row => !row.indexOnly || matchedSessions.value.has(row));
+  if (!hideAuxiliary.value || filteredSessions.value.every(isConversation)) return conversations.value;
+  return sessions.value.filter(row => isConversation(row) || matchedSessions.value.has(row));
 });
-const families = computed(() => {
-  const rows = treeRows.value;
-  const tree = rows.length === sessions.value.length ? sessionTree.value : buildSessionTree(rows);
-  return tree.families(matchedSessions.value);
-});
+const listTree = computed(() => treeRows.value.length === sessions.value.length
+  ? sessionTree.value : buildSessionTree(treeRows.value));
+const families = computed(() => listTree.value.families(matchedSessions.value));
 const listedByKey = computed(() => {
   const listed = new Map<string, SessionMeta>();
   for (const { root, members } of families.value) {
@@ -950,15 +903,16 @@ const groupedSessions = computed(() => {
   return groups.filter(group => group.items.length);
 });
 
-const familyOpen = ref(new Map<string, boolean>());
-const searchFamilyOpen = ref(new Map<string, boolean>());
+const familyOpen = shallowRef(new Map<string, boolean>());
+const searchFamilyOpen = shallowRef(new Map<string, boolean>());
 const currentFamilyOpen = computed(() => searching.value ? searchFamilyOpen.value : familyOpen.value);
-watch(searchQuery, () => searchFamilyOpen.value.clear(), { flush: 'sync' });
+watch(searchQuery, () => { searchFamilyOpen.value = new Map(); }, { flush: 'sync' });
 function isExpanded(family: Family<SessionMeta>): boolean {
   return currentFamilyOpen.value.get(sessionKey(family.root)) ?? searching.value;
 }
-function toggleFamily(family: Family<SessionMeta>) {
-  currentFamilyOpen.value.set(sessionKey(family.root), !isExpanded(family));
+function toggleFamily(family: Family<SessionMeta>, open = !isExpanded(family)) {
+  const state = searching.value ? searchFamilyOpen : familyOpen;
+  state.value = new Map(state.value).set(sessionKey(family.root), open);
 }
 function familyRowTime(family: Family<SessionMeta>) {
   return isExpanded(family) ? family.root.lastActiveAt : family.lastActiveAt;
@@ -973,12 +927,12 @@ function checkedMembers(family: Family<SessionMeta>): number {
 // Reveal a selected subagent inside its family
 watch([selectedKey, families], ([key]) => {
   const family = key && families.value.find(item => item.members.some(member => sessionKey(member.row) === key));
-  if (family) currentFamilyOpen.value.set(sessionKey(family.root), true);
+  if (family && !isExpanded(family)) toggleFamily(family, true);
 });
 
 const isAllChecked = computed(() => checkedCount.value > 0 && checkedRows.value.length === filteredSessions.value.length);
 
-watch([filterOrigin, searchQuery, hideIndexOnly, linkedSession], () => {
+watch([filterOrigin, searchQuery, hideAuxiliary, linkedSession], () => {
   checkedSessions.value = new Set();
   if (selectedKey.value && !listedByKey.value.has(selectedKey.value)) {
     void selectSession(null);
@@ -1016,6 +970,9 @@ function showSource(source: SessionSource) {
 function scanPendingSession() {
   if (linkNeedsScan && !actionsBusy.value) void scanSessions();
 }
+
+// A link received during another operation needs a fresh scan once it finishes
+watch(actionsBusy, scanPendingSession, { flush: 'sync' });
 
 function openSession(target: SessionTarget) {
   pendingSession = { ...target };
@@ -1059,23 +1016,20 @@ async function refreshSessions() {
   hubFeedback.value = null;
   magpieFeedback.value = null;
   deleteResult.value = null;
-  const previousWarnings = scanWarnings.value;
-  const previousHubs = orphanHubs.value;
-  const ccSwitchWasPending = ccSwitchVerificationPending.value;
-  const usageMonitorWasPending = usageMonitorCleanupPending.value;
+  const previous = scanStatus.value;
   await scanSessions({ sweepUsageMonitor: cleanOptions.value.usageMonitor });
   if (scanError.value) return;
   await nextTick();
-  if (scanWarnings.value.some(warning => !previousWarnings.includes(warning))) {
+  const current = scanStatus.value;
+  if (current.warnings.some(warning => !previous.warnings.includes(warning))) {
     showFeedback(recoveryBanner.value);
-  } else if (orphanHubs.value.some(hub => !previousHubs.some(previous =>
-    previous.pid === hub.pid && previous.generation === hub.generation
-      && previous.startedAtMicros === hub.startedAtMicros,
+  } else if (current.orphanHubs.some(hub => !previous.orphanHubs.some(old =>
+    old.pid === hub.pid && old.generation === hub.generation && old.startedAtMicros === hub.startedAtMicros,
   ))) {
     showFeedback(orphanHubsBanner.value);
-  } else if (!ccSwitchWasPending && ccSwitchVerificationPending.value) {
+  } else if (!previous.ccSwitchVerificationPending && current.ccSwitchVerificationPending) {
     showFeedback(ccSwitchBanner.value);
-  } else if (!usageMonitorWasPending && usageMonitorCleanupPending.value) {
+  } else if (!previous.usageMonitorCleanupPending && current.usageMonitorCleanupPending) {
     showFeedback(usageMonitorBanner.value);
   }
 }
@@ -1089,35 +1043,22 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
   void refreshVersions();
   scanError.value = '';
   try {
-    const result = await invoke<RecoveryStatus & {
-      sessions: SessionMeta[];
-      externalApps: ExternalApp[];
-      magpieStoreAvailable: boolean;
-      orphanHubs: OrphanHub[];
-      orphanHubStopSupported: boolean;
-    }>('scan_sessions', { sweepUsageMonitor });
+    const { sessions: rows, ...status } = await invoke<ScanStatus & { sessions: SessionMeta[] }>('scan_sessions', { sweepUsageMonitor });
     if (disposed) return;
-    externalApps.value = result.externalApps;
-    magpieStoreAvailable.value = result.magpieStoreAvailable;
+    scanStatus.value = status;
     // Filter T3 Code and Magpie by store regardless of the recorded client
-    replaceSessions(result.sessions.map(row =>
+    replaceSessions(rows.map(row =>
       row.providerId === 'magpie' || row.providerId === 't3code' ? { ...row, origin: row.providerId } : row));
     if (!externalSource.value && !originOptions.value.some(option => option.value === filterOrigin.value)) {
       filterOrigin.value = '';
     }
-    cockpitCleanupPending.value = result.cockpitCleanupPending;
-    orphanHubs.value = result.orphanHubs;
-    orphanHubStopSupported.value = result.orphanHubStopSupported;
-    scanWarnings.value = result.warnings;
-    ccSwitchVerificationPending.value = result.ccSwitchVerificationPending;
-    usageMonitorCleanupPending.value = result.usageMonitorCleanupPending;
 
     if (target && target === pendingSession) {
       cancelPendingSession();
       searchQuery.value = target.id;
       linkedSession.value = target;
       const matches = searchedSessions.value;
-      const fullCopies = matches.filter(row => !row.indexOnly);
+      const fullCopies = matches.filter(hasSessionData);
       const candidates = fullCopies.length ? fullCopies : matches;
       const match = candidates.length === 1 ? candidates[0] : null;
       // A store link can match multiple indexes whose originating client differs from the store
@@ -1135,29 +1076,21 @@ async function scanSessions({ sweepUsageMonitor = false, clearInventoryOnError =
       replaceSessions([]);
       void selectSession(null);
     }
-    orphanHubs.value = [];
-    orphanHubStopSupported.value = false;
-    magpieStoreAvailable.value = false;
+    scanStatus.value.orphanHubs = [];
+    scanStatus.value.orphanHubStopSupported = false;
+    scanStatus.value.magpieStoreAvailable = false;
     scanError.value = errorMessage(error);
   } finally {
     isScanning.value = false;
-    // A link received during the scan may refer to a session outside its snapshot
-    scanPendingSession();
   }
 }
 
 async function stopOrphanHub(hub: OrphanHub) {
-  if (actionsBusy.value || !orphanHubStopSupported.value) return;
+  if (actionsBusy.value || !scanStatus.value.orphanHubStopSupported) return;
   isStoppingHub.value = true;
   hubFeedback.value = null;
   try {
-    const confirmed = await ask(t('sessionViewer.orphanHubConfirm', { pid: hub.pid }), {
-      title: t('sessionViewer.stopOrphanHub'),
-      kind: 'warning',
-      okLabel: t('sessionViewer.stopOrphanHub'),
-      cancelLabel: t('sessionViewer.cancel'),
-    });
-    if (!confirmed || disposed) return;
+    if (!await confirmAction(t('sessionViewer.orphanHubConfirm', { pid: hub.pid }), t('sessionViewer.stopOrphanHub'))) return;
     const outcome = await invoke<StopHubOutcome>('stop_orphan_hub', { hub });
     if (disposed) return;
     hubFeedback.value = {
@@ -1174,7 +1107,6 @@ async function stopOrphanHub(hub: OrphanHub) {
     await scanSessions();
   } finally {
     isStoppingHub.value = false;
-    scanPendingSession();
   }
 }
 
@@ -1188,8 +1120,8 @@ async function selectSession(session: SessionMeta | null) {
   selectedSession.value = session;
   messages.value = [];
   messageError.value = '';
-  isLoadingMessages.value = session !== null;
-  if (!session) return;
+  isLoadingMessages.value = !!session && !session.titleOnlyPath;
+  if (!session || session.titleOnlyPath) return;
 
   try {
     const loaded = await loadMessages(session);
@@ -1240,7 +1172,6 @@ async function chooseExportDirectory(restoreDefault: boolean) {
     if (!disposed) folderError.value = errorMessage(error);
   } finally {
     choosingDirectory.value = false;
-    scanPendingSession();
   }
 }
 
@@ -1251,11 +1182,11 @@ function saveSession(session: SessionMeta, format: 'md' | 'zip', transcript: Ses
     : invoke<string>('export_session_markdown', { title, markdown: transcriptMarkdown(session, title, transcript) });
 }
 
-async function exportSession(format: string) {
+async function exportSession(format: ExportAction) {
   const session = selectedSession.value;
-  if (!session || session.indexOnly || actionsBusy.value) return;
+  if (!session || !hasSessionData(session) || actionsBusy.value) return;
   if (format === 'folder' || format === 'downloads') return chooseExportDirectory(format === 'downloads');
-  if (format !== 'zip' && (format !== 'md' || !messages.value.length)) return;
+  if (format === 'md' && !messages.value.length) return;
   exportKey.value = sessionKey(session);
   isExporting.value = true;
   folderError.value = '';
@@ -1267,14 +1198,13 @@ async function exportSession(format: string) {
     exportError.value = t('sessionViewer.exportFailed', { error: errorMessage(error) });
   } finally {
     isExporting.value = false;
-    scanPendingSession();
   }
 }
 
-async function batchExport(format: string) {
+async function batchExport(format: ExportAction) {
   if (disposed || actionsBusy.value || !checkedCount.value) return;
   if (format === 'folder' || format === 'downloads') return chooseExportDirectory(format === 'downloads');
-  if ((format !== 'md' && format !== 'zip') || !canBatchExport.value) return;
+  if (!canBatchExport.value) return;
 
   // Snapshot the selection and load at most one transcript at a time
   const targets = checkedRows.value;
@@ -1291,9 +1221,9 @@ async function batchExport(format: string) {
       }
       batchProgress.value.current++;
       const issue = (reason: string) => result.issues.push({
-        name: sessionName(session), sourcePath: session.sourcePath, reason,
+        name: sessionName(session), sourcePath: recordPath(session), reason,
       });
-      if (session.indexOnly) {
+      if (!hasSessionData(session)) {
         issue(t('sessionViewer.exportIndexOnly'));
         continue;
       }
@@ -1315,46 +1245,24 @@ async function batchExport(format: string) {
     if (!disposed) batchResult.value = result;
   } finally {
     batchProgress.value = null;
-    scanPendingSession();
   }
 }
 
-/**
- * Format a timestamp with the viewer's localized relative time labels
- * @param ts - Unix timestamp in milliseconds
- * @returns Relative time text, or an empty string when absent
- */
 function formatRelativeTime(ts: number | null | undefined): string {
   if (!ts) return '';
-
-  const now = Date.now();
-  const diff = now - ts;
-  const minutes = Math.floor(diff / 60000);
-
+  const minutes = Math.floor((Date.now() - ts) / 60000);
   if (minutes < 1) return t('sessionViewer.timeAgo.justNow');
   if (minutes < 60) return t('sessionViewer.timeAgo.minutesAgo', { n: minutes });
-
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return t('sessionViewer.timeAgo.hoursAgo', { n: hours });
-
   const days = Math.floor(hours / 24);
   if (days < 7) return t('sessionViewer.timeAgo.daysAgo', { n: days });
-
-  const weeks = Math.floor(days / 7);
-  if (weeks < 5) return t('sessionViewer.timeAgo.weeksAgo', { n: weeks });
-
-  const months = Math.floor(days / 30);
-  return t('sessionViewer.timeAgo.monthsAgo', { n: months });
+  if (days < 35) return t('sessionViewer.timeAgo.weeksAgo', { n: Math.floor(days / 7) });
+  return t('sessionViewer.timeAgo.monthsAgo', { n: Math.floor(days / 30) });
 }
 
-/**
- * Handle both Windows and Unix path separators
- * @param p - Session file or directory path
- * @returns Final path component, or the original path if empty
- */
 function pathBasename(p: string): string {
-  const parts = p.replace(/\\/g, '/').split('/');
-  return parts[parts.length - 1] || p;
+  return p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1) || p;
 }
 
 function toggleCheck(key: string) {
@@ -1374,16 +1282,13 @@ function deleteSelectedSession() {
   const id = session.sessionId.toLowerCase();
   const hasOtherSources = sessions.value.some(other =>
     other.sessionId.toLowerCase() === id &&
-    other.sourcePath !== session.sourcePath && !other.indexOnly,
+    other.sourcePath !== session.sourcePath && hasSessionData(other),
   );
   const message = t('sessionViewer.deleteConfirmMessage', {
     name: sessionName(session),
     path: session.sourcePath,
   });
-  const scope = hasOtherSources
-    ? [message, t('sessionViewer.deleteOtherSources')].join('\n\n')
-    : message;
-  void deleteSessions([session], scope);
+  return deleteSessions([session], hasOtherSources ? message + '\n\n' + t('sessionViewer.deleteOtherSources') : message);
 }
 
 function batchDelete() {
@@ -1391,18 +1296,15 @@ function batchDelete() {
   if (!selected.length) return;
   const skipped = checkedRows.value.length - selected.length;
   const message = t('sessionViewer.batchDeleteConfirmMessage', { count: selected.length });
-  void deleteSessions(selected, skipped ? message + '\n\n' + t('sessionViewer.skipReadOnly', { count: skipped }) : message);
+  return deleteSessions(selected, skipped ? message + '\n\n' + t('sessionViewer.skipReadOnly', { count: skipped }) : message);
 }
 
 async function confirmDeletion(message: string): Promise<boolean> {
   try {
-    const confirmed = await ask(message, {
-      title: t('sessionViewer.deleteConfirmTitle'),
-      kind: 'warning',
-      okLabel: t('sessionViewer.confirmDelete'),
-      cancelLabel: t('sessionViewer.cancel'),
-    });
-    return confirmed && !disposed;
+    if (!await confirmAction(message, t('sessionViewer.deleteConfirmTitle'), t('sessionViewer.confirmDelete'))) return false;
+    deletionPhase.value = 'deleting';
+    deleteResult.value = null;
+    return true;
   } catch (error) {
     if (!disposed) confirmationError.value = errorMessage(error);
     return false;
@@ -1410,48 +1312,57 @@ async function confirmDeletion(message: string): Promise<boolean> {
 }
 
 function recordPendingCleanup(result: RecoveryStatus) {
-  ccSwitchVerificationPending.value ||= result.ccSwitchVerificationPending;
-  usageMonitorCleanupPending.value ||= result.usageMonitorCleanupPending;
-  cockpitCleanupPending.value ||= result.cockpitCleanupPending;
+  scanStatus.value.ccSwitchVerificationPending ||= result.ccSwitchVerificationPending;
+  scanStatus.value.usageMonitorCleanupPending ||= result.usageMonitorCleanupPending;
+  scanStatus.value.cockpitCleanupPending ||= result.cockpitCleanupPending;
 }
 
-async function cleanMagpieProbes() {
+async function runDeletion(action: () => Promise<void>) {
   if (actionsBusy.value) return;
   deletionPhase.value = 'confirming';
   confirmationError.value = '';
   magpieFeedback.value = null;
   try {
-    const preview = await invoke<{ store: string; ids: string[] } | null>('preview_magpie_probes');
-    if (disposed) return;
-    if (!preview?.ids.length) {
-      magpieFeedback.value = { text: t('sessionViewer.noMagpieProbes'), error: false };
-      return;
-    }
-    const { store, ids } = preview;
-    const message = t('sessionViewer.confirmMagpieProbes', { count: ids.length, store });
-    if (!await confirmDeletion(message)) return;
-
-    deletionPhase.value = 'deleting';
-    deleteResult.value = null;
-    const result = await invoke<RecoveryStatus>('delete_magpie_probes', { ids, store });
-    if (disposed) return;
-    recordPendingCleanup(result);
-    deleteResult.value = { deleted: ids.length, orphanIndexesDeleted: 0, failures: [], warnings: result.warnings };
-    await scanSessions();
-  } catch (error) {
-    if (!disposed) magpieFeedback.value = { text: t('sessionViewer.cleanMagpieFailed', { error: errorMessage(error) }), error: true };
+    await action();
   } finally {
+    if (isDeleting.value) {
+      const result = deleteResult.value;
+      await scanSessions({ clearInventoryOnError: !!(result?.deleted || result?.orphanIndexesDeleted) });
+    }
     deletionPhase.value = null;
-    scanPendingSession();
   }
 }
 
-async function deleteSessions(targets: SessionMeta[], message: string) {
-  if (actionsBusy.value) return;
-  deletionPhase.value = 'confirming';
-  confirmationError.value = '';
-  magpieFeedback.value = null;
-  try {
+function cleanMagpieProbes() {
+  return runDeletion(async () => {
+    const previews = await invoke<{ store: string; ids: string[] }[]>('preview_magpie_probes');
+    if (disposed) return;
+    if (!previews.length) {
+      magpieFeedback.value = { text: t('sessionViewer.noMagpieProbes'), error: false };
+      return;
+    }
+    const count = previews.reduce((sum, item) => sum + item.ids.length, 0);
+    const store = previews.map(item => `${item.store} (${item.ids.length})`).join('\n');
+    const message = t('sessionViewer.confirmMagpieProbes', { count, store });
+    if (!await confirmDeletion(message)) return;
+
+    let deleted = 0;
+    const warnings: string[] = [];
+    for (const { store, ids } of previews) {
+      const result = await invoke<RecoveryStatus>('delete_magpie_probes', { ids, store });
+      if (disposed) return;
+      recordPendingCleanup(result);
+      deleted += ids.length;
+      warnings.push(...result.warnings);
+      deleteResult.value = { deleted, orphanIndexesDeleted: 0, failures: [], warnings };
+    }
+  }).catch(error => {
+    if (!disposed) magpieFeedback.value = { text: t('sessionViewer.cleanMagpieFailed', { error: errorMessage(error) }), error: true };
+  });
+}
+
+function deleteSessions(targets: SessionMeta[], message: string) {
+  return runDeletion(async () => {
     const sessionsToDelete = targets.map(({ providerId, sourcePath, sessionId, indexOnly }) => ({
       providerId, sourcePath, sessionId, indexOnly,
     }));
@@ -1482,8 +1393,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
     ].filter(Boolean);
     if (!await confirmDeletion([message, ...extras].join('\n\n'))) return;
 
-    deletionPhase.value = 'deleting';
-    deleteResult.value = null;
     const deleted = new Set<string>();
     const failures: DeleteResult['failures'] = [];
     // The backend reports an error per selected session and warnings for extra index cleanups
@@ -1528,24 +1437,18 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
     if (selectedKey.value && deleted.has(selectedKey.value)) void selectSession(null);
 
     deleteResult.value = { deleted: deleted.size, orphanIndexesDeleted, failures, warnings };
-    await scanSessions({ clearInventoryOnError: deleted.size > 0 || orphanIndexesDeleted > 0 });
-  } catch (error) {
+  }).catch(error => {
     if (!disposed) confirmationError.value = errorMessage(error);
-  } finally {
-    deletionPhase.value = null;
-    scanPendingSession();
-  }
+  });
 }
 </script>
 
 <style scoped>
 .sv-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  --page-gap: 10px;
+  --page-button-padding: 14px;
+  --refresh-disabled: 0.5;
   flex: 1;
-  min-height: 0;
-  min-width: 0;
 }
 
 .sv-sr-only {
@@ -1557,15 +1460,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   white-space: nowrap;
 }
 
-.sv-panel svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  flex-shrink: 0;
-}
-
 .sv-panel button:disabled,
 .sv-panel input:disabled {
   opacity: 0.5;
@@ -1573,34 +1467,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 }
 
 /* Toolbar */
-.sv-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  flex-shrink: 0;
-}
-
-.sv-title {
-  font-size: 17px;
-  line-height: 32px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--ag-text-strong);
-}
-
-.sv-header-tools {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex: 0 1 auto;
-  min-width: 0;
-  margin-inline-start: auto;
-  gap: 8px;
-}
-
-.sv-header-tools > .sv-btn,
 .sv-menu {
   flex-shrink: 0;
 }
@@ -1670,38 +1536,32 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   color: var(--ag-text-tertiary);
 }
 
+.sv-tab-count, .sv-btn-count {
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.sv-btn-count { min-width: 17px; line-height: 17px; }
+
 .sv-tab-count {
   flex-shrink: 0;
   min-width: 18px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--ag-hover);
-  font-size: 10.5px;
-  font-weight: 600;
   line-height: 16px;
-  text-align: center;
+  background: var(--ag-hover);
   color: var(--ag-text-secondary);
 }
 
-.sv-tab.active .sv-tab-count {
+.sv-tab.active .sv-tab-count,
+.sv-btn-count {
   background: var(--ag-accent-solid);
   color: #fff;
 }
 
 .sv-menu {
   position: relative;
-}
-
-.sv-btn-count {
-  min-width: 17px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--ag-accent-solid);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 17px;
-  text-align: center;
-  color: #fff;
 }
 
 .sv-menu-panel {
@@ -1823,35 +1683,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 
 .sv-clear-search:hover { color: var(--ag-accent); background: var(--ag-accent-subtle); }
 
-.sv-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  background: var(--ag-surface);
-  box-shadow: var(--ag-shadow-card), inset 0 0 0 1px var(--ag-border);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ag-text-strong);
-  cursor: pointer;
-  transition: background var(--transition-fast);
-}
-
-.sv-btn svg {
-  width: 14px;
-  height: 14px;
-}
-
-.sv-btn:hover:not(:disabled) {
-  background: var(--ag-surface-2);
-}
-
-.spinning {
-  animation: spin 0.9s linear infinite;
-}
-
 /* Banners share one scroll area so they cannot squeeze out the sessions */
 .sv-feedback-stack {
   /* Banner offsets are measured from the stack */
@@ -1868,16 +1699,9 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   display: none;
 }
 
-.sv-feedback {
-  flex-shrink: 0;
-  padding: 9px 14px 9px 16px;
-  border-radius: var(--radius-md);
+.sv-success {
   background: var(--ag-success-subtle);
   box-shadow: inset 3px 0 0 var(--ag-success);
-  color: var(--ag-text-strong);
-  font-size: 12.5px;
-  overflow-wrap: anywhere;
-  animation: fadeIn 0.2s ease-out;
 }
 
 .sv-feedback ul {
@@ -1891,7 +1715,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   margin-top: 4px;
 }
 
-.sv-feedback:has(.sv-feedback-row > .sv-btn) {
+.sv-feedback:has(.sv-feedback-row > .page-btn) {
   padding-block: 6px;
 }
 
@@ -1907,7 +1731,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   min-width: 0;
 }
 
-.sv-feedback-row > .sv-btn {
+.sv-feedback-row > .page-btn {
   flex-shrink: 0;
   height: 26px;
   margin-inline-start: auto;
@@ -1918,16 +1742,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   margin-top: 6px;
 }
 
-.sv-notice {
-  background: var(--ag-bronze-subtle);
-  box-shadow: inset 3px 0 0 var(--ag-bronze);
-  color: var(--ag-text-secondary);
-}
-
-.sv-error {
-  background: var(--ag-error-subtle);
-  box-shadow: inset 3px 0 0 var(--ag-error);
-}
+.sv-notice { color: var(--ag-text-secondary); }
 
 /* Cards */
 .sv-body {
@@ -2060,11 +1875,8 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   background: var(--ag-hover);
 }
 
-.sv-item.checked {
-  background: var(--ag-accent-subtle);
-}
-
 /* Selected row accent bar */
+.sv-item.checked,
 .sv-item.active {
   background: var(--ag-accent-subtle);
 }
@@ -2154,9 +1966,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .sv-item-project svg {
@@ -2357,6 +2166,7 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
 .sv-provider-unknown { background: var(--ag-surface-2); color: var(--ag-text-secondary); }
 
 .sv-batch-bar {
+  --action-padding: 7px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2376,11 +2186,6 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   color: var(--ag-text-strong);
 }
 
-.sv-batch-bar .sv-export-btn,
-.sv-batch-bar .sv-danger-btn {
-  padding-inline: 7px;
-}
-
 .sv-slide-enter-active,
 .sv-slide-leave-active {
   transition: opacity var(--transition-fast), transform var(--transition-fast);
@@ -2392,75 +2197,12 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   transform: translateY(6px);
 }
 
-/* Buttons */
-.sv-export-btn,
-.sv-danger-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), padding var(--transition-normal);
-}
-
-.sv-danger-btn svg {
-  width: 13px;
-  height: 13px;
-}
-
-.sv-danger-btn {
-  box-shadow: inset 0 0 0 1px var(--ag-error-border);
-  color: var(--ag-error);
-}
-
-.sv-danger-btn:hover:not(:disabled) {
-  background: var(--ag-error-subtle);
-}
-
-.sv-danger-btn.solid {
-  background: var(--ag-error-solid);
-  box-shadow: none;
-  color: #fff;
-}
-
-.sv-danger-btn.solid:hover:not(:disabled) {
-  background: var(--ag-error-solid);
-  filter: brightness(1.1);
-}
-
-.sv-icon-btn {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  color: var(--ag-text-muted);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.sv-icon-btn svg {
-  width: 13px;
-  height: 13px;
-}
-
-.sv-icon-btn:hover {
-  background: var(--ag-hover);
-  color: var(--ag-text-strong);
-}
-
 /* Session detail */
 .sv-msg-pane {
   flex: 1;
 }
 
-.compact .sv-session-actions .sv-export-btn,
-.compact .sv-session-actions .sv-danger-btn { padding: 0 9px; }
+.compact .sv-session-actions { --action-padding: 9px; }
 
 .sv-empty-msg {
   flex: 1;
@@ -2541,7 +2283,9 @@ async function deleteSessions(targets: SessionMeta[], message: string) {
   height: 12px;
 }
 
-button.sv-crumb:hover:not(:disabled) {
+button.sv-crumb:hover:not(:disabled),
+.sv-agent-chip:hover:not(:disabled),
+.sv-path-chip:hover {
   background: var(--ag-accent-subtle);
   color: var(--ag-text-strong);
 }
@@ -2551,7 +2295,9 @@ button.sv-crumb:hover:not(:disabled) {
   color: var(--ag-text-muted);
 }
 
-.sv-crumb-name {
+.sv-crumb-name,
+.sv-agent-chip-name,
+.sv-item-project {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2616,17 +2362,6 @@ button.sv-crumb:hover:not(:disabled) {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.sv-agent-chip:hover:not(:disabled) {
-  background: var(--ag-accent-subtle);
-  color: var(--ag-text-strong);
-}
-
-.sv-agent-chip-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .sv-agent-chip-time {
   flex-shrink: 0;
   font-size: 10.5px;
@@ -2658,12 +2393,6 @@ button.sv-crumb:hover:not(:disabled) {
   align-items: center;
   gap: 8px;
   margin-inline-start: auto;
-}
-
-.sv-export-btn {
-  position: relative;
-  box-shadow: inset 0 0 0 1px var(--ag-border-hover);
-  color: var(--ag-accent);
 }
 
 .sv-export-result {
@@ -2710,11 +2439,6 @@ button.sv-crumb:hover:not(:disabled) {
   color: var(--ag-text-muted);
 }
 
-.sv-path-chip:hover {
-  background: var(--ag-accent-subtle);
-  color: var(--ag-text-strong);
-}
-
 .sv-msg-ids {
   display: flex;
   align-items: center;
@@ -2747,8 +2471,6 @@ button.sv-crumb:hover:not(:disabled) {
 .compact .sv-meta-item { font-size: 11px; }
 
 @media (max-width: 620px) {
-  .sv-header-tools { flex-wrap: wrap; }
-
   .sv-body {
     flex-direction: column;
     overflow-y: auto;

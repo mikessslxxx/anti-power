@@ -1,6 +1,6 @@
 //! Coordinate session deletion, index cleanup, and cleanup recovery
 
-use super::antigravity_scan::{history_owner, live_ids, mentions_any, open_db};
+use super::antigravity_scan::{embedded_ids, history_owner, live_ids, mentions_any, open_db};
 use super::antigravity_store::{
     checked_file, checked_path, is_t3_store, locate, valid_id, CLI, DESKTOP, INDEX_DB, MAGPIE,
     METADATA, T3, TOKEN_MONITOR_CACHE,
@@ -13,6 +13,7 @@ use super::magpie_probes;
 use super::sessions::{CleanOptions, DeleteReport, RecoveryStatus, SessionRef};
 use super::subagents::AgentMetadata;
 use super::usage_monitor::{self, CacheCleanup};
+use super::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,36 +38,20 @@ const CLI_INDEX: &str = "jetbox_summaries_proto.pb";
 pub(super) const RECENTS: &str = "cache/last_conversations.json";
 pub(super) const HISTORY: &str = "history.jsonl";
 const SIDECAR: &str = "sidecar_data";
-type Filter = fn(&[u8], &BTreeSet<String>) -> Result<Option<Vec<u8>>>;
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 // A failure that every session in the store would hit again
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
 struct StoreWide(String);
-
-impl std::fmt::Display for StoreWide {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for StoreWide {}
 
 pub(super) fn store_wide(error: impl ToString) -> Box<dyn std::error::Error> {
     Box::new(StoreWide(error.to_string()))
 }
 
 // All transactions are settled, but a temporary directory could not be removed
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
 struct PurgePending(String);
-
-impl std::fmt::Display for PurgePending {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for PurgePending {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Client {
@@ -87,7 +72,8 @@ enum Scope<'a> {
 
 pub(super) type ConfirmChange<'a> = dyn Fn(&Path, &BTreeSet<String>, bool) -> Result<()> + 'a;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("Additional nested sessions need confirmation")]
 struct NewChildren {
     extra: BTreeSet<String>,
     affected: BTreeSet<String>,
@@ -113,14 +99,6 @@ struct RemovedSessions {
     full_ids: BTreeSet<String>,
 }
 
-impl std::fmt::Display for NewChildren {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Additional nested sessions need confirmation")
-    }
-}
-
-impl std::error::Error for NewChildren {}
-
 #[derive(Clone, Copy)]
 struct ConfirmedTargets<'a> {
     rows: &'a [&'a str],
@@ -143,10 +121,10 @@ pub(super) fn delete_magpie_probes(
     {
         return Err("Invalid Magpie model probe selection".into());
     }
-    let root = magpie_probes::root(home)?.ok_or("Magpie session store no longer exists")?;
-    if root != confirmed_store {
-        return Err("Magpie session store changed since the deletion preview".into());
-    }
+    let root = super::antigravity_store::strict_roots(home, MAGPIE)?
+        .into_iter()
+        .find(|store| store == confirmed_store)
+        .ok_or("Magpie session store changed since the deletion preview")?;
     let targets: Vec<_> = ids.iter().map(String::as_str).collect();
     clean(
         &root,
@@ -949,13 +927,13 @@ fn store_lock_file(root: &Path) -> Result<File> {
 }
 
 // Keep a different store from staging files while its absence evidence is in use
-pub(super) fn store_read_lock(root: &Path) -> Result<File> {
+pub(super) fn store_read_lock(root: &Path) -> Result<StoreLock> {
     let file = match checked_file(root, LOCK)? {
         Some(path) => File::open(path)?,
         None => store_lock_file(root)?,
     };
     file.try_lock_shared()?;
-    Ok(file)
+    Ok(StoreLock(file))
 }
 
 // Avoid creating a lock file in stores that have never been cleaned
@@ -977,9 +955,9 @@ pub(super) fn read_store<T>(root: &Path, read: impl Fn() -> Result<T>) -> Result
     }
 }
 
-struct ExclusiveStoreLock(File);
+pub(super) struct StoreLock(File);
 
-impl Drop for ExclusiveStoreLock {
+impl Drop for StoreLock {
     fn drop(&mut self) {
         // A child starting concurrently can still hold a duplicate of the locked descriptor
         let _ = self.0.unlock();
@@ -990,7 +968,7 @@ pub(super) fn with_store_lock<T>(
     root: &Path,
     action: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
-    let lock = || -> Result<(PathBuf, ExclusiveStoreLock)> {
+    let lock = || -> Result<(PathBuf, StoreLock)> {
         if fs::symlink_metadata(root)?.file_type().is_symlink() {
             return Err("Cannot clean an Antigravity store through a symlink".into());
         }
@@ -998,7 +976,7 @@ pub(super) fn with_store_lock<T>(
         let lock = store_lock_file(&root)?;
         lock.try_lock()
             .map_err(|error| format!("Cannot lock session cleanup: {error}"))?;
-        Ok((root, ExclusiveStoreLock(lock)))
+        Ok((root, StoreLock(lock)))
     };
     let (root, _lock) = lock().map_err(store_wide)?;
     action(&root)
@@ -1129,35 +1107,27 @@ fn clean_locked(
     let archives = usage_monitor::migration_archives(root, &attachment_ids)?;
     let attachment_sources = usage_monitor::protect_moved_attachments(root, &archives, &files)?;
     let mut replacements = Vec::new();
-    if let Some(path) = checked_file(root, index)? {
+    for name in [index, RECENTS, METADATA, HISTORY] {
+        if name == HISTORY && (only_indexes || probes_only) {
+            // Keep prompts visible to the final eligibility check
+            continue;
+        }
+        let Some(path) = checked_file(root, name)? else {
+            continue;
+        };
         let original = fs::read(&path)?;
-        if let Some(filtered) = filtered_index(&original, &ids, index == DESKTOP_INDEX)? {
+        let filtered = match name {
+            RECENTS => filtered_recents(&original, &ids),
+            METADATA => filtered_metadata(&original, &ids),
+            HISTORY => filtered_history(&original, &ids),
+            _ => filtered_index(&original, &ids, index == DESKTOP_INDEX),
+        }?;
+        if let Some(filtered) = filtered {
             replacements.push(Replacement {
                 path,
                 original,
                 filtered,
             });
-        }
-    }
-    let caches: [(&str, Filter); 3] = [
-        (RECENTS, filtered_recents),
-        (METADATA, filtered_metadata),
-        (HISTORY, filtered_history),
-    ];
-    for (name, filter) in caches {
-        if name == HISTORY && (only_indexes || probes_only) {
-            // Keep prompts visible to the final eligibility check
-            continue;
-        }
-        if let Some(path) = checked_file(root, name)? {
-            let original = fs::read(&path)?;
-            if let Some(filtered) = filter(&original, &ids)? {
-                replacements.push(Replacement {
-                    path,
-                    original,
-                    filtered,
-                });
-            }
         }
     }
     // T3 index cleanup leaves plugin events and logs untouched
@@ -1578,6 +1548,15 @@ fn child_database_fork(root: &Path, child: &str, paths: &[PathBuf]) -> Result<bo
         .map_err(|e| format!("Cannot verify fork metadata at {}: {e}", path.display()).into())
 }
 
+pub(super) fn table_schema(conn: &Connection, table: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 fn remove_index_rows(conn: &Connection, ids: &BTreeSet<String>) -> Result<()> {
     // One statement per table, since the FTS table has no index on the ID
     let ids = serde_json::to_string(&folded_ids(ids))?;
@@ -1586,14 +1565,7 @@ fn remove_index_rows(conn: &Connection, ids: &BTreeSet<String>) -> Result<()> {
         "conversations_fts",
         "conversation_parents",
     ] {
-        let definition: Option<String> = conn
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
-                [table],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(definition) = definition {
+        if let Some(definition) = table_schema(conn, table)? {
             let removed = conn.execute(
                 &format!(
                     "DELETE FROM {table} WHERE lower(conversation_id) IN
@@ -1624,14 +1596,14 @@ fn compact(connection: Option<&Connection>) {
     }
 }
 
-fn lock_presence(root: &Path, ids: &BTreeSet<String>) -> Result<Vec<File>> {
+fn lock_presence(root: &Path, ids: &BTreeSet<String>) -> Result<Vec<StoreLock>> {
     let mut locks = Vec::new();
     for id in ids {
         if let Some(path) = checked_file(root, &format!("presence/{id}.lock"))? {
             let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
             file.try_lock()
                 .map_err(|error| format!("Cannot lock conversation {id}: {error}"))?;
-            locks.push(file);
+            locks.push(StoreLock(file));
         }
     }
     Ok(locks)
@@ -1681,7 +1653,8 @@ fn conversation_db_artifacts(id: &str) -> [String; 4] {
 pub(super) fn require_matching_artifact_spelling(
     root: &Path,
     ids: &BTreeSet<String>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
+    let mut present = BTreeSet::new();
     let mut selected = BTreeMap::<String, Option<&str>>::new();
     for id in ids {
         selected
@@ -1704,6 +1677,7 @@ pub(super) fn require_matching_artifact_spelling(
                 continue;
             };
             if *expected == Some(id) {
+                present.insert(id.to_owned());
                 continue;
             }
             // A canonical cleanup path can resolve a .DB, .PB or other case variant
@@ -1726,7 +1700,7 @@ pub(super) fn require_matching_artifact_spelling(
             }
         }
     }
-    Ok(())
+    Ok(present)
 }
 
 pub(super) fn selected_spellings<'a>(
@@ -1890,9 +1864,9 @@ fn sidecar_changes(
                             continue;
                         }
                         SidecarFile::UsageCache => continue,
-                        SidecarFile::Log => {
-                            filter_lines(&original, |line| log_mentions(line, &ids))
-                        }
+                        SidecarFile::Log => filter_lines(&original, |line| {
+                            embedded_ids(line).any(|id| ids.contains(&id))
+                        }),
                     };
                     if let Some(filtered) = filtered {
                         replacements.push(Replacement {
@@ -1922,17 +1896,6 @@ fn event_conversation(bytes: &[u8]) -> Option<String> {
     metadata["rootConversationId"]
         .as_str()
         .map(str::to_ascii_lowercase)
-}
-
-// Scan each log line once for embedded UUIDs, regardless of the batch size
-fn log_mentions(line: &[u8], ids: &BTreeSet<String>) -> bool {
-    line.windows(36).any(|part| {
-        part[8] == b'-'
-            && part[13] == b'-'
-            && part[18] == b'-'
-            && part[23] == b'-'
-            && std::str::from_utf8(part).is_ok_and(|id| ids.contains(&id.to_ascii_lowercase()))
-    })
 }
 
 // Filter summary entries while preserving unrelated protobuf fields byte for byte
@@ -3060,16 +3023,9 @@ impl Stage {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("Restored WAL is missing at {0}")]
 struct MissingRestoredWal(PathBuf);
-
-impl std::fmt::Display for MissingRestoredWal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Restored WAL is missing at {}", self.0.display())
-    }
-}
-
-impl std::error::Error for MissingRestoredWal {}
 
 fn database_capture_exists(capture: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(capture) {
@@ -3142,8 +3098,9 @@ fn matches_database_restore(
 #[cfg(test)]
 mod tests {
     use super::super::antigravity_scan::store_index_ids;
-    use super::super::antigravity_store::APP_DATA;
+    use super::super::antigravity_store::{conversation_path, APP_DATA};
     use super::*;
+    use serde_json::{json, Value};
     use std::cell::Cell;
 
     const TARGET: &str = "00000000-0000-4000-8000-000000000001";
@@ -3231,6 +3188,23 @@ mod tests {
         .map(drop)
     }
 
+    fn on_check(n: usize, action: impl Fn() -> Result<()>) -> impl Fn() -> Result<()> {
+        let calls = Cell::new(0);
+        move || {
+            calls.set(calls.get() + 1);
+            if calls.get() == n {
+                action()?;
+            }
+            Ok(())
+        }
+    }
+
+    fn cleanup_error(root: &Path, index: &str, check: impl Fn() -> Result<()>) -> String {
+        clean_with_client_check(root, index, &[TARGET], CleanOptions::default(), check)
+            .unwrap_err()
+            .to_string()
+    }
+
     fn receipt_fixture(ids: BTreeSet<String>) -> Receipt {
         Receipt {
             local_done: false,
@@ -3287,11 +3261,10 @@ mod tests {
         )
     }
 
-    fn delete_with(
+    fn delete_selected(
         home: &Path,
         selected: &[SessionRef],
         options: CleanOptions,
-        scope: Scope<'_>,
         check_clients: impl Fn() -> Result<()>,
     ) -> (Vec<Option<String>>, BTreeSet<PathBuf>) {
         let stores = fixture_children(home, selected);
@@ -3299,7 +3272,7 @@ mod tests {
             home,
             selected,
             options,
-            scope,
+            Scope::Selected,
             &|_| check_clients(),
             &stores,
             &mut CascadeConsent::new(&|_, _, _| panic!("Unexpected change")),
@@ -3309,7 +3282,14 @@ mod tests {
 
     fn store() -> tempfile::TempDir {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+        populate_store(temp.path());
+        temp
+    }
+
+    fn populate_store(root: &Path) {
+        for folder in ["brain", "annotations", "conversations", "cache", "presence"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
         let conn = Connection::open(root.join(INDEX_DB)).unwrap();
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -3333,9 +3313,6 @@ mod tests {
                 [id, parent],
             )
             .unwrap();
-            for folder in ["brain", "annotations", "conversations", "cache", "presence"] {
-                fs::create_dir_all(root.join(folder)).unwrap();
-            }
             fs::create_dir(root.join("brain").join(id)).unwrap();
             fs::write(
                 root.join("brain").join(id).join("transcript.jsonl"),
@@ -3364,7 +3341,7 @@ mod tests {
         }
         fs::write(
             root.join(METADATA),
-            serde_json::json!({"conversations": {
+            json!({"conversations": {
                 TARGET: {"summary": {"ID": TARGET, "Title": "Target"}, "is_internal": false},
                 FORK: {"summary": {"ID": FORK, "Title": "Fork"}, "is_internal": false},
             }})
@@ -3383,7 +3360,10 @@ mod tests {
         .unwrap();
         fs::write(root.join("user_settings.pb"), b"untouched").unwrap();
         fs::write(root.join(HISTORY), history(&[TARGET, FORK])).unwrap();
-        temp
+    }
+
+    fn read_json(path: impl AsRef<Path>) -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
 
     fn history(ids: &[&str]) -> String {
@@ -3421,15 +3401,9 @@ mod tests {
         clean(store.path(), DESKTOP_INDEX, &[NESTED]).unwrap();
         assert_rows(store.path(), &[TARGET, FORK]);
         for id in [TARGET, FORK] {
-            assert!(store
-                .path()
-                .join(format!("conversations/{id}.db"))
-                .is_file());
+            assert!(conversation_path(store.path(), id).is_file());
         }
-        assert!(!store
-            .path()
-            .join(format!("conversations/{NESTED}.db"))
-            .exists());
+        assert!(!conversation_path(store.path(), NESTED).exists());
     }
 
     #[test]
@@ -3451,20 +3425,10 @@ mod tests {
             fs::create_dir_all(&brain).unwrap();
             fs::write(brain.join("attachment.png"), b"attachment").unwrap();
         }
-        let sessions = [TARGET, FORK].map(|id| SessionRef {
-            provider_id: CLI.into(),
-            session_id: id.into(),
-            source_path: cli.join("conversations").join(format!("{id}.db")),
-            index_only: false,
-        });
+        let sessions = [TARGET, FORK].map(|id| SessionRef::in_store(&cli, CLI, id, false));
 
-        let (errors, cleaned) = delete_with(
-            home.path(),
-            &sessions,
-            CleanOptions::default(),
-            Scope::Selected,
-            || Ok(()),
-        );
+        let (errors, cleaned) =
+            delete_selected(home.path(), &sessions, CleanOptions::default(), || Ok(()));
         assert!(errors[0]
             .as_deref()
             .unwrap()
@@ -3499,37 +3463,26 @@ mod tests {
     fn rolls_back_cleanup_if_a_migration_archive_appears_before_commit() {
         let home = tempfile::tempdir().unwrap();
         let base = home.path().join(".gemini");
-        fs::create_dir(&base).unwrap();
         let desktop = base.join("antigravity");
-        fs::rename(store().keep(), &desktop).unwrap();
+        populate_store(&desktop);
         let brain = desktop.join("brain").join(TARGET);
         let archive = base.join(
             "antigravity-cli/sidecar_data/usage-monitor/panel/data/session-migration-backups/archived-sources/desktop",
         );
 
-        let error = clean_with_client_check(
-            &desktop,
-            DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || {
-                if !brain.exists() {
-                    fs::create_dir_all(&archive)?;
-                    fs::write(
-                        archive.join(format!("{TARGET}_2026-11-24T00-00-00-000Z.db")),
-                        b"snapshot",
-                    )?;
-                }
-                Ok(())
-            },
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("Usage Monitor archived session"));
+        let error = cleanup_error(&desktop, DESKTOP_INDEX, || {
+            if !brain.exists() {
+                fs::create_dir_all(&archive)?;
+                fs::write(
+                    archive.join(format!("{TARGET}_2026-11-24T00-00-00-000Z.db")),
+                    b"snapshot",
+                )?;
+            }
+            Ok(())
+        });
+        assert!(error.contains("Usage Monitor archived session"));
         assert!(brain.join("transcript.jsonl").is_file());
-        assert!(desktop
-            .join("conversations")
-            .join(format!("{TARGET}.db"))
-            .is_file());
+        assert!(conversation_path(&desktop, TARGET).is_file());
         assert_rows(&desktop, &[TARGET, FORK, NESTED]);
         assert!(recovery_dirs(&desktop).unwrap().is_empty());
     }
@@ -3538,9 +3491,8 @@ mod tests {
     fn deletes_a_session_whose_migration_failed_after_archiving() {
         let home = tempfile::tempdir().unwrap();
         let base = home.path().join(".gemini");
-        fs::create_dir(&base).unwrap();
         let desktop = base.join("antigravity");
-        fs::rename(store().keep(), &desktop).unwrap();
+        populate_store(&desktop);
         // The archive stays when the target write fails, but the source keeps its `.db`
         let archive = base.join(
             "antigravity/sidecar_data/usage-monitor/panel/data/session-migration-backups/archived-sources/desktop",
@@ -3554,10 +3506,7 @@ mod tests {
 
         clean(&desktop, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(!desktop.join("brain").join(TARGET).exists());
-        assert!(!desktop
-            .join("conversations")
-            .join(format!("{TARGET}.db"))
-            .exists());
+        assert!(!conversation_path(&desktop, TARGET).exists());
     }
 
     #[test]
@@ -3584,17 +3533,10 @@ mod tests {
             fs::read(root.join(DESKTOP_INDEX)).unwrap(),
             [summary_entry(FORK, false), summary_entry(FORK, true)].concat(),
         );
+        assert_eq!(read_json(root.join(RECENTS)), json!({"/fork": FORK}),);
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(
-                &fs::read(root.join("cache/last_conversations.json")).unwrap(),
-            )
-            .unwrap(),
-            serde_json::json!({"/fork": FORK}),
-        );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(METADATA)).unwrap())
-                .unwrap(),
-            serde_json::json!({"conversations": {
+            read_json(root.join(METADATA)),
+            json!({"conversations": {
                 FORK: {"summary": {"ID": FORK, "Title": "Fork"}, "is_internal": false},
             }}),
         );
@@ -3623,23 +3565,12 @@ mod tests {
         let temp = store();
         let root = temp.path();
         let proto = fs::read(root.join(DESKTOP_INDEX)).unwrap();
-        let checks = Cell::new(0);
-        let error = clean_with_client_check(
+        let error = cleanup_error(
             root,
             DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 3 {
-                    Err("client restarted".into())
-                } else {
-                    Ok(())
-                }
-            },
-        )
-        .unwrap_err();
-        assert_eq!(error.to_string(), "client restarted");
+            on_check(3, || Err("client restarted".into())),
+        );
+        assert_eq!(error, "client restarted");
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert!(root.join("brain").join(TARGET).is_dir());
         assert!(root
@@ -3709,23 +3640,19 @@ mod tests {
             removed_proto
         );
 
-        let metadata = serde_json::json!({"conversations": {LOWER: {}, FORK: {"title": LOWER}}});
-        let recents = serde_json::json!({"/selected": LOWER, "/kept": FORK});
+        let metadata = json!({"conversations": {LOWER: {}, FORK: {"title": LOWER}}});
+        let recents = json!({"/selected": LOWER, "/kept": FORK});
         fs::write(root.join(METADATA), metadata.to_string()).unwrap();
         fs::write(root.join(RECENTS), recents.to_string()).unwrap();
         clean(root, DESKTOP_INDEX, &[UPPER]).unwrap();
 
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert_eq!(fs::read(root.join(DESKTOP_INDEX)).unwrap(), kept_proto);
-        let read_json = |name| {
-            serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(name)).unwrap())
-                .unwrap()
-        };
         assert_eq!(
-            read_json(METADATA),
-            serde_json::json!({"conversations": {FORK: {"title": LOWER}}})
+            read_json(root.join(METADATA)),
+            json!({"conversations": {FORK: {"title": LOWER}}})
         );
-        assert_eq!(read_json(RECENTS), serde_json::json!({"/kept": FORK}));
+        assert_eq!(read_json(root.join(RECENTS)), json!({"/kept": FORK}));
     }
 
     #[test]
@@ -3754,7 +3681,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("different ID spelling"));
-        assert!(root.join(format!("conversations/{UPPER}.db")).is_file());
+        assert!(conversation_path(root, UPPER).is_file());
         assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
     }
 
@@ -4125,7 +4052,7 @@ mod tests {
         let layout = |id: &str| format!("antigravity-multi-conversation-layout-v3-{id}");
         fs::write(
             &state,
-            serde_json::json!({layout(TARGET): "open", layout(FORK): "open"}).to_string(),
+            json!({layout(TARGET): "open", layout(FORK): "open"}).to_string(),
         )
         .unwrap();
         let db = sync_db(home);
@@ -4159,7 +4086,7 @@ mod tests {
         fs::create_dir_all(&cache).unwrap();
         let ledger = app.join("sidecar_data/anti-power-usage/panel/data/ledger.json");
         fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-        let saved = serde_json::json!({"version":1, "sessions":{
+        let saved = json!({"version":1, "sessions":{
             TARGET: {"store":"app", "title":"private", "buckets":[{"day":"2026-11-19","model":"m","client":"app","steps":1,"cost":1.0}]},
             FORK: {"store":"app","parentId":TARGET,"buckets":[]}
         }, "deleted":[]});
@@ -4185,7 +4112,7 @@ mod tests {
         assert!(!cli.join(SYNC_PENDING).exists());
         let text = fs::read_to_string(&ledger).unwrap();
         assert!(!text.contains(TARGET) && !text.contains("private"));
-        let final_ledger: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let final_ledger: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(final_ledger["deleted"][0]["steps"], 1);
     }
 
@@ -4201,7 +4128,7 @@ mod tests {
         fs::rename(&profile, &offline).unwrap();
         let ledger = app.join("sidecar_data/anti-power-usage/panel/data/ledger.json");
         fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-        let saved = serde_json::json!({"version":1, "sessions":{TARGET:{
+        let saved = json!({"version":1, "sessions":{TARGET:{
             "store":"app", "knownCopies":["app", "cc-switch:work"],
             "missingCopies":{"app":10,"cc-switch:work":null},
             "buckets":[{"day":"2026-11-19","model":"m","client":"app","steps":1}]
@@ -4209,18 +4136,17 @@ mod tests {
         fs::write(&ledger, saved.to_string()).unwrap();
         clean(&app, DESKTOP_INDEX, &[TARGET]).unwrap();
         assert!(replay_extras(home, &app, false).unwrap().is_empty());
-        let read =
-            || serde_json::from_slice::<serde_json::Value>(&fs::read(&ledger).unwrap()).unwrap();
+        let read = || read_json(&ledger);
         let saved = read();
         assert_eq!(
             saved["sessions"][TARGET]["knownCopies"],
-            serde_json::json!(["cc-switch:work"])
+            json!(["cc-switch:work"])
         );
         assert_eq!(
             saved["sessions"][TARGET]["missingCopies"],
-            serde_json::json!({"cc-switch:work":null})
+            json!({"cc-switch:work":null})
         );
-        assert_eq!(saved["deleted"], serde_json::json!([]));
+        assert_eq!(saved["deleted"], json!([]));
 
         fs::create_dir_all(&profile).unwrap();
         fs::write(profile.join(CLI_INDEX), summary_entry(TARGET, false)).unwrap();
@@ -4267,42 +4193,43 @@ mod tests {
         assert!(!cache.exists() && !receipts[0].exists());
     }
 
+    fn stage_index(root: &Path, filtered: Vec<u8>) -> (Stage, Replacement) {
+        let path = root.join(DESKTOP_INDEX);
+        let edit = Replacement {
+            original: fs::read(&path).unwrap(),
+            path,
+            filtered,
+        };
+        let edits = std::slice::from_ref(&edit);
+        let stage = Stage::prepare(root, Vec::new(), edits, false).unwrap();
+        stage.apply(root, edits).unwrap();
+        (stage, edit)
+    }
+
     #[test]
     fn recovery_preserves_files_written_after_the_interruption() {
         let temp = store();
         let root = temp.path();
-        let index = root.join(DESKTOP_INDEX);
-        let original = fs::read(&index).unwrap();
-        let replacements = [Replacement {
-            path: index.clone(),
-            original: original.clone(),
-            filtered: b"staged replacement".to_vec(),
-        }];
-        let stage = Stage::prepare(root, Vec::new(), &replacements, false).unwrap();
-        stage.apply(root, &replacements).unwrap();
+        let (stage, edit) = stage_index(root, b"staged replacement".to_vec());
+        let index = edit.path;
         fs::write(&index, b"newer data").unwrap();
 
         let error = recover_locked(root, None).unwrap_err();
         assert!(error.to_string().contains("Newer data exists"));
         assert_eq!(fs::read(&index).unwrap(), b"newer data");
-        assert_eq!(fs::read(stage.dir.join("saved-0")).unwrap(), original);
+        assert_eq!(fs::read(stage.saved_file(0)).unwrap(), edit.original);
     }
 
     #[test]
     fn recovery_preserves_a_new_index_with_identical_bytes_and_can_retry() {
         let temp = store();
         let root = temp.path();
-        let index = root.join(DESKTOP_INDEX);
-        let original = fs::read(&index).unwrap();
-        let filtered = summary_entry(FORK, false);
-        let replacements = [Replacement {
-            path: index.clone(),
-            original: original.clone(),
-            filtered: filtered.clone(),
-        }];
-        let stage = Stage::prepare(root, Vec::new(), &replacements, false).unwrap();
-        stage.apply(root, &replacements).unwrap();
-
+        let (stage, edit) = stage_index(root, summary_entry(FORK, false));
+        let Replacement {
+            path: index,
+            original,
+            filtered,
+        } = edit;
         let new_index = root.join("new-index");
         fs::write(&new_index, &filtered).unwrap();
         fs::rename(&new_index, &index).unwrap();
@@ -4442,23 +4369,16 @@ mod tests {
         let path = root.join(DESKTOP_INDEX);
         let mut updated = fs::read(&path).unwrap();
         updated.extend(summary_entry("00000000-0000-4000-8000-000000000004", false));
-        let checks = Cell::new(0);
-        let error = clean_with_client_check(
+        let error = cleanup_error(
             root,
             DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 2 {
-                    fs::write(&path, &updated)?;
-                }
+            on_check(2, || {
+                fs::write(&path, &updated)?;
                 Ok(())
-            },
-        )
-        .unwrap_err();
+            }),
+        );
 
-        assert!(error.to_string().contains("Session index changed"));
+        assert!(error.contains("Session index changed"));
         assert_eq!(fs::read(path).unwrap(), updated);
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert!(root.join("brain").join(TARGET).is_dir());
@@ -4473,22 +4393,15 @@ mod tests {
         fs::create_dir_all(event.parent().unwrap()).unwrap();
         fs::write(&event, sidecar_event(TARGET, "", 0)).unwrap();
         let updated = sidecar_event(FORK, "", 0);
-        let checks = Cell::new(0);
-        let error = clean_with_client_check(
+        let error = cleanup_error(
             root,
             DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 2 {
-                    fs::write(&event, &updated)?;
-                }
+            on_check(2, || {
+                fs::write(&event, &updated)?;
                 Ok(())
-            },
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("changed during cleanup"));
+            }),
+        );
+        assert!(error.contains("changed during cleanup"));
         assert_eq!(fs::read_to_string(event).unwrap(), updated);
         assert_rows(root, &[TARGET, FORK, NESTED]);
         assert!(root.join("brain").join(TARGET).is_dir());
@@ -4502,21 +4415,19 @@ mod tests {
         write_conversations(root, &[TARGET]);
         let index = summary_entry(TARGET, false);
         fs::write(root.join(CLI_INDEX), &index).unwrap();
-        let checks = Cell::new(0);
-        let error =
-            clean_with_client_check(root, CLI_INDEX, &[TARGET], CleanOptions::default(), || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 3 {
-                    let database = Connection::open(root.join(INDEX_DB))?;
-                    database.execute("CREATE TABLE concurrent_write (message TEXT)", [])?;
-                }
+        let error = cleanup_error(
+            root,
+            CLI_INDEX,
+            on_check(3, || {
+                let database = Connection::open(root.join(INDEX_DB))?;
+                database.execute("CREATE TABLE concurrent_write (message TEXT)", [])?;
                 Ok(())
-            })
-            .unwrap_err();
-        assert!(error.to_string().contains("Summary database appeared"));
+            }),
+        );
+        assert!(error.contains("Summary database appeared"));
         assert!(root.join(INDEX_DB).is_file());
         assert_eq!(fs::read(root.join(CLI_INDEX)).unwrap(), index);
-        assert!(root.join(format!("conversations/{TARGET}.db")).is_file());
+        assert!(conversation_path(root, TARGET).is_file());
         assert!(recovery_dirs(root).unwrap().is_empty());
     }
 
@@ -4581,27 +4492,20 @@ mod tests {
         let summary = root.join(INDEX_DB);
         let retired = root.join("retired-summary.db");
         let original_index = fs::read(root.join(DESKTOP_INDEX)).unwrap();
-        let checks = Cell::new(0);
-        let error = clean_with_client_check(
+        let error = cleanup_error(
             root,
             DESKTOP_INDEX,
-            &[TARGET],
-            CleanOptions::default(),
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 3 {
-                    rename_exclusive(&summary, &retired)?;
-                    fs::write(&summary, b"replacement summary database")?;
-                }
+            on_check(3, || {
+                rename_exclusive(&summary, &retired)?;
+                fs::write(&summary, b"replacement summary database")?;
                 Ok(())
-            },
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("Summary database changed"));
+            }),
+        );
+        assert!(error.contains("Summary database changed"));
         assert_eq!(fs::read(summary).unwrap(), b"replacement summary database");
         assert!(retired.is_file());
         assert_eq!(fs::read(root.join(DESKTOP_INDEX)).unwrap(), original_index);
-        assert!(root.join(format!("conversations/{TARGET}.db")).is_file());
+        assert!(conversation_path(root, TARGET).is_file());
         assert!(recovery_dirs(root).unwrap().is_empty());
     }
 
@@ -4615,8 +4519,8 @@ mod tests {
         fs::create_dir(&gemini).unwrap();
         let desktop = gemini.join("antigravity");
         let cli = gemini.join("antigravity-cli");
-        fs::rename(store().keep(), &desktop).unwrap();
-        fs::rename(store().keep(), &cli).unwrap();
+        populate_store(&desktop);
+        populate_store(&cli);
         let cli_proto: Vec<_> = [TARGET, FORK, NESTED]
             .into_iter()
             .flat_map(|id| summary_entry(id, false))
@@ -4644,25 +4548,18 @@ mod tests {
         let cli = home.join(".gemini/antigravity-cli");
         let profile = home.join(".cc-switch/agy/example/antigravity-cli");
         fs::create_dir_all(cli.join("conversations")).unwrap();
-        fs::create_dir_all(profile.parent().unwrap()).unwrap();
-        fs::rename(store().keep(), &app).unwrap();
-        fs::rename(store().keep(), &profile).unwrap();
+        populate_store(&app);
+        populate_store(&profile);
         fs::write(
             cli.join(CLI_INDEX),
             [summary_entry(TARGET, false), summary_entry(FORK, false)].concat(),
         )
         .unwrap();
-        let session = |root: &Path, provider: &str, id: &str, index_only| SessionRef {
-            provider_id: provider.into(),
-            session_id: id.into(),
-            source_path: root.join("conversations").join(format!("{id}.db")),
-            index_only,
-        };
-        let selected = [session(&app, DESKTOP, TARGET, false)];
+        let selected = [SessionRef::in_store(&app, DESKTOP, TARGET, false)];
         let matches = [
-            session(&cli, CLI, TARGET, true),
-            session(&profile, CLI, TARGET, true),
-            session(&cli, CLI, FORK, true),
+            SessionRef::in_store(&cli, CLI, TARGET, true),
+            SessionRef::in_store(&profile, CLI, TARGET, true),
+            SessionRef::in_store(&cli, CLI, FORK, true),
         ];
         fs::write(&matches[0].source_path, []).unwrap();
         fs::create_dir_all(cli.join("brain").join(TARGET).join("empty")).unwrap();
@@ -4711,7 +4608,7 @@ mod tests {
         let app = home.join(".gemini/antigravity");
         let cli = home.join(".gemini/antigravity-cli");
         fs::create_dir_all(&cli).unwrap();
-        fs::rename(store().keep(), &app).unwrap();
+        populate_store(&app);
         let conn = Connection::open(cli.join(INDEX_DB)).unwrap();
         conn.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, nesting_depth INTEGER)").unwrap();
         for (id, parent, depth) in [(TARGET, "", 0), (NESTED, TARGET, 1), (REMOTE, TARGET, 1)] {
@@ -4725,20 +4622,14 @@ mod tests {
 
         let cache = app.join("sidecar_data/usage-monitor/panel/data/trajectory_usage_cache.json");
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
-        let record = serde_json::json!({"appSource": "ide", "title": "private title", "steps": [{"turnPrompt": "private prompt"}]});
+        let record = json!({"appSource": "ide", "title": "private title", "steps": [{"turnPrompt": "private prompt"}]});
         fs::write(
             &cache,
-            serde_json::json!({TARGET: record, NESTED: record, REMOTE: record}).to_string(),
+            json!({TARGET: record, NESTED: record, REMOTE: record}).to_string(),
         )
         .unwrap();
-        let session = |root: &Path, provider: &str, index_only| SessionRef {
-            provider_id: provider.into(),
-            session_id: TARGET.into(),
-            source_path: root.join(format!("conversations/{TARGET}.db")),
-            index_only,
-        };
-        let selected = [session(&app, DESKTOP, false)];
-        let matching = session(&cli, CLI, true);
+        let selected = [SessionRef::in_store(&app, DESKTOP, TARGET, false)];
+        let matching = SessionRef::in_store(&cli, CLI, TARGET, true);
         let mut preview = DeletePreview::default();
         preview
             .selected_children
@@ -4784,7 +4675,7 @@ mod tests {
         );
         let warnings = replay_extras(home, &cli, false).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        let after: serde_json::Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        let after = read_json(cache);
         assert_eq!(after[REMOTE], record);
         for id in [TARGET, NESTED] {
             assert_ne!(after[id]["title"], record["title"]);
@@ -4798,9 +4689,23 @@ mod tests {
         let file = store_lock_file(temp.path()).unwrap();
         file.try_lock().unwrap();
         let inherited = file.try_clone().unwrap();
-        let guard = ExclusiveStoreLock(file);
+        let guard = StoreLock(file);
         assert!(with_store_lock(temp.path(), |_| Ok(())).is_err());
         drop(guard);
+        with_store_lock(temp.path(), |_| Ok(())).unwrap();
+        drop(inherited);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_releases_its_shared_lock_even_with_an_inherited_descriptor() {
+        let temp = tempfile::tempdir().unwrap();
+        let reader = store_read_lock(temp.path()).unwrap();
+        let inherited = reader.0.try_clone().unwrap();
+        let other = store_read_lock(temp.path()).unwrap();
+        drop(reader);
+        assert!(with_store_lock(temp.path(), |_| Ok(())).is_err());
+        drop(other);
         with_store_lock(temp.path(), |_| Ok(())).unwrap();
         drop(inherited);
     }
@@ -4809,9 +4714,8 @@ mod tests {
     fn selected_index_only_placeholder_can_gain_data_during_cleanup() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        fs::create_dir(home.join(".gemini")).unwrap();
         let root = home.join(".gemini/antigravity");
-        fs::rename(store().keep(), &root).unwrap();
+        populate_store(&root);
         for path in session_files(&root, &BTreeSet::from([FORK.to_owned()])).unwrap() {
             if path.is_dir() {
                 fs::remove_dir_all(path).unwrap();
@@ -4819,23 +4723,23 @@ mod tests {
                 fs::remove_file(path).unwrap();
             }
         }
-        let targets = [(TARGET, false), (FORK, true)].map(|(id, index_only)| SessionRef {
-            provider_id: DESKTOP.to_owned(),
-            source_path: root.join("conversations").join(format!("{id}.db")),
-            session_id: id.to_owned(),
-            index_only,
-        });
+        let targets = [
+            SessionRef::in_store(&root, DESKTOP, TARGET, false),
+            SessionRef::in_store(&root, DESKTOP, FORK, true),
+        ];
         let placeholder = &targets[1].source_path;
         fs::write(placeholder, []).unwrap();
-        let checks = Cell::new(0);
-        let (report, _) =
-            delete_with_indexes(home, &targets, &[], &[], CleanOptions::default(), || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 3 {
-                    fs::write(placeholder, b"newly synced")?;
-                }
+        let (report, _) = delete_with_indexes(
+            home,
+            &targets,
+            &[],
+            &[],
+            CleanOptions::default(),
+            on_check(3, || {
+                fs::write(placeholder, b"newly synced")?;
                 Ok(())
-            });
+            }),
+        );
         assert_eq!(report.errors[0], None);
         assert!(
             report.errors[1]
@@ -4868,8 +4772,7 @@ mod tests {
         fs::create_dir(root.join("conversations")).unwrap();
         let proto = summary_entry(TARGET, false);
         fs::write(root.join(CLI_INDEX), &proto).unwrap();
-        let conversation = root.join("conversations").join(format!("{TARGET}.db"));
-        let checks = Cell::new(0);
+        let conversation = conversation_path(root, TARGET);
 
         let error = super::clean(
             root,
@@ -4884,13 +4787,10 @@ mod tests {
             },
             CleanOptions::default(),
             Scope::MatchingIndexes(&BTreeSet::from([TARGET.to_owned()])),
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 3 {
-                    fs::write(&conversation, b"newly synced")?;
-                }
+            on_check(3, || {
+                fs::write(&conversation, b"newly synced")?;
                 Ok(())
-            },
+            }),
         )
         .unwrap_err();
         assert!(error.to_string().contains("Session data is present"));
@@ -4910,7 +4810,7 @@ mod tests {
         let profile = home.join(".cc-switch/agy/example/antigravity-cli");
         fs::create_dir_all(cli.join("cache")).unwrap();
         fs::create_dir_all(profile.join("brain").join(NESTED)).unwrap();
-        fs::rename(store().keep(), &app).unwrap();
+        populate_store(&app);
         let archive = app.join(
             "sidecar_data/usage-monitor/panel/data/session-migration-backups/archived-sources/cli",
         );
@@ -4925,12 +4825,7 @@ mod tests {
             fs::write(cli.join(CLI_INDEX), bytes).unwrap();
         };
         write_index(&[TARGET, NESTED, FORK, ORPHAN, ARCHIVED]);
-        let selected = [SessionRef {
-            provider_id: DESKTOP.into(),
-            source_path: app.join("conversations").join(format!("{TARGET}.db")),
-            session_id: TARGET.into(),
-            index_only: false,
-        }];
+        let selected = [SessionRef::in_store(&app, DESKTOP, TARGET, false)];
 
         let preview = index_only::discover(home, &selected, &BTreeSet::from([TARGET.to_owned()]))
             .0
@@ -5009,8 +4904,7 @@ mod tests {
                 .len(),
             1
         );
-        let checks = Cell::new(0);
-        let conversation = app.join("conversations").join(format!("{TARGET}.db"));
+        let conversation = conversation_path(&app, TARGET);
         let error = super::clean(
             &cli,
             CLI_INDEX,
@@ -5027,13 +4921,10 @@ mod tests {
                 home,
                 protected_roots: &StoreIds::new(),
             },
-            || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 3 {
-                    fs::write(&conversation, b"newly synced")?;
-                }
+            on_check(3, || {
+                fs::write(&conversation, b"newly synced")?;
                 Ok(())
-            },
+            }),
         )
         .unwrap_err();
         assert!(error.to_string().contains("Session data"));
@@ -5071,38 +4962,21 @@ mod tests {
     fn a_blocked_session_does_not_hold_back_the_rest_of_its_batch() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        fs::create_dir(home.join(".gemini")).unwrap();
         let root = home.join(".gemini/antigravity");
-        fs::rename(store().keep(), &root).unwrap();
+        populate_store(&root);
         fs::remove_dir_all(root.join("brain").join(FORK)).unwrap();
         fs::write(root.join("brain").join(FORK), b"unexpected").unwrap();
-        let session = |id: &str| SessionRef {
-            provider_id: DESKTOP.to_owned(),
-            source_path: root.join("conversations").join(format!("{id}.db")),
-            session_id: id.to_owned(),
-            index_only: false,
-        };
-
-        let sessions = [session(TARGET), session(FORK), session("invalid")];
-        let (results, _) = delete_with(
-            home,
-            &sessions,
-            CleanOptions::default(),
-            Scope::Selected,
-            || Ok(()),
-        );
+        let sessions =
+            [TARGET, FORK, "invalid"].map(|id| SessionRef::in_store(&root, DESKTOP, id, false));
+        let (results, _) = delete_selected(home, &sessions, CleanOptions::default(), || Ok(()));
         assert_eq!(results[0], None);
         assert!(results[1].as_deref().unwrap().contains("session directory"));
         assert!(results[2].is_some());
         assert_rows(&root, &[FORK]);
 
-        let (results, _) = delete_with(
-            home,
-            &sessions[1..2],
-            CleanOptions::default(),
-            Scope::Selected,
-            || Err("client running".into()),
-        );
+        let (results, _) = delete_selected(home, &sessions[1..2], CleanOptions::default(), || {
+            Err("client running".into())
+        });
         assert_eq!(results, [Some("client running".to_owned())]);
     }
 
@@ -5110,28 +4984,16 @@ mod tests {
     fn a_store_wide_failure_is_not_retried_for_each_session() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        fs::create_dir(home.join(".gemini")).unwrap();
         let root = home.join(".gemini/antigravity");
-        fs::rename(store().keep(), &root).unwrap();
+        populate_store(&root);
         fs::write(root.join(DESKTOP_INDEX), [10, 255]).unwrap();
-        let sessions = [TARGET, FORK].map(|id| SessionRef {
-            provider_id: DESKTOP.to_owned(),
-            source_path: root.join("conversations").join(format!("{id}.db")),
-            session_id: id.to_owned(),
-            index_only: false,
-        });
+        let sessions = [TARGET, FORK].map(|id| SessionRef::in_store(&root, DESKTOP, id, false));
 
         let checks = Cell::new(0);
-        let (results, cleaned) = delete_with(
-            home,
-            &sessions,
-            CleanOptions::default(),
-            Scope::Selected,
-            || {
-                checks.set(checks.get() + 1);
-                Ok(())
-            },
-        );
+        let (results, cleaned) = delete_selected(home, &sessions, CleanOptions::default(), || {
+            checks.set(checks.get() + 1);
+            Ok(())
+        });
         assert!(cleaned.is_empty());
         for error in results {
             assert!(error.unwrap().contains("summary index format"));
@@ -5147,9 +5009,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        fs::create_dir(home.join(".gemini")).unwrap();
         let root = home.join(".gemini/antigravity");
-        fs::rename(store().keep(), &root).unwrap();
+        populate_store(&root);
         let locked = root.join("brain").join(TARGET).join("vendor");
         fs::create_dir(&locked).unwrap();
         fs::write(locked.join("module"), b"example").unwrap();
@@ -5157,21 +5018,15 @@ mod tests {
         let can_purge = File::create_new(locked.join("probe")).is_ok();
         let cache = home.join(APP_DATA).join("Cache");
         fs::create_dir_all(&cache).unwrap();
-        let sessions = [TARGET, FORK].map(|id| SessionRef {
-            provider_id: DESKTOP.to_owned(),
-            source_path: root.join("conversations").join(format!("{id}.db")),
-            session_id: id.to_owned(),
-            index_only: false,
-        });
+        let sessions = [TARGET, FORK].map(|id| SessionRef::in_store(&root, DESKTOP, id, false));
 
-        let (results, cleaned) = delete_with(
+        let (results, cleaned) = delete_selected(
             home,
             &sessions,
             CleanOptions {
                 app_cache: true,
                 ..Default::default()
             },
-            Scope::Selected,
             || Ok(()),
         );
         assert_eq!(results, [None, None]);
@@ -5254,7 +5109,7 @@ mod tests {
     }
 
     fn sidecar_event(root: &str, parent: &str, depth: u64) -> String {
-        serde_json::json!({"payload": {"conversationMetadata": {"metadata": {
+        json!({"payload": {"conversationMetadata": {"metadata": {
             "rootConversationId": root,
             "parentConversationId": parent,
             "nestingDepth": depth,
@@ -5313,9 +5168,16 @@ mod tests {
         assert!(recovery_dirs(root).unwrap().is_empty());
     }
 
+    fn clean_with_monitor(cli: &Path) {
+        let options = CleanOptions {
+            usage_monitor: true,
+            ..Default::default()
+        };
+        clean_with_options(cli, CLI_INDEX, &[TARGET], options).unwrap();
+    }
+
     #[test]
     fn optional_monitor_cleanup_sweeps_orphans_and_keeps_other_profiles_and_accounting() {
-        use serde_json::{json, Value};
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let app = home.join(".gemini/antigravity");
@@ -5333,20 +5195,8 @@ mod tests {
         let quota = data.join("cli-status-snapshot.json");
         fs::write(&quota, b"unchanged quota snapshot").unwrap();
 
-        clean_with_options(
-            &cli,
-            CLI_INDEX,
-            &[TARGET],
-            CleanOptions {
-                usage_monitor: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(&cache).unwrap()).unwrap(),
-            original
-        );
+        clean_with_monitor(&cli);
+        assert_eq!(read_json(&cache), original);
 
         // An unreadable store postpones the sweep; refresh replays the same receipt
         fs::write(
@@ -5356,26 +5206,17 @@ mod tests {
         .unwrap();
         assert!(!replay_extras(home, &cli, false).unwrap().is_empty());
         assert!(!receipts(&cli).unwrap().is_empty());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(&cache).unwrap()).unwrap(),
-            original
-        );
+        assert_eq!(read_json(&cache), original);
         fs::remove_file(profile.join("conversation_summaries.db")).unwrap();
         let busy = super::replay_extras(home, &cli, false, || Ok(true), || Ok(false)).unwrap();
         assert!(busy.usage_monitor_cleanup_pending && busy.warnings.is_empty());
-        assert!(!cli
-            .join("conversations")
-            .join(format!("{TARGET}.db"))
-            .exists());
+        assert!(!conversation_path(&cli, TARGET).exists());
         assert!(!receipts(&cli).unwrap().is_empty());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(&cache).unwrap()).unwrap(),
-            original
-        );
+        assert_eq!(read_json(&cache), original);
         let warnings = replay_extras(home, &cli, false).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(receipts(&cli).unwrap().is_empty());
-        let after: Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+        let after = read_json(&cache);
         assert_eq!(after[FORK], session);
         for id in [TARGET, NESTED] {
             assert_ne!(after[id]["title"], session["title"]);
@@ -5389,21 +5230,11 @@ mod tests {
 
     #[test]
     fn monitor_can_flush_new_usage_after_deletion_before_refresh() {
-        use serde_json::{json, Value};
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let cli = home.join(".gemini/antigravity-cli");
         write_conversations(&cli, &[TARGET]);
-        clean_with_options(
-            &cli,
-            CLI_INDEX,
-            &[TARGET],
-            CleanOptions {
-                usage_monitor: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        clean_with_monitor(&cli);
 
         // The standalone writer has not created the cache file yet
         let busy = super::replay_extras(home, &cli, false, || Ok(true), || Ok(false)).unwrap();
@@ -5439,7 +5270,7 @@ mod tests {
         let done = super::replay_extras(home, &cli, false, || Ok(false), || Ok(false)).unwrap();
         assert!(!done.usage_monitor_cleanup_pending && done.warnings.is_empty());
         assert!(receipts(&cli).unwrap().is_empty());
-        let after: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        let after = read_json(cache);
         assert_ne!(after[TARGET]["title"], original[TARGET]["title"]);
         assert_eq!(after[TARGET]["steps"][0], step);
     }
@@ -5668,7 +5499,6 @@ mod tests {
 
         let writer = fs::OpenOptions::new().append(true).open(&empty).unwrap();
         let attempt = |write_during_staging| {
-            let checks = Cell::new(0);
             super::clean(
                 &root,
                 CLI_INDEX,
@@ -5682,13 +5512,12 @@ mod tests {
                 },
                 CleanOptions::default(),
                 Scope::MagpieProbes,
-                || {
-                    checks.set(checks.get() + 1);
-                    if write_during_staging && checks.get() == 3 {
+                on_check(3, || {
+                    if write_during_staging {
                         (&writer).write_all(b"late data")?;
                     }
                     Ok(())
-                },
+                }),
             )
         };
         let update = |steps: u8| {
@@ -5861,7 +5690,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         write_conversations(root, &[TARGET]);
-        let db = root.join(format!("conversations/{TARGET}.db"));
+        let db = conversation_path(root, TARGET);
         let recents = root.join(RECENTS);
         fs::create_dir_all(recents.parent().unwrap()).unwrap();
         let original = format!(r#"{{"/work":"{TARGET}"}}"#).into_bytes();
@@ -5888,7 +5717,7 @@ mod tests {
     fn recovery_restores_unrelated_files_when_a_parent_is_missing_and_retries() {
         let temp = store();
         let root = temp.path();
-        let db = root.join(format!("conversations/{TARGET}.db"));
+        let db = conversation_path(root, TARGET);
         let recents = root.join(RECENTS);
         let original = fs::read(&recents).unwrap();
         let replacements = [Replacement {
@@ -6015,7 +5844,7 @@ mod tests {
 
     fn staged_database_with_unrelated_session(root: &Path) -> (Stage, [PathBuf; 3]) {
         let [db, wal, ..] = conversation_db_artifacts(TARGET).map(|path| root.join(path));
-        let other = root.join(format!("conversations/{FORK}.db"));
+        let other = conversation_path(root, FORK);
         staged_fixture_files(root, [db, wal, other])
     }
 
@@ -6281,6 +6110,13 @@ mod tests {
         assert_eq!(sqlite_message_count(&db), 1);
     }
 
+    fn assert_database_restored(root: &Path, files: [PathBuf; 3]) {
+        recover_locked(root, None).unwrap();
+        for path in files {
+            assert_eq!(fs::read(path).unwrap(), b"original");
+        }
+    }
+
     fn staged_database(root: &Path) -> (Stage, [PathBuf; 3]) {
         let [db, wal, shm, _] = conversation_db_artifacts(TARGET).map(|path| root.join(path));
         staged_fixture_files(root, [db, wal, shm])
@@ -6325,10 +6161,7 @@ mod tests {
         for (name, path) in [("new-db", &db), ("new-wal", &wal), ("new-shm", &shm)] {
             rename_exclusive(path, &root.join(name)).unwrap();
         }
-        recover_locked(root, None).unwrap();
-        for path in [&db, &wal, &shm] {
-            assert_eq!(fs::read(path).unwrap(), b"original");
-        }
+        assert_database_restored(root, [db, wal, shm]);
         assert!(recovery_dirs(root).unwrap().is_empty());
     }
 
@@ -6346,10 +6179,7 @@ mod tests {
         assert!(!wal.exists() && !shm.exists());
         assert_eq!(fs::read(stage.saved_file(1)).unwrap(), b"original");
         rename_exclusive(&db, &root.join("new-db")).unwrap();
-        recover_locked(root, None).unwrap();
-        for path in [&db, &wal, &shm] {
-            assert_eq!(fs::read(path).unwrap(), b"original");
-        }
+        assert_database_restored(root, [db, wal, shm]);
     }
 
     #[test]
@@ -6379,10 +6209,7 @@ mod tests {
         assert_eq!(fs::read(&wal).unwrap(), b"new data");
         rename_exclusive(&db, &root.join("new-db")).unwrap();
         rename_exclusive(&wal, &root.join("new-wal")).unwrap();
-        recover_locked(root, None).unwrap();
-        for path in [&db, &wal, &shm] {
-            assert_eq!(fs::read(path).unwrap(), b"original");
-        }
+        assert_database_restored(root, [db, wal, shm]);
     }
 
     #[test]
@@ -6442,10 +6269,7 @@ mod tests {
             assert_eq!(fs::read(stage.saved_file(1)).unwrap(), b"original");
             rename_exclusive(&db, &root.join("new-db")).unwrap();
             rename_exclusive(&wal, &root.join("new-wal")).unwrap();
-            recover_locked(root, None).unwrap();
-            for path in [&db, &wal, &shm] {
-                assert_eq!(fs::read(path).unwrap(), b"original");
-            }
+            assert_database_restored(root, [db, wal, shm]);
         }
     }
 

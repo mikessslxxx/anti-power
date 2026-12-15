@@ -1,32 +1,30 @@
-# Release Notes / 发布说明 (v5.7.0-rc.1)
+# Release Notes / 发布说明 (v5.7.0-rc.2)
 
 ## 会话管理
 
-- 加快大量会话的筛选和勾选, 减少批量删除时扫描插件日志的开销
-- Token Monitor 缓存目录名与会话 ID 仅大小写不同时, 仍保留关联索引
-- 统一清理选项的名称和顺序, 移除 RPC 用量缓存清理
+- 修复分账号 Magpie 会话未显示的问题; 不同账号的同 ID 会话分开显示和导出, 清理空模型探测会话前按目录列出待清理数量
+- 默认隐藏仅索引记录, T3 Code 仅标题记录和 Magpie 后台请求 (同步影响侧栏计数), 可在 **选项** 中取消勾选 **隐藏仅索引、仅标题和后台记录** 查看, 或输入完整会话 ID 查找
+- 移除会话详情中的 **只读** 和 **仅索引** 标签 (左侧列表保留 **仅索引**); 所选记录全部只读时, 列表底部显示 **只读**, 完整会话仍可导出
+- 加快批量删除前的跨库同 ID 索引检查, 减少浏览大型会话列表和长对话时的重复渲染
+- 修复并发读取后偶发的会话清理锁冲突
 
-## 界面
+## macOS
 
-- 精简 **关于**, 集中显示版本号和更新进度
-- 加宽会话正文, 避免长标题遮挡消息
-- 侧边栏, 来源筛选和会话操作同步切换精简模式, 保留删除和导出进度
-- 图标主体改为单色, 隐藏窗口时暂停背景动画
+- 修复关闭全屏窗口时偶发的黑屏, 窗口会先退出全屏再隐藏
 
 ---
 
 ## Session management
 
-- Speed up filtering and selection in large lists, and scan plugin logs once per batch deletion
-- Preserve matching indexes when the Token Monitor cache directory name and session ID differ only in case
-- Align cleanup labels and order, and remove the RPC usage cache option
+- Fix missing Magpie sessions in per-account stores; keep matching IDs across accounts separate when browsing and exporting, and list per-store probe counts in the cleanup confirmation
+- Hide index-only records, title-only T3 Code entries, and Magpie background requests by default (updating sidebar counts); clear **Hide empty and background records** in **Options** to show them, or search by full session ID
+- Remove the **Read-only** and **Index only** badges from session details (keeping **Index only** in the list); when all selected records are read-only, the batch bar shows **Read-only** while full sessions remain exportable
+- Speed up batch deletion previews for sessions with matching indexes in other stores, and reduce redraws when browsing large session lists and long conversations
+- Fix intermittent cleanup lock conflicts after concurrent reads
 
-## Interface
+## macOS
 
-- Simplify **About** and show update progress alongside the version
-- Widen the transcript and keep messages visible below long titles
-- Sync compact mode across the sidebar, source filters, and session actions, keeping deletion and export progress visible
-- Use a single color for the app symbol and pause the animated background when the window is hidden
+- Fix an intermittent black screen when closing a full-screen window by leaving full screen before hiding
 
 ---
 

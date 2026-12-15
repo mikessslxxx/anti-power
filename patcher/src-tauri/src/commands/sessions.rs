@@ -2,7 +2,9 @@
 //!
 //! Browse and clean local Antigravity sessions
 
-use super::antigravity_store::{listing_roots, CLI, DESKTOP, MAGPIE, T3};
+use super::antigravity_store::{
+    conversation_path, listing_roots, strict_roots, CLI, DESKTOP, MAGPIE, T3,
+};
 use super::client_versions::external_apps;
 use super::deletion_preview::{self, DeletePreview};
 use super::orphan_hubs::{self, OrphanHub, StopOutcome};
@@ -42,6 +44,11 @@ pub struct SessionMeta {
     pub source_path: String,
     /// This source holds index entries but no conversation files for the session
     pub index_only: bool,
+    /// A surviving title is still data, never a deletable index-only record
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_only_path: Option<String>,
+    /// Display classification only, never used as permission to delete
+    pub magpie_background: bool,
 }
 
 /// Expected follow-up work is reported separately from recovery failures
@@ -76,6 +83,23 @@ pub struct SessionRef {
     pub session_id: String,
     #[serde(default)]
     pub index_only: bool,
+}
+
+impl SessionRef {
+    pub(super) fn in_store(
+        root: &Path,
+        provider: &str,
+        id: impl Into<String>,
+        index_only: bool,
+    ) -> Self {
+        let session_id = id.into();
+        Self {
+            provider_id: provider.into(),
+            source_path: conversation_path(root, &session_id),
+            session_id,
+            index_only,
+        }
+    }
 }
 
 /// Optional cleanup beyond the session stores
@@ -150,44 +174,39 @@ fn list_sessions(
 ) -> SessionList {
     let mut sessions = Vec::new();
     let mut recovery = RecoveryStatus::default();
-    for provider in [DESKTOP, CLI, T3] {
-        match listing_roots(home, provider, &mut recovery.warnings) {
-            Ok(roots) => {
-                antigravity_clean::recover_pending(home, &roots, &mut recovery);
-                if provider == T3 && !external_apps.contains(&T3) {
-                    continue;
-                }
-                sessions.extend(antigravity_scan::scan_roots(
-                    home,
-                    provider,
-                    roots,
-                    &mut recovery.warnings,
-                ));
+    let mut magpie_store_available = false;
+    for provider in [DESKTOP, CLI, T3, MAGPIE] {
+        let roots = match listing_roots(home, provider, &mut recovery.warnings) {
+            Ok(roots) => roots,
+            Err(error) => {
+                let name = if provider == MAGPIE {
+                    "Magpie"
+                } else {
+                    provider
+                };
+                recovery.warnings.push(format!("{name}: {error}"));
+                continue;
             }
-            Err(error) => recovery.warnings.push(format!("{provider}: {error}")),
+        };
+        if provider == MAGPIE {
+            for root in &roots {
+                antigravity_clean::recover_store(home, root, true, &mut recovery);
+            }
+            magpie_store_available = !roots.is_empty() && external_apps.contains(&MAGPIE);
+        } else {
+            antigravity_clean::recover_pending(home, &roots, &mut recovery);
         }
+        if matches!(provider, T3 | MAGPIE) && !external_apps.contains(&provider) {
+            continue;
+        }
+        sessions.extend(antigravity_scan::scan_roots(
+            home,
+            provider,
+            roots,
+            &mut recovery.warnings,
+        ));
     }
     antigravity_scan::resolve_index_origins(&mut sessions);
-    let magpie_store_available = match magpie_probes::root(home) {
-        Ok(Some(root)) => {
-            antigravity_clean::recover_store(home, &root, true, &mut recovery);
-            let installed = external_apps.contains(&MAGPIE);
-            if installed {
-                sessions.extend(antigravity_scan::scan_roots(
-                    home,
-                    MAGPIE,
-                    vec![root],
-                    &mut recovery.warnings,
-                ));
-            }
-            installed
-        }
-        Ok(None) => false,
-        Err(error) => {
-            recovery.warnings.push(format!("Magpie: {error}"));
-            false
-        }
-    };
     sessions.sort_by_key(|session| Reverse(session.last_active_at));
     if sweep_usage_monitor && !recovery.usage_monitor_cleanup_pending {
         antigravity_clean::sweep_usage_monitor(home, &mut recovery);
@@ -286,13 +305,18 @@ pub async fn delete_sessions(
     .await
 }
 
-/// Preview empty model probes in Magpie's separate agy store
+/// Preview empty Magpie model probes grouped by store
 #[tauri::command]
-pub async fn preview_magpie_probes() -> Result<Option<MagpieProbePreview>, String> {
+pub async fn preview_magpie_probes() -> Result<Vec<MagpieProbePreview>, String> {
     session_worker(|home| {
-        magpie_probes::root(home)
-            .and_then(|store| store.map(magpie_probes::preview).transpose())
-            .map_err(|error| error.to_string())
+        let mut previews = Vec::new();
+        for root in strict_roots(home, MAGPIE).map_err(|error| error.to_string())? {
+            let preview = magpie_probes::preview(root).map_err(|error| error.to_string())?;
+            if !preview.ids.is_empty() {
+                previews.push(preview);
+            }
+        }
+        Ok(previews)
     })
     .await
 }

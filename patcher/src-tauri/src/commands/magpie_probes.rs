@@ -1,4 +1,4 @@
-//! Locate Magpie's agy store and validate empty model probes
+//! Locate Magpie's shared and per-account agy stores and validate empty model probes
 
 use super::antigravity_clean::{
     has_column, require_matching_artifact_spelling, session_files, store_read_lock,
@@ -10,51 +10,102 @@ use super::antigravity_store::{checked_file, checked_path, store_override, valid
 use super::index_only::require_empty_path;
 use super::sessions::MagpieProbePreview;
 use super::subagents::AgentMetadata;
+use super::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-pub(super) fn root(home: &Path) -> Result<Option<PathBuf>> {
-    resolve_root(
+pub(super) fn roots(home: &Path, warnings: Option<&mut Vec<String>>) -> Result<Vec<PathBuf>> {
+    resolve_roots(
         home,
         store_override("AGY_BRIDGE_GEMINI_DIR").as_deref(),
         store_override("XDG_STATE_HOME").as_deref(),
+        warnings,
     )
 }
 
-fn resolve_root(
+fn resolve_roots(
     home: &Path,
     bridge_dir: Option<&OsStr>,
     state_home: Option<&OsStr>,
-) -> Result<Option<PathBuf>> {
-    let (base, relative) = if let Some(dir) = bridge_dir.filter(|dir| !dir.is_empty()) {
+    mut warnings: Option<&mut Vec<String>>,
+) -> Result<Vec<PathBuf>> {
+    let state = state_home
+        .map(Path::new)
+        .filter(|state| state.is_absolute())
+        .map(Path::to_owned)
+        .unwrap_or_else(|| home.join(".local/state"));
+    let legacy = state.join("magpie-agy-bridge/agy-home");
+    let shared = state.join("agy-bridge/agy-home");
+    if let Some(dir) = bridge_dir.filter(|dir| !dir.is_empty()) {
         if matches!(
             dir.to_ascii_lowercase().to_str(),
             Some("default" | "0" | "false" | "off" | "no" | "disabled")
         ) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let dir = Path::new(dir);
         if !dir.is_absolute() {
             return Err("AGY_BRIDGE_GEMINI_DIR must be an absolute path".into());
         }
-        (dir, "antigravity-cli")
-    } else if let Some(state) = state_home
-        .map(Path::new)
-        .filter(|state| state.is_absolute())
-    {
-        (state, "magpie-agy-bridge/agy-home/antigravity-cli")
+        // A launcher may still export the old default after the bridge moves to accounts
+        if dir != legacy && dir != shared {
+            let base = if dir.starts_with(home) { home } else { dir };
+            let relative = dir.strip_prefix(base)?.join("antigravity-cli");
+            return Ok(independent_store(home, base, &relative)?
+                .into_iter()
+                .collect());
+        }
+    }
+
+    let base = if state.starts_with(home) {
+        home
     } else {
-        (
-            home,
-            ".local/state/magpie-agy-bridge/agy-home/antigravity-cli",
-        )
+        &state
     };
-    let Some(store) = checked_path(base, Path::new(relative))? else {
+    let mut dirs = vec![legacy, shared];
+    let accounts = state.join("agy-bridge/accounts");
+    let collect_accounts = || -> Result<Vec<PathBuf>> {
+        let Some(path) = checked_path(base, accounts.strip_prefix(base)?)? else {
+            return Ok(Vec::new());
+        };
+        let mut profiles = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() || kind.is_symlink() {
+                profiles.push(entry.path().join(".gemini"));
+            }
+        }
+        profiles.sort();
+        Ok(profiles)
+    };
+    match collect_accounts() {
+        Ok(profiles) => dirs.extend(profiles),
+        Err(error) => match &mut warnings {
+            Some(warnings) => warnings.push(format!("{}: {error}", accounts.display())),
+            None => return Err(error),
+        },
+    }
+    let mut stores = Vec::new();
+    for dir in dirs {
+        let relative = dir.strip_prefix(base)?.join("antigravity-cli");
+        match independent_store(home, base, &relative) {
+            Ok(Some(store)) if !stores.contains(&store) => stores.push(store),
+            Ok(_) => (),
+            Err(error) => match &mut warnings {
+                Some(warnings) => warnings.push(format!("{}: {error}", dir.display())),
+                None => return Err(error),
+            },
+        }
+    }
+    Ok(stores)
+}
+
+fn independent_store(home: &Path, base: &Path, relative: &Path) -> Result<Option<PathBuf>> {
+    let Some(store) = checked_path(base, relative)? else {
         return Ok(None);
     };
     if !store.is_dir() {
@@ -76,22 +127,25 @@ fn resolve_root(
 
 pub(super) fn preview(store: PathBuf) -> Result<MagpieProbePreview> {
     let _lock = store_read_lock(&store)?;
-    require_idle_store(&store)?;
-    let Some(index) = checked_file(&store, INDEX_DB)? else {
-        return Ok(MagpieProbePreview {
-            store,
-            ids: Vec::new(),
-        });
-    };
-    let candidates = probe_ids(&open_db(&index)?)?;
-    let ids = without_history(&store, candidates)?
-        .into_iter()
-        .filter(|id| {
-            require_matching_artifact_spelling(&store, &BTreeSet::from([id.clone()])).is_ok()
-                && require_empty_artifacts(&store, id).is_ok()
-        })
-        .collect();
+    let ids = empty_probe_ids(&store)?.into_iter().collect();
     Ok(MagpieProbePreview { store, ids })
+}
+
+// Both callers hold a read snapshot; listing must not create a cleanup lock file
+pub(super) fn empty_probe_ids(store: &Path) -> Result<BTreeSet<String>> {
+    require_idle_store(store)?;
+    let Some(index) = checked_file(store, INDEX_DB)? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut ids = without_history(store, probe_ids(&open_db(&index)?)?)?;
+    // Scan directory spellings once unless a conflict needs to be isolated
+    if !ids.is_empty() && require_matching_artifact_spelling(store, &ids).is_err() {
+        ids.retain(|id| {
+            require_matching_artifact_spelling(store, &BTreeSet::from([id.clone()])).is_ok()
+        });
+    }
+    ids.retain(|id| require_empty_artifacts(store, id).is_ok());
+    Ok(ids)
 }
 
 pub(super) fn require_probes(root: &Path, db: &Connection, ids: &BTreeSet<String>) -> Result<()> {
@@ -289,6 +343,38 @@ mod tests {
     }
 
     #[test]
+    fn browsing_distinguishes_empty_probes_from_records_with_history_or_messages() {
+        use crate::commands::antigravity_scan::scan;
+        use crate::commands::antigravity_store::MAGPIE;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join(".local/state/agy-bridge/accounts/test/.gemini/antigravity-cli");
+        fs::create_dir_all(&root).unwrap();
+        let summary = probe_summary(&root);
+        let row = || {
+            let mut rows = scan(&home, MAGPIE).unwrap();
+            assert_eq!(rows.len(), 1);
+            rows.pop().unwrap()
+        };
+        assert!(row().index_only && row().magpie_background);
+        let db = session_database(&root);
+        assert!(!row().index_only && row().magpie_background);
+        assert!(!root.join(".anti-power-clean.lock").exists());
+        assert_eligible(&root, &summary, true);
+        fs::write(
+            root.join(HISTORY),
+            format!(r#"{{"conversationId":"{PROBE}"}}"#),
+        )
+        .unwrap();
+        assert!(!row().magpie_background);
+        fs::write(root.join(HISTORY), "").unwrap();
+        db.execute("INSERT INTO steps VALUES (1)", []).unwrap();
+        assert!(!row().magpie_background);
+        assert_eligible(&root, &summary, false);
+    }
+
+    #[test]
     fn preview_and_deletion_respect_decoded_history_owners_and_fork_links() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -420,25 +506,69 @@ mod tests {
         }
         let state = Some(state.as_os_str());
         assert_eq!(
-            resolve_root(home, Some(custom.as_os_str()), state).unwrap(),
-            Some(custom_store.canonicalize().unwrap()),
+            resolve_roots(home, Some(custom.as_os_str()), state, None).unwrap(),
+            vec![custom_store.canonicalize().unwrap()],
         );
         assert_eq!(
-            resolve_root(home, Some(OsStr::new("")), state).unwrap(),
-            Some(xdg_store.canonicalize().unwrap()),
+            resolve_roots(home, Some(OsStr::new("")), state, None).unwrap(),
+            vec![xdg_store.canonicalize().unwrap()],
         );
         assert_eq!(
-            resolve_root(home, None, None).unwrap(),
-            Some(default.canonicalize().unwrap()),
+            resolve_roots(home, None, None, None).unwrap(),
+            vec![default.canonicalize().unwrap()],
         );
         assert_eq!(
-            resolve_root(home, Some(OsStr::new("OFF")), state).unwrap(),
-            None
+            resolve_roots(home, Some(OsStr::new("OFF")), state, None).unwrap(),
+            Vec::<PathBuf>::new()
         );
         assert_eq!(
-            resolve_root(home, Some(home.join("missing").as_os_str()), state).unwrap(),
-            None
+            resolve_roots(home, Some(home.join("missing").as_os_str()), state, None).unwrap(),
+            Vec::<PathBuf>::new()
         );
+    }
+
+    #[test]
+    fn discovers_account_stores_even_when_the_launcher_exports_the_legacy_default() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let state = home.join(".local/state");
+        let legacy = state.join("magpie-agy-bridge/agy-home");
+        let stores = [
+            state.join("agy-bridge/agy-home/antigravity-cli"),
+            state.join("agy-bridge/accounts/one/.gemini/antigravity-cli"),
+            state.join("agy-bridge/accounts/two/.gemini/antigravity-cli"),
+        ];
+        for store in &stores {
+            fs::create_dir_all(store).unwrap();
+            probe_summary(store);
+        }
+        let roots = resolve_roots(&home, Some(legacy.as_os_str()), None, None).unwrap();
+        assert_eq!(roots, stores);
+        for store in roots {
+            let item = preview(store.clone()).unwrap();
+            assert_eq!(item.store, store);
+            assert_eq!(item.ids, [PROBE]);
+        }
+        assert!(resolve_roots(&home, Some(OsStr::new("off")), None, None)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_links_never_redirect_magpie_reads_or_probe_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let accounts = home.join(".local/state/agy-bridge/accounts");
+        let good = accounts.join("good/.gemini/antigravity-cli");
+        fs::create_dir_all(&good).unwrap();
+        fs::create_dir(accounts.join("other")).unwrap();
+        std::os::unix::fs::symlink(accounts.join("good"), accounts.join("link")).unwrap();
+        std::os::unix::fs::symlink(good.parent().unwrap(), accounts.join("other/.gemini")).unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(roots(&home, Some(&mut warnings)).unwrap(), [good]);
+        assert_eq!(warnings.len(), 2);
+        assert!(roots(&home, None).is_err());
     }
 
     #[test]
@@ -448,10 +578,10 @@ mod tests {
         for dir in [home.join(".gemini"), home.join(".cc-switch/agy/profile")] {
             fs::create_dir_all(dir.join("antigravity-cli")).unwrap();
             assert_eq!(
-                resolve_root(home, Some(dir.as_os_str()), None).unwrap(),
-                None
+                resolve_roots(home, Some(dir.as_os_str()), None, None).unwrap(),
+                Vec::<PathBuf>::new()
             );
         }
-        assert!(resolve_root(home, Some(OsStr::new("relative")), None).is_err());
+        assert!(resolve_roots(home, Some(OsStr::new("relative")), None, None).is_err());
     }
 }

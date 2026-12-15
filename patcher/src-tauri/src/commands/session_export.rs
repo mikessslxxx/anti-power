@@ -1,13 +1,12 @@
 //! Publish session exports to the user's preferred directory
 
+use super::Result as ResultFile;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tempfile::NamedTempFile;
-
-type ResultFile<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(serde::Serialize)]
 pub struct ExportDirectory {

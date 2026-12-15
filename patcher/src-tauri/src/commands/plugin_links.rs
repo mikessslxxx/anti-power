@@ -1,4 +1,5 @@
 //! Install and refresh Anti-Power navigation links in Usage Monitor
+use super::Result;
 use super::{
     antigravity_store::{checked_file, checked_path},
     cleanup_extras::replace_file,
@@ -11,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const INSTALLING: &str = "installing.json";
 const LINK_DIR: &str = "anti-power";
 const PENDING: &str = "anti-power/refresh.json";

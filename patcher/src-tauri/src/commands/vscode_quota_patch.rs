@@ -1,5 +1,6 @@
 //! Manage session metrics and quota on the official VS Code extension status item
 
+use super::Result;
 use super::{
     antigravity_store::{checked_file, checked_path},
     cleanup_extras::replace_file,
@@ -14,8 +15,6 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct ExtensionBuild {
     version: &'static str,

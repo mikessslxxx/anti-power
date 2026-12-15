@@ -4,7 +4,7 @@ English | [中文](AGENTS_ZH.md)
 
 ## What this project is
 
-Anti-Power is a desktop tool (Tauri + Vue) that lists, exports, and cleans local sessions for the Antigravity App, VS Code extension, and CLI (`agy`). It also clears empty model probe sessions from Magpie's separate agy store. The earlier IDE patches (Markdown copy, LaTeX, Mermaid) were removed after v4.0.0.
+Anti-Power is a desktop tool (Tauri + Vue) that lists, exports, and cleans local sessions for the Antigravity App, VS Code extension, and CLI (`agy`). It also clears empty model probe sessions from Magpie's agy stores. The earlier IDE patches (Markdown copy, LaTeX, Mermaid) were removed after v4.0.0.
 
 Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; gentle mode installs rules only, and strict mode adds a command hook.
 
@@ -31,8 +31,9 @@ Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; 
   - `plugin_links.rs`: patch Anti-Power navigation links into Usage Monitor
   - `vscode_quota_patch.rs`: patch session metrics and quota onto the verified VS Code extension status bar item
   - `sessions.rs`: session Tauri commands and request/response types
+- `patcher/src-tauri/src/macos.rs`: exit macOS full screen before hiding the main window
 - `patcher/src-tauri/src/updates.rs`: download signed stable updates and install on quit or request
-- `patcher/src/`: Vue frontend; in `components/`, `SessionViewer.vue` (`sessionTree.ts`), `SessionMessages.vue` (`markdown.ts`, `fileLink.ts`), and `UsageMonitorPage.vue` / `TaskLogGuard.vue` (shared `PluginPage.vue`)
+- `patcher/src/`: Vue pages sharing `AppPage.vue`; `SessionViewer.vue` (`sessionTree.ts`, `SessionActions.vue`, and `SessionMessages.vue` with `markdown.ts` and `fileLink.ts`), plus `UsageMonitorPage.vue` and `TaskLogGuard.vue` (shared `PluginRow.vue`)
 - `patcher/src/locales/`: `zh-CN` and `en-US` strings
 - `.github/workflows/release.yml`: build and sign installers, then generate `latest.json` with `.github/scripts/prepare-release.py`
 
@@ -43,11 +44,11 @@ Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; 
 | Antigravity App / VS Code extension (`antigravity`) | `~/.gemini/antigravity` | `agyhub_summaries_proto.pb` |
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli`, `~/.cc-switch/agy/<profile>/antigravity-cli` | `jetbox_summaries_proto.pb` |
 
-Magpie cleanup uses the separate `antigravity-cli/` store (see README), sharing the CLI summary index.
+Magpie uses shared and per-account `antigravity-cli/` stores (see README), each with its own CLI summary index. Confirm probe IDs per store.
 
 Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.40.0, Antigravity CLI 1.5.30, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.40.1, Antigravity CLI 1.5.30, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 

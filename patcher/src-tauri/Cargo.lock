@@ -4,9 +4,14 @@ version = 4
 
 [[package]]
 name = "Anti-Power"
-version = "5.7.0-rc.1"
+version = "5.7.0-rc.2"
 dependencies = [
+ "block2",
+ "dispatch2",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "regex",
  "reqwest",
  "rusqlite",
@@ -25,6 +30,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "thiserror 2.0.21",
+ "time",
  "tokio",
  "zip",
 ]
