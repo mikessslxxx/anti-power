@@ -9,6 +9,7 @@ defineProps<{
   updateReady?: boolean;
   // undefined while the status is unknown, null when not installed
   monitorVersion: string | null | undefined;
+  showLogGuard: boolean;
   guardStatus: GuardStatus | undefined;
 }>();
 defineEmits<{ openAbout: [] }>();
@@ -83,7 +84,7 @@ const view = defineModel<View | SessionSource>({ required: true });
           ></span>
         </button>
       </li>
-      <li>
+      <li v-if="showLogGuard">
         <button
           class="nav-item"
           :class="{ active: view === 'guard' }"

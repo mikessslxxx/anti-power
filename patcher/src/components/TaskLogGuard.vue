@@ -18,12 +18,12 @@ interface LogReport {
 
 const confirmAction = useConfirm();
 const props = defineProps<{ active: boolean }>();
-const emit = defineEmits<{ status: [status: GuardStatus | undefined]; find: [id: string] }>();
+const emit = defineEmits<{ find: [id: string] }>();
 const { t, locale } = useI18n();
 
 const status = ref<GuardStatus>();
 const busy = ref(false);
-defineExpose({ busy });
+defineExpose({ busy, status });
 const error = ref('');
 const removed = ref(false);
 const available = computed(() => !!status.value && status.value !== 'conflict');
@@ -89,7 +89,6 @@ function refresh() {
   void scan();
 }
 
-watch(status, value => emit('status', value));
 watch(() => props.active, (active, previous) => {
   if (active) refresh();
   else if (previous === undefined) void plugin();

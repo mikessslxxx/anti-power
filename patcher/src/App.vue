@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { parseNavigation, type SessionSource, type View } from "./navigation";
@@ -8,7 +8,7 @@ import TitleBar from "./components/TitleBar.vue";
 import SideNav from "./components/SideNav.vue";
 import AboutModal from "./components/AboutModal.vue";
 import UsageMonitorPage from "./components/UsageMonitorPage.vue";
-import TaskLogGuard, { type GuardStatus } from "./components/TaskLogGuard.vue";
+import TaskLogGuard from "./components/TaskLogGuard.vue";
 import SessionViewer from "./components/SessionViewer.vue";
 import FlowBackground from "./components/FlowBackground.vue";
 
@@ -23,7 +23,6 @@ function syncLayout() {
 const view = ref<View>("sessions");
 const showAbout = ref(false);
 const monitorVersion = ref<string | null | undefined>(undefined);
-const guardStatus = ref<GuardStatus>();
 const viewer = ref<InstanceType<typeof SessionViewer> | null>(null);
 const monitor = ref<InstanceType<typeof UsageMonitorPage> | null>(null);
 const guard = ref<InstanceType<typeof TaskLogGuard> | null>(null);
@@ -31,7 +30,13 @@ const about = ref<InstanceType<typeof AboutModal> | null>(null);
 let unlisten: UnlistenFn | undefined;
 let disposed = false;
 
+const showLogGuard = computed(() => viewer.value?.versions.showLogGuard ?? false);
+watch(showLogGuard, visible => {
+  if (!visible && view.value === "guard") view.value = "sessions";
+}, { flush: "sync" });
+
 function switchView(next: View | SessionSource) {
+  if (next === "guard" && !showLogGuard.value) return;
   if (next === "monitor" || next === "guard") {
     view.value = next;
     viewer.value?.cancelPendingSession();
@@ -99,7 +104,8 @@ onUnmounted(() => {
         :sources="viewer?.externalSources ?? []"
         :deletion-pending="viewer?.deletionPending"
         :monitor-version="monitorVersion"
-        :guard-status="guardStatus"
+        :show-log-guard="showLogGuard"
+        :guard-status="guard?.status"
         :update-ready="about?.ready"
         @open-about="showAbout = true"
       />
@@ -116,10 +122,10 @@ onUnmounted(() => {
           @installed="monitorVersion = $event"
         />
         <TaskLogGuard
+          v-if="showLogGuard"
           ref="guard"
           v-show="view === 'guard'"
           :active="view === 'guard'"
-          @status="guardStatus = $event"
           @find="findLogSession"
         />
       </main>

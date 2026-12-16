@@ -4,6 +4,20 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.1 (2026-12-17)
+
+### Session management
+- Hide verified empty sessions from all sources by default, regardless of workspace name. A missing transcript alone leaves a session visible. Clear the filter in **Options** or search by full session ID to see hidden records
+- Fix newer Magpie model probes appearing in the list and sidebar counts. Cleanup rechecks both workspace naming formats and session contents, preserving other empty sessions
+
+### Task log guard
+- Hide **Task log guard** on Antigravity App 2.40.1+ and automatically uninstall the unmodified bundled plugin. Keep the page and settings on earlier or unknown App versions
+
+### Compatibility
+- Check session storage on macOS with Antigravity App 2.41.1, CLI 1.5.32, and the VS Code extension 1.14.0. Verify installation and navigation patching with Usage Monitor 1.6.4
+
+---
+
 ## v5.7.0 (2026-12-15)
 
 ### App updates

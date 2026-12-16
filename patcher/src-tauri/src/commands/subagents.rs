@@ -167,6 +167,10 @@ impl AgentMetadata {
 
     pub fn read_database(&mut self, db: &Connection, id: &str) -> Option<i64> {
         let _ = self.read_trajectory_metadata(db, id);
+        self.read_origin(db, id)
+    }
+
+    pub(super) fn read_origin(&mut self, db: &Connection, id: &str) -> Option<i64> {
         let (first, last, nested) = db
             .query_row(
                 "SELECT MIN(source) FILTER (WHERE trajectory_type = 4),

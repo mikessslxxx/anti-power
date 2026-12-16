@@ -1,18 +1,13 @@
 //! Locate Magpie's shared and per-account agy stores and validate empty model probes
 
-use super::antigravity_clean::{
-    has_column, require_matching_artifact_spelling, session_files, store_read_lock,
-};
-use super::antigravity_scan::{
-    has_conversation_data, history_matches, open_db, require_idle_store,
-};
-use super::antigravity_store::{checked_file, checked_path, store_override, valid_id, INDEX_DB};
-use super::index_only::require_empty_path;
+use super::antigravity_clean::store_read_lock;
+use super::antigravity_scan::{open_db, protect_fallbacks, workspace_uris};
+use super::antigravity_store::{checked_file, checked_path, store_override, INDEX_DB};
+use super::empty_sessions;
 use super::sessions::MagpieProbePreview;
-use super::subagents::AgentMetadata;
 use super::Result;
 use rusqlite::Connection;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -127,187 +122,73 @@ fn independent_store(home: &Path, base: &Path, relative: &Path) -> Result<Option
 
 pub(super) fn preview(store: PathBuf) -> Result<MagpieProbePreview> {
     let _lock = store_read_lock(&store)?;
-    let ids = empty_probe_ids(&store)?.into_iter().collect();
+    let ids = match checked_file(&store, INDEX_DB)? {
+        Some(index) => {
+            let mut ids = empty_sessions::verified_ids(&store, &open_db(&index)?, |_, row| {
+                probe_workspace(&workspace_uris(row))
+            })?;
+            protect_fallbacks(&store, &mut ids)?;
+            ids.into_iter().collect()
+        }
+        None => Vec::new(),
+    };
     Ok(MagpieProbePreview { store, ids })
 }
 
-// Both callers hold a read snapshot; listing must not create a cleanup lock file
-pub(super) fn empty_probe_ids(store: &Path) -> Result<BTreeSet<String>> {
-    require_idle_store(store)?;
-    let Some(index) = checked_file(store, INDEX_DB)? else {
-        return Ok(BTreeSet::new());
-    };
-    let mut ids = without_history(store, probe_ids(&open_db(&index)?)?)?;
-    // Scan directory spellings once unless a conflict needs to be isolated
-    if !ids.is_empty() && require_matching_artifact_spelling(store, &ids).is_err() {
-        ids.retain(|id| {
-            require_matching_artifact_spelling(store, &BTreeSet::from([id.clone()])).is_ok()
-        });
-    }
-    ids.retain(|id| require_empty_artifacts(store, id).is_ok());
-    Ok(ids)
-}
-
 pub(super) fn require_probes(root: &Path, db: &Connection, ids: &BTreeSet<String>) -> Result<()> {
-    let candidates = without_history(root, ids.intersection(&probe_ids(db)?).cloned().collect())?;
+    let mut candidates = empty_sessions::candidate_ids(root, db, |id, row| {
+        ids.contains(id) && probe_workspace(&workspace_uris(row))
+    })?;
+    protect_fallbacks(root, &mut candidates)?;
     for id in ids {
         if !candidates.contains(id) {
             return Err(format!("Session {id} is no longer an empty Magpie model probe").into());
         }
-        require_empty_artifacts(root, id)?;
+        empty_sessions::require_empty_artifacts(root, id)?;
     }
     Ok(())
 }
 
-fn probe_ids(db: &Connection) -> Result<BTreeSet<String>> {
-    let mut query = db.prepare(
-        "WITH unique_ids AS (
-             SELECT lower(conversation_id) AS id FROM conversation_summaries
-             GROUP BY lower(conversation_id) HAVING COUNT(*) = 1
-         )
-         SELECT probe.* FROM conversation_summaries AS probe
-         JOIN unique_ids ON unique_ids.id = lower(probe.conversation_id)
-         WHERE probe.step_count = 0 AND probe.last_user_input_step_index = -1
-           AND probe.title = '' AND probe.preview = ''
-           AND probe.nesting_depth = 0 AND probe.parent_conversation_id = ''
-           AND probe.workspace_uris LIKE '%magpie-agy-models-%'
-           AND unique_ids.id NOT IN (
-               SELECT lower(parent_conversation_id) FROM conversation_summaries
-               WHERE parent_conversation_id IS NOT NULL AND parent_conversation_id != ''
-           )",
-    )?;
-    let mut rows = query.query([])?;
-    let mut ids = BTreeSet::new();
-    while let Some(row) = rows.next()? {
-        let id: String = row.get("conversation_id")?;
-        if valid_id(&id) && probe_workspace(&row.get::<_, String>("workspace_uris")?) {
-            let (metadata, parsed) = AgentMetadata::from_summary(row, &id);
-            if parsed.is_ok() && !metadata.is_fork() {
-                ids.insert(id);
-            }
+pub(super) fn probe_workspace(uris: &[String]) -> bool {
+    let mut paths = uris.iter().map(|uri| {
+        let path = tauri::Url::parse(uri).ok()?.to_file_path().ok()?;
+        // macOS records both /var and /private/var for the same workspace
+        #[cfg(target_os = "macos")]
+        if let Ok(rest) = path.strip_prefix("/private/var") {
+            return Some(Path::new("/var").join(rest));
         }
-    }
-    if has_column(db, "conversation_parents", "parent_id")? {
-        let mut links = db.prepare(
-            "SELECT conversation_id, parent_id FROM conversation_parents
-             WHERE parent_id IS NOT NULL AND parent_id != ''",
-        )?;
-        let mut rows = links.query([])?;
-        let mut linked = HashSet::new();
-        while let Some(row) = rows.next()? {
-            for column in [0, 1] {
-                if let Some(id) = row.get::<_, Option<String>>(column)? {
-                    linked.insert(id.to_ascii_lowercase());
-                }
-            }
-        }
-        ids.retain(|id| !linked.contains(&id.to_ascii_lowercase()));
-    }
-    Ok(ids)
-}
-
-fn probe_workspace(value: &str) -> bool {
-    let Ok(uris) = serde_json::from_str::<Vec<String>>(value) else {
+        Some(path)
+    });
+    let Some(Some(path)) = paths.next() else {
         return false;
     };
-    let mut name = None;
-    !uris.is_empty()
-        && uris.iter().all(|uri| {
-            let Some(path) = tauri::Url::parse(uri)
-                .ok()
-                .and_then(|url| url.to_file_path().ok())
-            else {
-                return false;
-            };
-            let Some(suffix) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix("magpie-agy-models-"))
-            else {
-                return false;
-            };
-            // macOS can record both /var and /private/var for the same workspace
-            suffix.len() == 6
-                && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                && name.get_or_insert_with(|| suffix.to_owned()).as_str() == suffix
-        })
-}
-
-fn without_history(root: &Path, mut candidates: BTreeSet<String>) -> Result<BTreeSet<String>> {
-    let keys: HashSet<_> = candidates
-        .iter()
-        .map(|id| id.to_ascii_lowercase())
-        .collect();
-    let protected = history_matches(root, &keys)?;
-    candidates.retain(|id| !protected.contains(&id.to_ascii_lowercase()));
-    Ok(candidates)
-}
-
-fn require_empty_artifacts(root: &Path, id: &str) -> Result<()> {
-    let relative = format!("conversations/{id}.db");
-    let nonempty_db = checked_file(root, &relative)?
-        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.len() > 0));
-    for path in session_files(root, &BTreeSet::from([id.to_owned()]))? {
-        if nonempty_db.as_ref() == Some(&path) {
-            let db = open_db(&path)?;
-            if !empty_database(&db, id)? {
-                return Err(format!("Session data is present at {}", path.display()).into());
-            }
-        } else if !(path.starts_with(root.join("presence"))
-            || nonempty_db.is_some()
-                && matches!(
-                    path.extension().and_then(|ext| ext.to_str()),
-                    Some("db-wal" | "db-shm")
-                ))
-        {
-            require_empty_path(&path)?;
-        }
-    }
-    Ok(())
-}
-
-fn empty_database(db: &Connection, id: &str) -> Result<bool> {
-    if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'steps')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )? || has_conversation_data(db)?
-    {
-        return Ok(false);
-    }
-    let mut meta = AgentMetadata::default();
-    meta.read_trajectory_metadata(db, id)?;
-    if meta.is_fork() {
-        return Ok(false);
-    }
-    let mut tables = db.prepare(
-        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
-         AND name NOT IN ('steps', 'gen_metadata', 'trajectory_meta', 'trajectory_metadata_blob')",
-    )?;
-    let mut rows = tables.query([])?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(0)?;
-        let identifier = name.replace('"', "\"\"");
-        if db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM \"{identifier}\")"),
-            [],
-            |row| row.get::<_, bool>(0),
-        )? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let suffix = name
+        .strip_prefix("magpie-")
+        .unwrap_or(name)
+        .strip_prefix("agy-models-");
+    suffix.is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        && paths.all(|other| other.as_ref() == Some(&path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::antigravity_clean::HISTORY;
+    use crate::commands::antigravity_clean::{index_name, HISTORY};
+    use crate::commands::antigravity_scan::scan;
+    use crate::commands::antigravity_store::{CLI, DESKTOP, MAGPIE, METADATA, T3};
+    use crate::commands::sessions::SessionOrigin;
 
     const PROBE: &str = "aaaaaaaa-0000-4000-8000-000000000001";
     const OTHER: &str = "bbbbbbbb-0000-4000-8000-000000000002";
 
     fn probe_summary(root: &Path) -> Connection {
+        summary_in(root, "magpie-agy-models-Ab12Cd")
+    }
+
+    fn summary_in(root: &Path, directory: &str) -> Connection {
         let db = Connection::open(root.join(INDEX_DB)).unwrap();
         db.execute_batch(
             "CREATE TABLE conversation_summaries (
@@ -318,7 +199,7 @@ mod tests {
             )",
         )
         .unwrap();
-        let workspace = tauri::Url::from_file_path(root.join("magpie-agy-models-Ab12Cd")).unwrap();
+        let workspace = tauri::Url::from_file_path(root.join(directory)).unwrap();
         db.execute(
             "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
             [PROBE, &serde_json::json!([workspace.as_str()]).to_string()],
@@ -343,35 +224,156 @@ mod tests {
     }
 
     #[test]
-    fn browsing_distinguishes_empty_probes_from_records_with_history_or_messages() {
-        use crate::commands::antigravity_scan::scan;
-        use crate::commands::antigravity_store::MAGPIE;
+    fn only_one_known_probe_workspace_qualifies() {
+        let uri = |name: &str| {
+            tauri::Url::from_file_path(std::env::temp_dir().join(name))
+                .unwrap()
+                .to_string()
+        };
+        let current = "agy-models-6pGUiD";
+        let legacy = "magpie-agy-models-6pGUiD";
+        for name in [current, legacy] {
+            assert!(probe_workspace(&[uri(name)]));
+        }
+        #[cfg(target_os = "macos")]
+        assert!(probe_workspace(&[
+            "file:///var/tmp/agy-models-6pGUiD".into(),
+            "file:///private/var/tmp/agy-models-6pGUiD".into(),
+        ]));
+        for other in [legacy, "other/agy-models-6pGUiD", "agy-models-Ab12Cd"] {
+            assert!(!probe_workspace(&[uri(current), uri(other)]));
+        }
+        for name in [
+            "agy-probe-Ab12Cd",
+            "agy-bridge-Ab12Cd",
+            "my-agy-models-Ab12Cd",
+            "agy-models-12345",
+            "agy-models-1234567",
+            "agy-models-12345_",
+        ] {
+            assert!(!probe_workspace(&[uri(name)]), "{name}");
+        }
+        assert!(!probe_workspace(&[]));
+    }
 
+    #[test]
+    fn empty_sessions_are_filtered_across_clients_without_becoming_probes() {
+        use SessionOrigin::{App, Cli, Vscode};
+        for (provider, dir, source, origin) in [
+            (DESKTOP, ".gemini/antigravity", 1, App),
+            (DESKTOP, ".gemini/antigravity", 22, Vscode),
+            (CLI, ".gemini/antigravity-cli", 17, Cli),
+            (
+                T3,
+                ".t3/userdata/providers/antigravity/demo/antigravity-acp",
+                17,
+                Cli,
+            ),
+            (
+                MAGPIE,
+                ".local/state/agy-bridge/agy-home/antigravity-cli",
+                17,
+                Cli,
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().canonicalize().unwrap();
+            let root = home.join(dir);
+            fs::create_dir_all(&root).unwrap();
+            let summary = summary_in(&root, "agy-bridge-Ab12Cd");
+            let db = session_database(&root);
+            db.execute("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_type INTEGER, source INTEGER)", []).unwrap();
+            db.execute(
+                "INSERT INTO trajectory_meta VALUES (?1, 4, ?2)",
+                rusqlite::params![PROBE, source],
+            )
+            .unwrap();
+            let row = scan(&home, provider).unwrap().pop().unwrap();
+            assert_eq!(row.origin, origin);
+            assert!(row.empty_session && !row.background_request && !row.index_only);
+            assert!(!root.join(".anti-power-clean.lock").exists());
+            if provider == MAGPIE {
+                assert_eligible(&root, &summary, false);
+            }
+            db.execute("INSERT INTO steps VALUES (1)", []).unwrap();
+            assert!(!scan(&home, provider).unwrap()[0].empty_session);
+        }
+    }
+
+    #[test]
+    fn only_empty_probes_without_history_files_or_links_are_hidden_and_cleanable() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
         let root = home.join(".local/state/agy-bridge/accounts/test/.gemini/antigravity-cli");
-        fs::create_dir_all(&root).unwrap();
-        let summary = probe_summary(&root);
-        let row = || {
-            let mut rows = scan(&home, MAGPIE).unwrap();
-            assert_eq!(rows.len(), 1);
-            rows.pop().unwrap()
-        };
-        assert!(row().index_only && row().background_request);
+        fs::create_dir_all(root.join("cache")).unwrap();
+        let summary = summary_in(&root, "agy-models-6pGUiD");
+        let index = scan(&home, MAGPIE).unwrap().pop().unwrap();
+        assert!(index.index_only && index.empty_session && index.background_request);
         let db = session_database(&root);
-        assert!(!row().index_only && row().background_request);
+        let check = |empty| {
+            let row = scan(&home, MAGPIE).unwrap().pop().unwrap();
+            assert!(!row.index_only);
+            assert_eq!((row.empty_session, row.background_request), (empty, empty));
+            assert_eligible(&root, &summary, empty);
+        };
         assert!(!root.join(".anti-power-clean.lock").exists());
-        assert_eligible(&root, &summary, true);
-        fs::write(
-            root.join(HISTORY),
-            format!(r#"{{"conversationId":"{PROBE}"}}"#),
+        check(true);
+        for field in [
+            "title = 'note'",
+            "preview = 'text'",
+            "step_count = 1",
+            "last_user_input_step_index = 0",
+            "nesting_depth = 1",
+        ] {
+            summary
+                .execute(&format!("UPDATE conversation_summaries SET {field}"), [])
+                .unwrap();
+            check(false);
+            summary
+                .execute_batch(
+                    "UPDATE conversation_summaries SET title = '', preview = '',
+                     step_count = 0, last_user_input_step_index = -1, nesting_depth = 0",
+                )
+                .unwrap();
+        }
+
+        let attachment = root.join("brain").join(PROBE).join("attachment");
+        fs::create_dir_all(attachment.parent().unwrap()).unwrap();
+        let history = serde_json::json!({"conversationId": PROBE});
+        let cache =
+            serde_json::json!({"conversations": { (PROBE): { "summary": { "Title": "Cached" } } }});
+        let fork = [
+            &[10, 79, 10, 36],
+            PROBE.as_bytes(),
+            &[18, 39, 194, 1, 36],
+            OTHER.as_bytes(),
+        ]
+        .concat();
+        for (path, data) in [
+            (root.join(HISTORY), history.to_string().into_bytes()),
+            (root.join(METADATA), cache.to_string().into_bytes()),
+            (root.join(index_name(MAGPIE)), fork),
+            (attachment, b"keep".to_vec()),
+        ] {
+            fs::write(&path, data).unwrap();
+            check(false);
+            fs::remove_file(path).unwrap();
+        }
+        db.execute_batch(
+            "CREATE TABLE gen_metadata (id INTEGER); INSERT INTO gen_metadata VALUES (1)",
         )
         .unwrap();
-        assert!(!row().background_request);
-        fs::write(root.join(HISTORY), "").unwrap();
+        check(false);
+        db.execute_batch("DELETE FROM gen_metadata;
+            CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_type INTEGER, source INTEGER)").unwrap();
+        db.execute("INSERT INTO trajectory_meta VALUES (?1, 4, 16)", [PROBE])
+            .unwrap();
+        check(false);
+        db.execute("UPDATE trajectory_meta SET source = 17", [])
+            .unwrap();
+        check(true);
         db.execute("INSERT INTO steps VALUES (1)", []).unwrap();
-        assert!(!row().background_request);
-        assert_eligible(&root, &summary, false);
+        check(false);
     }
 
     #[test]

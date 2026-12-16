@@ -147,6 +147,9 @@
       <div v-if="scanError" v-reveal-result="scanError" class="sv-feedback sv-error" role="alert">
         {{ $t('sessionViewer.scanFailed', { error: scanError }) }}
       </div>
+      <div v-if="versions.logGuardError" class="sv-feedback sv-error" role="alert">
+        {{ $t('logGuard.restoreFailed', { error: versions.logGuardError }) }}
+      </div>
       <div v-if="scanStatus.warnings.length" ref="recoveryBanner" class="sv-feedback sv-error" role="alert">
         <div>{{ $t('sessionViewer.recoveryPending') }}</div>
         <ul>
@@ -534,6 +537,7 @@ interface SessionMeta extends TreeRow {
   summary: string | null;
   projectDir: string | null;
   titleOnlyPath?: string;
+  emptySession: boolean;
   backgroundRequest: boolean;
 }
 
@@ -591,7 +595,8 @@ function loadCleanOptions(): CleanOptions {
 
 const clientIds = ['antigravity', 'agy', 'vscode'] as const;
 type Provider = typeof clientIds[number] | ExternalApp;
-const versions = ref<Partial<Record<Provider, string | null>>>({});
+type ClientVersions = Partial<Record<Provider, string | null>> & { showLogGuard: boolean; logGuardError?: string | null };
+const versions = ref<ClientVersions>({ showLogGuard: false });
 function sourceLabel(provider: Provider) {
   const name = t('sessionViewer.providers.' + provider);
   const version = versions.value[provider];
@@ -601,7 +606,7 @@ function sourceLabel(provider: Provider) {
 let versionRequest = 0;
 async function refreshVersions() {
   const request = ++versionRequest;
-  const next = await invoke<Record<Provider, string | null>>('client_versions').catch(() => ({}));
+  const next = await invoke<ClientVersions>('client_versions').catch(() => ({ showLogGuard: true }));
   if (request === versionRequest) versions.value = next;
 }
 const originOptions = computed(() => {
@@ -660,7 +665,7 @@ function hasSessionData(row: SessionMeta) {
   return !row.indexOnly && !row.titleOnlyPath;
 }
 function isConversation(row: SessionMeta) {
-  return hasSessionData(row) && !row.backgroundRequest;
+  return hasSessionData(row) && !row.emptySession && !row.backgroundRequest;
 }
 const conversations = computed(() => hideAuxiliary.value ? sessions.value.filter(isConversation) : sessions.value);
 const externalSources = computed(() => scanStatus.value.externalApps.map(id => ({
@@ -761,7 +766,7 @@ function recordPath(session: SessionMeta) {
 }
 
 function sessionName(session: SessionMeta): string {
-  if (session.providerId === 'magpie' && session.backgroundRequest && !session.title) {
+  if (session.providerId === 'magpie' && session.emptySession && session.backgroundRequest) {
     return t('sessionViewer.modelProbe', { id: session.sessionId.slice(0, 8) });
   }
   return session.title || session.sessionId.slice(0, 12);
@@ -982,7 +987,7 @@ function openSession(target: SessionTarget) {
   scanPendingSession();
 }
 
-defineExpose({ openSession, cancelPendingSession, showSource, sessionCount, externalSources, externalSource, deletionPending, actionsBusy });
+defineExpose({ openSession, cancelPendingSession, showSource, versions, sessionCount, externalSources, externalSource, deletionPending, actionsBusy });
 onMounted(() => {
   document.addEventListener('pointerdown', closeMenuOutside);
   document.addEventListener('keydown', closeMenuOnEscape);

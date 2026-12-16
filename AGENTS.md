@@ -6,13 +6,14 @@ English | [中文](AGENTS_ZH.md)
 
 Anti-Power is a desktop tool (Tauri + Vue) that lists, exports, and cleans local sessions for the Antigravity App, VS Code extension, and CLI (`agy`). It also clears empty model probe sessions from Magpie's agy stores. The earlier IDE patches (Markdown copy, LaTeX, Mermaid) were removed after v4.0.0.
 
-Anti-Power manages Usage Monitor and Task log guard. Log checks stay read-only; gentle mode installs rules only, and strict mode adds a command hook.
+Anti-Power manages Usage Monitor and Task log guard. On Antigravity App 2.40.1+, hide Task log guard and uninstall only unmodified bundled guard files via the existing uninstall path; keep the page and files for older or unknown versions. Log checks stay read-only; gentle mode installs rules only, and strict mode adds a command hook.
 
 ## Layout
 
 - `patcher/src-tauri/src/commands/`: Rust backend
   - `antigravity_store.rs`: store roots, ID validation, symlink-safe path resolution
   - `antigravity_scan.rs`: session listing and message loading
+  - `empty_sessions.rs`: shared checks for empty sessions across stores, independent of workspace names
   - `subagents.rs`: subagent identity and fork navigation metadata
   - `session_export.rs`, `session_archive.rs`: Markdown exports and portable single-session ZIP backups
   - `deletion_preview.rs`: pre-deletion subagent and index preview
@@ -48,7 +49,7 @@ Magpie uses shared and per-account `antigravity-cli/` stores (see README), each 
 
 Cleanup targets are identified by store root and UUID. The viewer uses `trajectory_meta.source` for the originating client and matches index-only records across stores by UUID. Under each root, a session can appear in `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (summaries, FTS, parents), the summary index, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (the Antigravity CLI prompt history), and plugin `sidecar_data/`. Outside the stores, the Antigravity App keeps window state in `app_storage.json`, and CC Switch keeps sync progress in `~/.cc-switch/cc-switch.db` and its backups. The README lists what cleanup removes and what it leaves.
 
-Last checked on macOS against Antigravity App 2.40.1, Antigravity CLI 1.5.30, and the VS Code extension 1.14.0. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
+Last checked on macOS against Antigravity App 2.41.1, Antigravity CLI 1.5.32, the VS Code extension 1.14.0, and Usage Monitor 1.6.4. Antigravity IDE (`~/.gemini/antigravity-ide`) is out of scope.
 
 ## Cleanup rules
 

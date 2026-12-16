@@ -47,7 +47,9 @@ pub struct SessionMeta {
     /// A surviving title is still data, never a deletable index-only record
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_only_path: Option<String>,
-    /// Display classification only, never used as permission to delete
+    /// Verified empty regardless of workspace name, for display filtering only
+    pub empty_session: bool,
+    /// Known model probes and generated requests, never permission to delete
     pub background_request: bool,
 }
 

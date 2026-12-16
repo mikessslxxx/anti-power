@@ -92,6 +92,7 @@ const session = (id, subagent = null) => ({
   forkParentId: null,
   subagent,
   indexOnly: false,
+  emptySession: false,
   backgroundRequest: false,
   lastActiveAt: null,
 });
@@ -155,18 +156,17 @@ async function guard(t, { status = 'readOnly', large = [], ask, props } = {}) {
 }
 
 test('guard reads status at startup and scans only on visits or refresh', async t => {
-  const updates = t.mock.fn();
   const find = t.mock.fn();
   const { state, inputs, read, scan } = await guard(t, {
-    props: { active: false, onStatus: updates, onFind: find },
+    props: { active: false, onFind: find },
   });
   assert.equal(scan.mock.callCount(), 0);
-  assert.deepEqual(callArgs(updates), [['readOnly']]);
+  assert.equal(state.status, 'readOnly');
   read.mock.mockImplementation(() => 'gentle');
   inputs.active = true;
   await settled();
   assert.equal(scan.mock.callCount(), 1);
-  assert.deepEqual(callArgs(updates), [['readOnly'], ['gentle']]);
+  assert.equal(state.status, 'gentle');
   state.findSession('.gemini/antigravity/brain/ABC/.system_generated/tasks/task-1.log');
   assert.deepEqual(callArgs(find), [['abc']]);
   inputs.active = false;
@@ -665,6 +665,22 @@ test('a failed Magpie store stops cleanup and a failed rescan clears stale rows 
   assert.deepEqual(state.sessions, []);
 });
 
+test('only the latest client version result controls log guard visibility', async t => {
+  const pending = Promise.withResolvers();
+  const versions = t.mock.fn(() => { throw new Error('Unavailable'); });
+  versions.mock.mockImplementationOnce(() => pending.promise);
+  const current = { antigravity: '2.41.1', showLogGuard: false, logGuardError: 'Modified files' };
+  versions.mock.mockImplementationOnce(() => current, 1);
+  const state = await scannedViewer(t, { client_versions: versions });
+  assert.equal(state.versions.showLogGuard, false);
+  await state.refreshSessions();
+  pending.resolve({ antigravity: '2.40.0', showLogGuard: true });
+  await settled();
+  assert.deepEqual(state.versions, current);
+  await state.refreshSessions();
+  assert.equal(state.versions.showLogGuard, true);
+});
+
 test('compact layout follows window changes until unmount', t => {
   const media = Object.assign(new EventTarget(), { matches: true });
   const { state, unmount } = mount(t, 'App.vue', {
@@ -695,7 +711,7 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
     modules: {
       '@tauri-apps/api/event': { listen: async (_name, callback) => { receive = callback; return stop; } },
     },
-    render: state => { state.viewer = { openSession, cancelPendingSession, showSource: noop }; },
+    render: state => { state.viewer ??= { openSession, cancelPendingSession, showSource: noop, versions: { showLogGuard: false } }; },
   });
   const id = '12345678-0000-0000-0000-000000000001';
   const url = 'antipower://session/antigravity/' + id;
@@ -710,11 +726,18 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
   assert.equal(cancelPendingSession.mock.callCount(), 1);
   receive({ payload: [url] });
   assert.equal(state.view, 'sessions');
+  state.switchView('guard');
+  assert.equal(state.view, 'sessions');
+  state.viewer.versions.showLogGuard = true;
   for (const [view, count] of [['monitor', 2], ['guard', 3]]) {
     state.switchView(view);
     assert.equal(state.view, view);
     assert.equal(cancelPendingSession.mock.callCount(), count);
   }
+  state.viewer.versions.showLogGuard = false;
+  assert.equal(state.view, 'sessions');
+  state.viewer.versions.showLogGuard = true;
+  state.switchView('guard');
   state.findLogSession(id);
   assert.equal(state.view, 'sessions');
   assert.deepEqual(callArgs(openSession).pop(), [{ ...target(id), provider: null }]);
@@ -1132,6 +1155,34 @@ test('the display option reveals background, index-only and title-only rows toge
   assert.equal(state.canBatchExport, true);
   state.hideAuxiliary = true;
   assert.equal(state.selectedSession, null);
+});
+
+test('only verified empty sessions disappear and only known probes use the probe label', async t => {
+  const empty = { ...session('b814f092-142b-44dd-9c42-826799051402'), emptySession: true };
+  const unknown = { ...empty, providerId: 'magpie', sourcePath: '/magpie/empty.db' };
+  const probe = { ...session('probe'), providerId: 'magpie', emptySession: true, backgroundRequest: true };
+  const missingLog = { ...session('missing-log'), providerId: 'magpie' };
+  const load = t.mock.fn(() => []);
+  const state = await scannedViewer(t, {
+    scan_sessions: () => inventory([empty, unknown, probe, missingLog], { externalApps: ['magpie'] }),
+    load_session_messages: load,
+  });
+  assert.equal(load.mock.callCount(), 0);
+  assert.equal(state.sessionCount, 1);
+  assert.equal(state.externalSources[0].count, 1);
+  assert.equal(state.sessionName(empty), 'b814f092-142');
+  assert.equal(state.sessionName(unknown), 'b814f092-142');
+  assert.equal(state.sessionName(probe), 'sessionViewer.modelProbe');
+  await state.selectSession(state.filteredSessions[0]);
+  assert.deepEqual(state.filteredSessions.map(row => row.sessionId), ['missing-log']);
+  state.searchQuery = 'b814f092';
+  assert.equal(state.filteredSessions.length, 0);
+  state.searchQuery = empty.sessionId.toUpperCase();
+  assert.deepEqual(state.filteredSessions.map(row => row.providerId), ['antigravity', 'magpie']);
+  state.searchQuery = '';
+  state.hideAuxiliary = false;
+  assert.equal(state.sessionCount, 4);
+  assert.equal(state.externalSources[0].count, 3);
 });
 
 test('the previous display choice survives the filter change and never changes cleanup settings', async t => {

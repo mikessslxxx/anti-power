@@ -34,6 +34,7 @@ struct Candidate {
     file_at: Option<SystemTime>,
     has_content_file: bool,
     step_count: Option<i64>,
+    probe_workspace: bool,
 }
 
 #[derive(Default)]
@@ -107,24 +108,26 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
     let mut warnings = Vec::new();
     let mut candidates = Candidates::default();
     collect_files(root, &mut candidates, &mut warnings);
+    let mut empty_ids = BTreeSet::new();
     read_source(root, INDEX_DB, &mut warnings, |path| {
-        read_index(path, &mut candidates)
-    });
-    read_source(root, METADATA, &mut warnings, |path| {
-        read_metadata(path, &mut candidates)
-    });
-    read_source(root, index_name(provider_id), &mut warnings, |path| {
-        for (id, summary) in indexed_entries(&fs::read(path)?, provider_id == DESKTOP, false)? {
-            candidates.indexed(id).agent.read_indexed_fork(summary, id);
+        let db = open_db(path)?;
+        read_index(&db, &mut candidates)?;
+        // A missing transcript alone says nothing about the original session data
+        if candidates
+            .rows
+            .values()
+            .any(|row| row.step_count == Some(0) && row.title.is_none() && row.summary.is_none())
+        {
+            empty_ids =
+                super::empty_sessions::verified_ids(root, &db, |_, _| true).unwrap_or_default();
         }
         Ok(())
     });
-    // If a store cannot be verified, leave its records visible
-    let probes = if provider_id == MAGPIE {
-        super::magpie_probes::empty_probe_ids(root).unwrap_or_default()
-    } else {
-        BTreeSet::new()
-    };
+    let errors = read_fallbacks(root, provider_id, &mut candidates);
+    if !errors.is_empty() {
+        empty_ids.clear();
+        warnings.extend(errors);
+    }
     for (id, mut candidate) in candidates.rows {
         if candidate.title.is_none() && candidate.has_content_file {
             if let Ok(preview) = transcript_messages(root, &id, PREVIEW_BYTES) {
@@ -170,10 +173,17 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
                 .is_some_and(|s| s.starts_with('{')),
             _ => false,
         };
-        let background_request = !is_fork
-            && subagent.is_none()
-            && (probes.contains(&id)
-                || (!index_only && check_prompt && is_generated_request(root, &id, provider_id)));
+        let standalone = !is_fork && subagent.is_none();
+        let empty_session = standalone
+            && candidate.title.is_none()
+            && candidate.summary.is_none()
+            && empty_ids.contains(&id);
+        let background_request =
+            (empty_session && provider_id == MAGPIE && candidate.probe_workspace)
+                || (standalone
+                    && !index_only
+                    && check_prompt
+                    && is_generated_request(root, &id, provider_id));
         let source_path = conversation_path(root, &id).to_string_lossy().into_owned();
         sessions.push(SessionMeta {
             provider_id: provider_id.to_owned(),
@@ -190,6 +200,7 @@ fn scan_root(root: &Path, provider_id: &str) -> (Vec<SessionMeta>, Vec<String>) 
             source_path,
             index_only,
             title_only_path,
+            empty_session,
             background_request,
         });
     }
@@ -756,8 +767,7 @@ fn read_source(
     }
 }
 
-fn read_index(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
-    let db = open_db(path)?;
+fn read_index(db: &Connection, candidates: &mut Candidates) -> ScanResult<()> {
     let mut tables = db.prepare(
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN
          ('conversation_summaries', 'conversation_parents', 'conversations_fts')",
@@ -766,7 +776,7 @@ fn read_index(path: &Path, candidates: &mut Candidates) -> ScanResult<()> {
     let mut errors = Vec::new();
     for name in names {
         let name = name?;
-        if let Err(error) = read_index_table(&db, &name, candidates) {
+        if let Err(error) = read_index_table(db, &name, candidates) {
             errors.push(format!("{name}: {error}"));
         }
     }
@@ -804,10 +814,49 @@ fn read_index_table(
             candidate.step_count = row.get("step_count").ok();
             candidate.title = summary_text(index_text(row, "title"), 120);
             candidate.summary = summary_text(index_text(row, "preview"), 160);
-            candidate.project_dir = index_text(row, "workspace_uris").and_then(workspace_dir);
+            let uris = workspace_uris(row);
+            candidate.project_dir = uris.iter().find_map(|uri| file_uri_path(uri));
+            candidate.probe_workspace =
+                candidate.step_count == Some(0) && super::magpie_probes::probe_workspace(&uris);
             candidate.indexed_at = index_time(row, "last_modified_time").filter(|time| *time != 0);
         }
     }
+    Ok(())
+}
+
+fn read_fallbacks(root: &Path, provider_id: &str, candidates: &mut Candidates) -> Vec<String> {
+    let mut warnings = Vec::new();
+    read_source(root, METADATA, &mut warnings, |path| {
+        read_metadata(path, candidates)
+    });
+    read_source(root, index_name(provider_id), &mut warnings, |path| {
+        for (id, summary) in indexed_entries(&fs::read(path)?, provider_id == DESKTOP, false)? {
+            candidates.indexed(id).agent.read_indexed_fork(summary, id);
+        }
+        Ok(())
+    });
+    warnings
+}
+
+// Probe cleanup must respect the same cached text and fork links as the viewer
+pub(super) fn protect_fallbacks(root: &Path, ids: &mut BTreeSet<String>) -> ScanResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut cached = Candidates::default();
+    let warnings = read_fallbacks(root, MAGPIE, &mut cached);
+    if !warnings.is_empty() {
+        return Err(warnings.join(", ").into());
+    }
+    let protected: HashSet<_> = cached
+        .rows
+        .into_iter()
+        .filter(|(_, row)| {
+            row.title.is_some() || row.summary.is_some() || row.agent.fork_parent_id().is_some()
+        })
+        .map(|(id, _)| id.to_ascii_lowercase())
+        .collect();
+    ids.retain(|id| !protected.contains(&id.to_ascii_lowercase()));
     Ok(())
 }
 
@@ -865,9 +914,10 @@ fn index_time(row: &Row<'_>, name: &str) -> Option<u64> {
     }
 }
 
-fn workspace_dir(value: &str) -> Option<String> {
-    let uris = serde_json::from_str::<Vec<String>>(value).ok()?;
-    uris.iter().find_map(|uri| file_uri_path(uri))
+pub(super) fn workspace_uris(row: &Row<'_>) -> Vec<String> {
+    index_text(row, "workspace_uris")
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default()
 }
 
 fn file_uri_path(uri: &str) -> Option<String> {
@@ -934,24 +984,6 @@ fn collect_files(root: &Path, candidates: &mut Candidates, warnings: &mut Vec<St
 // Split at the first dot and keep it so "<id>" and "<id>." stay distinct
 fn artifact_name(name: &str) -> (&str, &str) {
     name.split_at(name.find('.').unwrap_or(name.len()))
-}
-
-pub(super) fn has_conversation_data(db: &Connection) -> rusqlite::Result<bool> {
-    let mut tables = db.prepare(
-        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('steps', 'gen_metadata')",
-    )?;
-    let tables = tables.query_map([], |row| row.get::<_, String>(0))?;
-    for table in tables {
-        let sql = match table?.as_str() {
-            "steps" => "SELECT EXISTS(SELECT 1 FROM steps)",
-            "gen_metadata" => "SELECT EXISTS(SELECT 1 FROM gen_metadata)",
-            _ => continue,
-        };
-        if db.query_row(sql, [], |row| row.get::<_, bool>(0))? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn scan_entry<T>(path: &Path, result: io::Result<T>, warnings: &mut Vec<String>) -> Option<T> {
@@ -2120,7 +2152,7 @@ mod tests {
                  CREATE TABLE gen_metadata (data BLOB);",
             )
             .unwrap();
-            assert!(!has_conversation_data(&db).unwrap());
+            assert!(super::super::empty_sessions::empty_database(&db, id).unwrap());
             assert!(path.metadata().unwrap().len() > 0);
         }
         fs::write(conversation_path(&root, &upper_orphan), []).unwrap();

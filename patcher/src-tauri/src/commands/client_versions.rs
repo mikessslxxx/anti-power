@@ -1,6 +1,7 @@
 //! Detect installed session sources and client versions
 
 use super::antigravity_store::{MAGPIE, T3};
+use semver::Version;
 use serde::Serialize;
 use serde_json::Value;
 use std::env;
@@ -14,15 +15,17 @@ use tokio::io::AsyncReadExt;
 pub(super) const VSCODE_EXTENSION_ID: &str = "google.google-antigravity";
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClientVersions {
-    antigravity: Option<String>,
-    agy: Option<String>,
-    vscode: Option<String>,
+    antigravity: Option<Version>,
+    agy: Option<Version>,
+    vscode: Option<Version>,
+    show_log_guard: bool,
+    log_guard_error: Option<String>,
 }
 
-fn version(text: &str) -> Option<String> {
-    let text = text.trim().trim_start_matches('v');
-    semver::Version::parse(text).ok().map(|v| v.to_string())
+fn version(text: &str) -> Option<Version> {
+    Version::parse(text.trim().trim_start_matches('v')).ok()
 }
 
 pub(super) fn vscode_extensions_dir(insiders: bool) -> &'static Path {
@@ -33,7 +36,7 @@ pub(super) fn vscode_extensions_dir(insiders: bool) -> &'static Path {
     })
 }
 
-fn vscode_version(home: &Path) -> Option<String> {
+fn vscode_version(home: &Path) -> Option<Version> {
     [false, true].into_iter().find_map(|insiders| {
         let path = home
             .join(vscode_extensions_dir(insiders))
@@ -57,7 +60,7 @@ fn vscode_version(home: &Path) -> Option<String> {
 }
 
 // Read just the root package.json from Electron's packed resources
-fn desktop_version(resources: &Path) -> Option<String> {
+fn desktop_version(resources: &Path) -> Option<Version> {
     let path = resources.join("app.asar");
     if !fs::metadata(&path).ok()?.is_file() {
         return None;
@@ -225,7 +228,7 @@ fn installed_in(dirs: &[PathBuf]) -> Vec<&'static str> {
         .collect()
 }
 
-async fn cli_version() -> Option<String> {
+async fn cli_version() -> Option<Version> {
     let mut dirs = path_dirs();
     // Finder and the Dock do not inherit the user's interactive shell PATH
     if let Some(home) = env::home_dir() {
@@ -241,7 +244,7 @@ async fn cli_version() -> Option<String> {
     query_cli_version(&exe).await
 }
 
-async fn query_cli_version(exe: &Path) -> Option<String> {
+async fn query_cli_version(exe: &Path) -> Option<Version> {
     const MAX_OUTPUT: u64 = 8192;
     let mut command = tokio::process::Command::new(exe);
     #[cfg(windows)]
@@ -280,21 +283,24 @@ async fn query_cli_version(exe: &Path) -> Option<String> {
         .ok()?
 }
 
+// Refreshing the installed clients also retires the guard on supported App versions
 #[tauri::command]
-pub async fn client_versions() -> ClientVersions {
-    let manifests = tauri::async_runtime::spawn_blocking(|| {
-        (
-            resources().iter().find_map(|dir| desktop_version(dir)),
-            env::home_dir().as_deref().and_then(vscode_version),
-        )
-    });
-    let agy = cli_version().await;
-    let (antigravity, vscode) = manifests.await.unwrap_or_default();
-    ClientVersions {
-        antigravity,
-        agy,
-        vscode,
-    }
+pub async fn client_versions() -> Result<ClientVersions, String> {
+    let cli = tauri::async_runtime::spawn(cli_version());
+    let mut clients = super::sessions::session_worker(|home| {
+        let antigravity = resources().iter().find_map(|dir| desktop_version(dir));
+        let guard = super::log_guard::show_or_restore(home, antigravity.as_ref());
+        Ok(ClientVersions {
+            antigravity,
+            agy: None,
+            vscode: vscode_version(home),
+            show_log_guard: matches!(guard, Ok(true)),
+            log_guard_error: guard.err().map(|e| e.to_string()),
+        })
+    })
+    .await?;
+    clients.agy = cli.await.unwrap_or_default();
+    Ok(clients)
 }
 
 #[cfg(test)]
@@ -340,7 +346,7 @@ mod tests {
         };
         assert_eq!(
             probe("printf '%9000s' x >&2; echo 'agy v1.2.3'"),
-            Some("1.2.3".to_owned())
+            Some(Version::new(1, 2, 3))
         );
         assert_eq!(probe("echo 'agy v1.2.3'; printf '%9000s' x"), None);
         assert_eq!(probe("echo 'agy v1.2.3'; exit 1"), None);
@@ -359,7 +365,7 @@ mod tests {
         ]"#,
         )
         .unwrap();
-        assert_eq!(vscode_version(home.path()).as_deref(), Some("1.14.0"));
+        assert_eq!(vscode_version(home.path()), Some(Version::new(1, 14, 0)));
     }
 
     #[test]
@@ -379,7 +385,10 @@ mod tests {
         archive.extend(package);
         let path = resources.path().join("app.asar");
         fs::write(&path, &archive).unwrap();
-        assert_eq!(desktop_version(resources.path()).as_deref(), Some("2.34.0"));
+        assert_eq!(
+            desktop_version(resources.path()),
+            Some(Version::new(2, 34, 0))
+        );
         fs::write(&path, &archive[..archive.len() - 3]).unwrap();
         assert!(desktop_version(resources.path()).is_none());
         // A complete JSON value can still be shorter than its declared ASAR member

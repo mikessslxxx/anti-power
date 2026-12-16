@@ -5462,7 +5462,7 @@ mod tests {
         let probe = workspace("magpie-agy-models-Ab12Cd");
         let history = "00000000-0000-4000-8000-000000000004";
         for (id, uris) in [
-            (TARGET, probe.clone()),
+            (TARGET, workspace("agy-models-6pGUiD")),
             (FORK, probe.clone()),
             (NESTED, workspace("my-magpie-agy-models-Ab12Cd")),
             (history, probe),

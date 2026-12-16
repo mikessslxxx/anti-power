@@ -3,6 +3,7 @@
 use super::antigravity_store::{checked_file, checked_path};
 use super::plugin_install::{plugins_dir, publish_directory, PLUGINS};
 use super::sessions::session_worker;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -94,19 +95,28 @@ fn status(home: &Path) -> GuardStatus {
     }
 }
 
+// Only older or undetected Apps need the guard; 2.40.1 reduced background disk writes
+pub(super) fn show_or_restore(home: &Path, app: Option<&Version>) -> super::Result<bool> {
+    if app.is_none_or(|v| v.cmp_precedence(&Version::new(2, 40, 1)).is_lt()) {
+        return Ok(true);
+    }
+    change(home, None, ReadOnly)?;
+    Ok(false)
+}
+
 fn change(
     home: &Path,
-    expected: GuardStatus,
+    expected: Option<GuardStatus>,
     mode: GuardStatus,
-) -> Result<GuardStatus, Box<dyn std::error::Error>> {
+) -> super::Result<GuardStatus> {
     let _guard = CHANGE
         .lock()
         .map_err(|_| "Task log plugin lock unavailable")?;
     let current = status(home);
     if current == Conflict || matches!(mode, Legacy | Conflict) {
-        return Err("Unexpected task log plugin files or mode".into());
+        return Err("Unverified task log plugin files or mode".into());
     }
-    if current != expected {
+    if expected.is_some_and(|previous| previous != current) {
         return Err("The plugin changed; refresh and try again".into());
     }
     if mode == current {
@@ -165,7 +175,7 @@ pub async fn set_log_guard(
     expected: GuardStatus,
     mode: GuardStatus,
 ) -> Result<GuardStatus, String> {
-    session_worker(move |home| change(home, expected, mode).map_err(|e| e.to_string())).await
+    session_worker(move |home| change(home, Some(expected), mode).map_err(|e| e.to_string())).await
 }
 
 #[cfg(test)]
@@ -177,7 +187,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         assert_eq!(status(home), ReadOnly);
-        change(home, ReadOnly, ReadOnly).unwrap();
+        change(home, Some(ReadOnly), ReadOnly).unwrap();
         assert!(!home.join(".gemini").exists());
         let hooks = home.join(".gemini/config/hooks.json");
         fs::create_dir_all(hooks.parent().unwrap()).unwrap();
@@ -185,7 +195,7 @@ mod tests {
         let dir = home.join(PLUGINS).join(NAME);
         let mut previous = ReadOnly;
         for mode in [Gentle, Gentle, Strict, Gentle, ReadOnly, Strict, ReadOnly] {
-            assert_eq!(change(home, previous, mode).unwrap(), mode);
+            assert_eq!(change(home, Some(previous), mode).unwrap(), mode);
             assert_eq!(dir.join("rules/AGENTS.md").is_file(), mode != ReadOnly);
             assert_eq!(dir.join("hooks.json").exists(), mode == Strict);
             assert_eq!(dir.join("guard.mjs").exists(), mode == Strict);
@@ -196,14 +206,34 @@ mod tests {
     }
 
     #[test]
+    fn app_upgrade_removes_only_the_bundled_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let visible = |app: &str| show_or_restore(home, Version::parse(app).ok().as_ref()).unwrap();
+        assert!(!visible("2.40.1"));
+        assert!(!home.join(".gemini").exists());
+        for mode in [Gentle, Strict] {
+            change(home, Some(ReadOnly), mode).unwrap();
+            for app in ["unknown", "2.9.9", "2.40.0", "2.40.1-rc.1"] {
+                assert!(visible(app));
+                assert_eq!(status(home), mode);
+            }
+            for app in ["2.40.1", "2.40.1+build", "2.41.1", "2.100.0", "3.0.0"] {
+                assert!(!visible(app));
+                assert_eq!(status(home), ReadOnly);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_stale_and_invalid_modes() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
-        change(home, ReadOnly, Gentle).unwrap();
-        assert!(change(home, ReadOnly, Strict).is_err());
-        assert!(change(home, Strict, ReadOnly).is_err());
-        assert!(change(home, Gentle, Conflict).is_err());
-        assert!(change(home, Gentle, Legacy).is_err());
+        change(home, Some(ReadOnly), Gentle).unwrap();
+        assert!(change(home, Some(ReadOnly), Strict).is_err());
+        assert!(change(home, Some(Strict), ReadOnly).is_err());
+        assert!(change(home, Some(Gentle), Conflict).is_err());
+        assert!(change(home, Some(Gentle), Legacy).is_err());
         assert_eq!(status(home), Gentle);
     }
 
@@ -212,12 +242,13 @@ mod tests {
         for name in ["unrelated", "rules/other", "guard.mjs", "rules/AGENTS.md"] {
             let tmp = tempfile::tempdir().unwrap();
             let home = tmp.path();
-            change(home, ReadOnly, Strict).unwrap();
+            change(home, Some(ReadOnly), Strict).unwrap();
             let custom = home.join(PLUGINS).join(NAME).join(name);
             fs::write(&custom, "changed").unwrap();
             assert_eq!(status(home), Conflict);
-            assert!(change(home, Strict, Gentle).is_err());
-            assert!(change(home, Conflict, ReadOnly).is_err());
+            assert!(show_or_restore(home, Some(&Version::new(2, 40, 1))).is_err());
+            assert!(change(home, Some(Strict), Gentle).is_err());
+            assert!(change(home, Some(Conflict), ReadOnly).is_err());
             assert_eq!(fs::read_to_string(custom).unwrap(), "changed");
         }
     }
@@ -230,15 +261,16 @@ mod tests {
         let home = tmp.path();
         let elsewhere = tempfile::tempdir().unwrap();
         symlink(elsewhere.path(), home.join(".gemini")).unwrap();
-        assert!(change(home, ReadOnly, Gentle).is_err());
+        assert!(change(home, Some(ReadOnly), Gentle).is_err());
         assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
         fs::remove_file(home.join(".gemini")).unwrap();
-        change(home, ReadOnly, Gentle).unwrap();
+        change(home, Some(ReadOnly), Gentle).unwrap();
         let rules = home.join(PLUGINS).join(NAME).join("rules");
         let moved = elsewhere.path().join("rules");
         fs::rename(&rules, &moved).unwrap();
         symlink(&moved, &rules).unwrap();
-        assert!(change(home, Gentle, ReadOnly).is_err());
+        assert!(change(home, Some(Gentle), ReadOnly).is_err());
+        assert!(show_or_restore(home, Some(&Version::new(2, 41, 1))).is_err());
         assert!(moved.join("AGENTS.md").exists());
     }
 }

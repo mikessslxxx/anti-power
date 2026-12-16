@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.40.1-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.30-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.41.1-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.32-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity for VS Code 1.14.0"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
 </p>
@@ -16,16 +16,16 @@
   English | <a href="README_ZH.md">中文</a>
 </p>
 
-Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Code extension** in one place: expand a session to read subagent findings, export Markdown transcripts or ZIP backups, clean up leftover index entries, or manage Usage Monitor and Task log guard in the sidebar.
+Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Code extension** in one place. Expand a session to read subagent findings, export Markdown transcripts or ZIP backups, clean up leftover index entries, or manage Usage Monitor in the sidebar.
 
 [Download the latest release](https://github.com/mikessslxxx/anti-power/releases/latest) · [Installation](#installation) · [What gets cleaned](#what-gets-cleaned)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/sessions-en-dark.png">
-  <img src="docs/assets/screenshots/sessions-en.png" alt="T3 Code and Magpie in the sidebar and the Scheduler subagent's HTTP 429 diagnosis in pulse-rss">
+  <img src="docs/assets/screenshots/sessions-en.png" alt="T3 Code and Magpie in the sidebar and the Queue subagent's HTTP 429 diagnosis in pulse-rss">
 </picture>
 
-*Anti-Power v5.7.0-rc.1 · macOS · pulse-rss example sessions*
+*Anti-Power v5.7.1 · macOS · pulse-rss example sessions*
 
 ## Features
 
@@ -38,9 +38,9 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 - Marks **Index only** records in the session list; choose **Open full session** in details when only one full copy shares the same ID
 - Reads and exports Antigravity sessions from T3 Code and Magpie in the sidebar; full sessions stay read-only
 - Previews and clears empty Magpie model probes by storage directory
-- Finds large task logs and their sessions with [Task log guard](#task-log-guard)
+- Finds large logs and their sessions with [Task log guard](#task-log-guard) on earlier or unknown App versions
 
-Session storage checked on macOS with Antigravity App 2.40.1, Antigravity CLI 1.5.30, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Session storage checked on macOS with Antigravity App 2.41.1, Antigravity CLI 1.5.32, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Installation
 
@@ -97,7 +97,9 @@ Cleanup removes the following data by source and session ID:
 
 For App and CLI indexes, the list shows the store next to **Index only** and infers the originating client from matching full copies (or **Unknown origin** if missing or conflicting).
 
-In **Options**, **Hide empty and background records** is on by default and affects only the list and sidebar counts. It hides index-only records; T3 Code title-only entries and temporary text generation requests; and Magpie empty model probes, automatic titles, and input suggestions. Clear the option or search by full session ID to see them. The cleanup options below it are off by default, and each choice is remembered separately.
+In **Options**, **Hide empty and background records** is on by default and affects only the list and sidebar counts. It hides index-only records, verified empty sessions, T3 Code title-only entries and temporary text generation requests, and Magpie model probes, automatic titles, and input suggestions. Clear the option or search by full session ID to see them. The cleanup options below it are off by default, and each choice is remembered separately.
+
+Across all sources, a standalone session is hidden as empty only when its summary, database, history, and attachments are all empty, regardless of workspace name. A missing transcript alone leaves it visible.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-en-dark.png">
@@ -131,18 +133,20 @@ T3 Code reads `~/.t3/userdata/providers/antigravity/<profile>/antigravity-acp` (
 
 ### Magpie model probes
 
-Records in the Magpie list are read-only. Quit Magpie and Antigravity clients, then select **Clean Magpie model probes** in **Options**. After you confirm the directories and counts, Anti-Power rechecks each store and permanently removes empty `magpie-agy-models-*` probes with zero steps and no input, including their indexes; regular sessions, automatic title and suggestion requests, and their indexes stay intact.
+Records in the Magpie list are read-only. Quit Magpie and Antigravity clients, then select **Clean Magpie model probes** in **Options**. After you confirm the directories and counts, Anti-Power rechecks each store. It permanently removes an empty probe and its index only when the workspace name is `agy-models-*` or `magpie-agy-models-*` (6 ASCII letters or digits). Other empty sessions, regular sessions, automatic title and suggestion requests, and their indexes stay intact.
 
 Under `XDG_STATE_HOME` (default `~/.local/state`), Anti-Power looks for `antigravity-cli/` in `agy-bridge/accounts/<account>/.gemini/`, `agy-bridge/agy-home/`, and the older `magpie-agy-bridge/agy-home/`. If `AGY_BRIDGE_GEMINI_DIR` points to a custom absolute path, only its `antigravity-cli/` is used.
 
 ## Task log guard
+
+[Antigravity App 2.40.1](https://antigravity.google/docs/changelog/#rel-hub-2.40.1) reduced background disk writes during active sessions and long-running commands. On startup or refresh, Anti-Power hides this page on App 2.40.1+ and auto-uninstalls the unmodified bundled plugin (restart running clients to unload it), leaving the folder untouched with a warning if it contains edits, unknown files, or symlinks. Earlier or unknown App versions keep their settings and sidebar entry.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/guard-en-dark.png">
   <img src="docs/assets/screenshots/guard-en.png" alt="Task log guard with read-only checks and two optional protection modes">
 </picture>
 
-Even with `head -n`, one long line can inflate a background task log. Further output can trigger [repeated full rewrites](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). Open **Task log guard** in the sidebar to check for large logs.
+On earlier versions, even with `head -n`, one long line can inflate a background task log. Further output can trigger [repeated full rewrites](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). Open **Task log guard** in the sidebar to check for large logs.
 
 - **Read-only** (default): opening the page or clicking **Refresh** compares log sizes and modification times two seconds apart across App, CLI, and CC Switch profiles. Logs reaching 5 MiB are listed, changed logs first; use **Find session** and cancel excessive output in the original client. Requires no plugin and does not measure SSD writes.
 - **Gentle protection** (recommended): installs [rules](patcher/src-tauri/anti-power-log-guard/rules/AGENTS.md) suggesting narrower searches and bounded previews. No command interception or Node.js required.

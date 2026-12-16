@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.40.1-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.30-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.41.1-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.32-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
   <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
 </p>
@@ -16,7 +16,7 @@
   <a href="README.md">English</a> | 中文
 </p>
 
-汇集查看 **Antigravity App**, **CLI** (`agy`) 和 **VS Code 扩展** 的本地会话: 展开查看子代理结果, 导出 Markdown 或 ZIP 备份, 清理已删会话的残留索引, 也可在侧边栏管理用量监控和任务日志防护.
+汇集查看 **Antigravity App**, **CLI** (`agy`) 和 **VS Code 扩展** 的本地会话. 展开查看子代理结果, 导出 Markdown 或 ZIP 备份, 清理已删会话的残留索引, 也可在侧边栏管理用量监控.
 
 [下载最新正式版](https://github.com/mikessslxxx/anti-power/releases/latest) · [安装和运行](#安装和运行) · [清理范围](#清理范围)
 
@@ -25,7 +25,7 @@
   <img src="docs/assets/screenshots/sessions-zh.png" alt="侧边栏中的 T3 Code 和 Magpie 入口, 以及 pulse-rss 请求调度子代理对 HTTP 429 的排查结论">
 </picture>
 
-*Anti-Power v5.7.0-rc.1 · macOS · pulse-rss 示例会话*
+*Anti-Power v5.7.1 · macOS · pulse-rss 示例会话*
 
 ## 功能
 
@@ -38,9 +38,9 @@
 - 在会话列表中标出 **仅索引** 记录; 同 ID 的完整会话只有一条时, 可在详情中点击 **打开完整会话** 查看
 - 从侧边栏查看和导出 T3 Code 和 Magpie 的 Antigravity 会话; 完整会话只读
 - 按存储目录预览并批量清理 Magpie 空模型探测会话
-- 通过[任务日志防护](#任务日志防护)查找大日志和对应会话
+- 旧版或版本未知的 App 可通过[任务日志防护](#任务日志防护)查找大日志和对应会话
 
-会话存储已在 macOS 上用 Antigravity App 2.40.1, Antigravity CLI 1.5.30 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+会话存储已在 macOS 上用 Antigravity App 2.41.1, Antigravity CLI 1.5.32 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 安装和运行
 
@@ -97,7 +97,9 @@ Markdown 保留用户与助手消息全文及时间戳. ZIP 保留原会话 ID, 
 
 App 和 CLI 的 **仅索引** 记录会在旁边标出所在存储, 并按同 ID 的完整副本推断来源 (缺失或冲突时显示 **来源未知**).
 
-在 **选项** 中, **隐藏仅索引、仅标题和后台记录** 默认勾选, 仅影响列表显示和侧栏计数, 包括仅索引记录, T3 Code 仅标题记录和临时文本生成请求, 以及 Magpie 空模型探测, 自动标题和输入建议请求. 取消勾选或搜索完整会话 ID 即可查看. 下方随删除一并清理的选项默认关闭, 各项选择会单独保存.
+在 **选项** 中, **隐藏仅索引、仅标题和后台记录** 默认勾选, 仅影响列表显示和侧栏计数, 涵盖仅索引记录, 已核实的空会话, T3 Code 仅标题记录和临时文本生成请求, 以及 Magpie 模型探测, 自动标题和输入建议请求. 取消勾选或搜索完整会话 ID 即可查看. 下方随删除一并清理的选项默认关闭, 各项选择会单独保存.
+
+所有来源均按内容判空, 不依赖工作目录名: 仅当独立会话的摘要, 数据库, 历史和附件均为空时才隐藏; 仅缺少对话正文仍会显示.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/options-zh-dark.png">
@@ -131,18 +133,20 @@ T3 Code 默认读取 `~/.t3/userdata/providers/antigravity/<profile>/antigravity
 
 ### Magpie 模型探测会话
 
-Magpie 列表中的记录均只读. 退出 Magpie 和 Antigravity 客户端后, 在 **选项** 中选择 **清理 Magpie 模型探测会话**, 确认各目录和数量后按目录复核并永久删除 `magpie-agy-models-*` 下 0 步且无输入的空探测会话及其索引; 普通会话, 自动标题和输入建议请求及其索引均保留.
+Magpie 列表中的记录均只读. 退出 Magpie 和 Antigravity 客户端后, 在 **选项** 中选择 **清理 Magpie 模型探测会话**, 确认各目录和数量后按目录复核. 仅永久删除工作目录名为 `agy-models-*` 或 `magpie-agy-models-*` (`*` 为 6 位字母或数字) 的空探测会话及其索引. 其他空会话, 普通会话, 自动标题和输入建议请求及其索引均保留.
 
 在 `XDG_STATE_HOME` (默认 `~/.local/state`) 下查找 `agy-bridge/accounts/<账号>/.gemini/`, `agy-bridge/agy-home/` 和旧版 `magpie-agy-bridge/agy-home/` 中的 `antigravity-cli/`. 若 `AGY_BRIDGE_GEMINI_DIR` 指向自定义绝对路径, 只使用该路径下的 `antigravity-cli/`.
 
 ## 任务日志防护
+
+[Antigravity App 2.40.1](https://antigravity.google/docs/changelog/#rel-hub-2.40.1) 减少了活跃会话和长耗时命令的后台磁盘写入. 启动或刷新时检测到 App 2.40.1 及以上版本, 会隐藏此页面并自动卸载未修改的防护插件 (重启运行中的客户端后生效); 若目录有改动, 未知文件或符号链接, 则保留原样并提示. 旧版或版本未知时保留原有设置和入口.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/guard-zh-dark.png">
   <img src="docs/assets/screenshots/guard-zh.png" alt="任务日志防护页面的只读检测和两种可选防护模式">
 </picture>
 
-即使用了 `head -n`, 一行超长输出也可能让后台任务日志膨胀, 后续输出又会触发[全量重写](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). 在侧边栏打开 **任务日志防护** 即可检查.
+在旧版 App 中, 即使用了 `head -n`, 一行超长输出也可能让后台任务日志膨胀, 后续输出又会触发[全量重写](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). 在侧边栏打开 **任务日志防护** 即可检查.
 
 - **只读检测** (默认): 打开页面或点击 **刷新** 时, 间隔 2 秒比较 App, CLI 和 CC Switch 配置档中任务日志的大小和修改时间. 列出达到 5 MiB 的日志, 有变化的排在前面; 点击 **查找会话** 定位, 若任务仍在大量输出请在原客户端取消. 无需安装插件, 不测量 SSD 写入量.
 - **温和防护** (推荐): 安装[规则](patcher/src-tauri/anti-power-log-guard/rules/AGENTS.md), 提醒 AI 缩小搜索范围并限制预览输出. 不拦截命令, 无需 Node.js.
