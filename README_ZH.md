@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=%E7%89%88%E6%9C%AC&amp;color=blue" alt="最新正式版"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.41.1-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.32-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.42.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.6.1-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity VS Code 扩展 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.5-green.svg" alt="Usage Monitor 1.6.5"></a>
 </p>
 
 <p align="center">
@@ -38,9 +38,8 @@
 - 在会话列表中标出 **仅索引** 记录; 同 ID 的完整会话只有一条时, 可在详情中点击 **打开完整会话** 查看
 - 从侧边栏查看和导出 T3 Code 和 Magpie 的 Antigravity 会话; 完整会话只读
 - 按存储目录预览并批量清理 Magpie 空模型探测会话
-- 旧版或版本未知的 App 可通过[任务日志防护](#任务日志防护)查找大日志和对应会话
 
-会话存储已在 macOS 上用 Antigravity App 2.41.1, Antigravity CLI 1.5.32 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
+会话存储已在 macOS 上用 Antigravity App 2.42.0, Antigravity CLI 1.6.1 和 Google Antigravity VS Code 扩展 (`google.google-antigravity`) 1.14.0 核对. Windows 和 Linux 安装包尚未实测. 不支持 Antigravity IDE (`~/.gemini/antigravity-ide`).
 
 ## 安装和运行
 
@@ -51,6 +50,8 @@
 - **Linux**: `anti-power-linux.AppImage`
 
 预发布版及从 v5.6.6 或更早版本升级均需手动安装. 从 v5.7.0 起, Anti-Power 在启动时及之后每 24 小时检查一次正式版更新, 后台下载并验证签名和版本, 退出时安装 (隐藏或最小化窗口会让应用继续运行). 可在 **关于** 中手动检查更新, 查看下载进度, 或选择 **更新并退出** / **立即更新并重启**.
+
+从 v5.7.2 起, Anti-Power 启动时会自动删除旧插件 `anti-power-log-guard` 目录 (含改过的文件), 升级前请备份自定义规则.
 
 从源码运行需要 Node.js 22.12+ 和 Rust 1.95+:
 
@@ -107,7 +108,7 @@ App 和 CLI 的 **仅索引** 记录会在旁边标出所在存储, 并按同 ID
 </picture>
 
 - **Antigravity App 网页缓存**: 清空 Antigravity App 数据目录下的 `Cache/` 和 `Code Cache/`. 这两个共用目录可能留有会话 ID; 应用会自动重建缓存, 下次启动稍慢.
-- **Usage Monitor 会话记录**: 无本地副本留存时 (包括 T3 Code 和 Magpie 中的副本), 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App/CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 以及 CLI 历史缓存标题和 Usage Monitor 1.6.4 的对应搜索条目 (含工作区路径和产物名), 保留用量和费用历史. 退出 Antigravity 客户端, 独立运行的 Usage Monitor 及 macOS 上的 UsageMonitorBar 后点击 **刷新**, 可继续清理. 勾选此项时, 刷新也会清理此前已删的 App 和 CLI 会话记录.
+- **Usage Monitor 会话记录**: 无本地副本留存时 (包括 T3 Code 和 Magpie 中的副本), 清除 SQLite 账本, JSON 迁移备份和旧版缓存中已删 App/CLI 会话及所选 VS Code 扩展会话 (含随删子代理) 的标题与提问, 以及 CLI 历史缓存标题和 Usage Monitor 1.6.4+ 的对应搜索条目 (含工作区路径和产物名), 保留用量和费用历史. 退出 Antigravity 客户端, 独立运行的 Usage Monitor 及 macOS 上的 UsageMonitorBar 后点击 **刷新**, 可继续清理. 勾选此项时, 刷新也会清理此前已删的 App 和 CLI 会话记录.
 - **CC Switch 会话记录**: 从 `~/.cc-switch/` 的 `cc-switch.db` 及 `backups/*.db` 中删除所选会话及对应来源已无残留会话的同步进度 (`session_log_sync`), 并压缩数据库 (CC Switch 运行时跳过主库压缩, 退出后刷新即可复查). 不含对话正文的用量与费用历史会保留.
 - **Cockpit Tools 会话记录**: 按来源清除 `~/.cockpit_tools/antigravity_token_usage` 或旧目录 `~/.antigravity_cockpit` 下 v6 SQLite 缓存中的会话 ID, 用量和标题 (支持默认 App/CLI 存储及 T3 Code 配置档), 保留账号配额历史和设置. 退出 Cockpit Tools 后点击 **刷新** 可重试.
 
@@ -116,6 +117,8 @@ Cockpit Tools 会根据本地会话重新统计用量; 即使未勾选此项, �
 会话删除提交后, 即使临时目录仍有残留, 也会继续清理应用数据, Usage Monitor, CC Switch 和 Cockpit Tools; 未完成项会列入结果并在后续扫描时重试 (macOS 和 Linux 上含当前用户拥有的只读临时目录及旧版本残留).
 
 删除前须退出 Antigravity App, CLI 及运行该扩展的 VS Code 窗口; Antigravity IDE 运行时同样会拒绝清理. 清理被拦截时会显示阻塞进程的名称和 PID. 删除无法撤销.
+
+CLI 1.6+ 启用共享服务后, 退出终端仍可能有任务在运行. 用 `agy server status` 确认任务结束后, 执行 `agy server stop` 再重试清理.
 
 点击 **刷新** 会清除上次操作的结果提示, 仅保留新扫描中仍需处理的事项.
 
@@ -137,23 +140,6 @@ Magpie 列表中的记录均只读. 退出 Magpie 和 Antigravity 客户端后, 
 
 在 `XDG_STATE_HOME` (默认 `~/.local/state`) 下查找 `agy-bridge/accounts/<账号>/.gemini/`, `agy-bridge/agy-home/` 和旧版 `magpie-agy-bridge/agy-home/` 中的 `antigravity-cli/`. 若 `AGY_BRIDGE_GEMINI_DIR` 指向自定义绝对路径, 只使用该路径下的 `antigravity-cli/`.
 
-## 任务日志防护
-
-[Antigravity App 2.40.1](https://antigravity.google/docs/changelog/#rel-hub-2.40.1) 减少了活跃会话和长耗时命令的后台磁盘写入. 启动或刷新时检测到 App 2.40.1 及以上版本, 会隐藏此页面并自动卸载未修改的防护插件 (重启运行中的客户端后生效); 若目录有改动, 未知文件或符号链接, 则保留原样并提示. 旧版或版本未知时保留原有设置和入口.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/guard-zh-dark.png">
-  <img src="docs/assets/screenshots/guard-zh.png" alt="任务日志防护页面的只读检测和两种可选防护模式">
-</picture>
-
-在旧版 App 中, 即使用了 `head -n`, 一行超长输出也可能让后台任务日志膨胀, 后续输出又会触发[全量重写](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). 在侧边栏打开 **任务日志防护** 即可检查.
-
-- **只读检测** (默认): 打开页面或点击 **刷新** 时, 间隔 2 秒比较 App, CLI 和 CC Switch 配置档中任务日志的大小和修改时间. 列出达到 5 MiB 的日志, 有变化的排在前面; 点击 **查找会话** 定位, 若任务仍在大量输出请在原客户端取消. 无需安装插件, 不测量 SSD 写入量.
-- **温和防护** (推荐): 安装[规则](patcher/src-tauri/anti-power-log-guard/rules/AGENTS.md), 提醒 AI 缩小搜索范围并限制预览输出. 不拦截命令, 无需 Node.js.
-- **严格防护**: 确认后添加 [PreToolUse 钩子](https://antigravity.google/docs/hooks/), 每次调用 `run_command` 前用 Node.js 检查并拦截可能大量输出的递归搜索或 `tail -f` 等命令. 可能误拦或漏检, 无法中止已有任务或限制数据库写入.
-
-切换到温和防护会移除钩子, 卸载后恢复只读检测. Anti-Power 会保留 `~/.gemini/config/plugins/anti-power-log-guard` 中未知或改过的文件. 变更后重启客户端, 在 **Customizations → Installed** 检查插件状态, 或在 CLI 用 `/hooks` 查看钩子.
-
 ## 用量监控
 
 在侧边栏的 **用量监控** 页面可将 [Usage Monitor 最新正式版](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) 安装到 `~/.gemini/config/plugins/usage-monitor` 或卸载. 在 Antigravity 的 **Customizations → Installed** 中启用后即可查看缓存命中率和账号额度. 如果启用了 CLI 状态栏或 `#usage` 钩子, 卸载前请先在 Usage Monitor 中关闭.
@@ -164,7 +150,7 @@ macOS 上如另装了 UsageMonitorBar, 卸载插件前请先运行 `node ~/.gemi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitor-zh-dark.png">
-  <img src="docs/assets/screenshots/monitor-zh.png" alt="用量监控页中 Usage Monitor 1.6.4 的更新跳转补丁按钮和已启用的 VS Code 状态栏监控">
+  <img src="docs/assets/screenshots/monitor-zh.png" alt="用量监控页中的更新跳转补丁按钮和已启用的 VS Code 状态栏监控">
 </picture>
 
 macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用挂载**, 使用顶栏或输入框中的用量胶囊.
@@ -172,7 +158,7 @@ macOS 用户可先退出 Antigravity, 再点击 **启动 Antigravity 并启用�
 VS Code 支持两种独立方式:
 
 - 用量胶囊需要 Usage Monitor v1.5.7 及以上. 首次启用调试端口后, 需完全退出并重开 VS Code. Usage Monitor 检测到活动端口后, 默认将胶囊挂载在 Antigravity 聊天输入框旁, 面板顶栏可打开当前会话.
-- **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 和 1.14.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 启用, 更新或还原后重载对应窗口.
+- **启用状态栏监控** 适用于已验证的 Google Antigravity VS Code 扩展 1.13.0 和 1.14.0 构建. 底栏显示当前会话最近一次已完成调用的输出速度, 首字延迟和上下文占用 (无会话指标时显示最低剩余额度). 悬停可查看各池额度与重置时间. 已安装旧补丁时, 点击 **更新状态栏补丁**. 启用, 更新或还原后重载对应窗口.
 
 如果之前用 v5.1–5.2 安装过 Anti-Power Usage, 可先在旧版中卸载它并还原 CLI 状态栏. 原账本保留在本机, Usage Monitor 不会导入.
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { parseNavigation, type SessionSource, type View } from "./navigation";
@@ -8,7 +8,6 @@ import TitleBar from "./components/TitleBar.vue";
 import SideNav from "./components/SideNav.vue";
 import AboutModal from "./components/AboutModal.vue";
 import UsageMonitorPage from "./components/UsageMonitorPage.vue";
-import TaskLogGuard from "./components/TaskLogGuard.vue";
 import SessionViewer from "./components/SessionViewer.vue";
 import FlowBackground from "./components/FlowBackground.vue";
 
@@ -25,30 +24,18 @@ const showAbout = ref(false);
 const monitorVersion = ref<string | null | undefined>(undefined);
 const viewer = ref<InstanceType<typeof SessionViewer> | null>(null);
 const monitor = ref<InstanceType<typeof UsageMonitorPage> | null>(null);
-const guard = ref<InstanceType<typeof TaskLogGuard> | null>(null);
 const about = ref<InstanceType<typeof AboutModal> | null>(null);
 let unlisten: UnlistenFn | undefined;
 let disposed = false;
 
-const showLogGuard = computed(() => viewer.value?.versions.showLogGuard ?? false);
-watch(showLogGuard, visible => {
-  if (!visible && view.value === "guard") view.value = "sessions";
-}, { flush: "sync" });
-
 function switchView(next: View | SessionSource) {
-  if (next === "guard" && !showLogGuard.value) return;
-  if (next === "monitor" || next === "guard") {
+  if (next === "monitor") {
     view.value = next;
     viewer.value?.cancelPendingSession();
   } else {
     view.value = "sessions";
     viewer.value?.showSource(next);
   }
-}
-
-function findLogSession(id: string) {
-  switchView("sessions");
-  viewer.value?.openSession({ kind: "session", id, provider: null, profile: null });
 }
 
 function navigate(urls: string[]) {
@@ -104,8 +91,6 @@ onUnmounted(() => {
         :sources="viewer?.externalSources ?? []"
         :deletion-pending="viewer?.deletionPending"
         :monitor-version="monitorVersion"
-        :show-log-guard="showLogGuard"
-        :guard-status="guard?.status"
         :update-ready="about?.ready"
         @open-about="showAbout = true"
       />
@@ -121,20 +106,13 @@ onUnmounted(() => {
           :active="view === 'monitor'"
           @installed="monitorVersion = $event"
         />
-        <TaskLogGuard
-          v-if="showLogGuard"
-          ref="guard"
-          v-show="view === 'guard'"
-          :active="view === 'guard'"
-          @find="findLogSession"
-        />
       </main>
     </div>
 
     <AboutModal
       ref="about"
       :open="showAbout"
-      :busy="viewer?.actionsBusy || monitor?.changing || guard?.busy"
+      :busy="viewer?.actionsBusy || monitor?.changing"
       :version="version"
       :githubUrl="GITHUB_URL"
       @close="showAbout = false"

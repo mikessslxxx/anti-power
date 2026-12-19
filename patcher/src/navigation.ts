@@ -1,4 +1,4 @@
-export type View = 'sessions' | 'monitor' | 'guard';
+export type View = 'sessions' | 'monitor';
 export type ExternalApp = 't3code' | 'magpie';
 export type SessionSource = 'sessions' | ExternalApp;
 

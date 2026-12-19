@@ -10,10 +10,9 @@ mod updates;
 use commands::{
     client_versions, configure_export_directory, delete_magpie_probes, delete_sessions,
     export_session_archive, export_session_markdown, get_export_directory, install_plugin,
-    launch_antigravity, launch_vscode_overlay, load_session_messages, log_guard_status,
-    plugin_status, preview_magpie_probes, preview_session_deletion, refresh_plugin_links,
-    scan_sessions, scan_task_logs, set_log_guard, set_vscode_quota_patch, stop_orphan_hub,
-    uninstall_plugin,
+    launch_antigravity, launch_vscode_overlay, load_session_messages, plugin_status,
+    preview_magpie_probes, preview_session_deletion, refresh_plugin_links, scan_sessions,
+    set_vscode_quota_patch, stop_orphan_hub, uninstall_plugin,
 };
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -40,6 +39,11 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            if let Some(home) = std::env::home_dir() {
+                if let Err(error) = commands::remove_retired_guard(&home) {
+                    eprintln!("Could not remove anti-power-log-guard: {error}");
+                }
+            }
             #[cfg(target_os = "macos")]
             app.manage(macos::PendingHide::default());
             let handle = app.handle().clone();
@@ -71,9 +75,6 @@ pub fn run() {
             updates::install_update,
             client_versions,
             scan_sessions,
-            scan_task_logs,
-            log_guard_status,
-            set_log_guard,
             stop_orphan_hub,
             load_session_messages,
             get_export_directory,

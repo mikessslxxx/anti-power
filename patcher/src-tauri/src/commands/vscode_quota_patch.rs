@@ -37,13 +37,15 @@ const BUILDS: [ExtensionBuild; 2] = [
 const START: &str = "/* Anti-Power VS Code quota begin */";
 const END: &str = "/* Anti-Power VS Code quota end */";
 const SCRIPT: &str = include_str!("../../vscode-quota/status.js");
-const LEGACY_PATCH_SHA256: [&str; 6] = [
+const LEGACY_PATCH_SHA256: [&str; 8] = [
     "81ea851b07470974e600c14e84e2f78dc09725189c4c33bcb76ca1a47edc01a5",
     "c1ed02ec4e9d353b4a63446a5da6d1c57f010a843ae99f281fc704e2d97cbe7d",
     "6bc8d49218bcdb244d78c43ca8c19b6cd331a6a65cb8bc9b836bfcb908fd3414",
     "cfaa004b474fe756027cf0c70f2c4a7aa1352f9d6711530726063c909749a8ed",
     "bb3a8038b5679d24cb51d2e33d81ee05d4577f0916d085a5ca67d333b5bdc655",
     "3ff18a8504fd1b96f905ea98143ffd1a597fb9bf019588e0b061ade3482c28df",
+    "e51fdd0e354ab662438673a34290b13787ba02aa62dc499465eb59c9ecf1e16a",
+    "ac6f9645d7b1c68e5f56f60f4e2923c1549f635fc3dde8a22e7aad20c096b754",
 ];
 
 #[derive(Debug, Serialize)]
@@ -268,47 +270,39 @@ mod tests {
 
     #[test]
     fn updates_and_uninstalls_the_previous_patch() {
-        let build = build_for(V13).unwrap();
-        let current = build.patch_text();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(current.as_bytes())),
-            "e51fdd0e354ab662438673a34290b13787ba02aa62dc499465eb59c9ecf1e16a"
-        );
-        let (prefix, rest) = current.split_once("        routeId = '';\n").unwrap();
-        let (_, suffix) = rest.split_once("        routeId = id;\n").unwrap();
-        let previous_route = "        routeId = '';
-        render();
-        if (!id || view !== routeView) {
-          detachRouteView();
-          if (id) {
-            const subscription = { dispose() {
-              if (routeSubscription !== subscription) return;
-              routeView = undefined;
-              routeSubscription = undefined;
-              routeId = '';
-              clearSessionMetrics();
-              try { render(); } catch {}
-            } };
-            view.subscriptions.push(subscription);
-            routeSubscription = subscription;
-            routeView = view;
-          }
+        // Recreate the v5.7.1 single-request patch
+        for build in &BUILDS {
+            let current = build.patch_text();
+            let mut previous = current.clone();
+            let reader = previous.find("  function lastResponse").unwrap()
+                ..previous.find("    const firstToken").unwrap();
+            previous.replace_range(reader, "  function latestSessionMetrics(trajectory) {
+    const steps = trajectory?.steps ?? [];
+    const index = steps.findLastIndex(step => step.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' &&
+      step.status === 'CORTEX_STEP_STATUS_DONE' && step.metadata?.modelUsage);
+    if (index < 0) return null;
+    const metadata = steps[index].metadata;
+    const stepIndex = Number(metadata.sourceTrajectoryStepInfo?.stepIndex ?? index);
+    const call = (metadata.generatorMetadata?.find(entry => entry.chatModel) ??
+      trajectory.generatorMetadata?.findLast(entry => entry.stepIndices?.some(i => Number(i) === stepIndex)))?.chatModel;
+");
+            let start = previous.find("      const metrics = await").unwrap();
+            let end = start + previous[start..].find("      render();").unwrap();
+            previous.replace_range(start..end, "      const result = await callHub(serverUrl, 'GetCascadeTrajectory', { cascadeId: id, disableRehydration: true }, request);
+      if (request.signal.aborted || status.authStatus !== auth || server.getServerUrl() !== serverUrl) return;
+      sessionMetrics = latestSessionMetrics(result.trajectory);
+");
+            let stock = build.anchor;
+            let installed = format!("{previous}{stock}");
+            assert_eq!(
+                rewrite(&installed, build.version, true).unwrap().unwrap(),
+                format!("{current}{stock}")
+            );
+            assert_eq!(
+                rewrite(&installed, build.version, false).unwrap().unwrap(),
+                stock
+            );
         }
-        routeId = id;
-";
-        let previous = format!("{prefix}{previous_route}{suffix}");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(previous.as_bytes())),
-            "3ff18a8504fd1b96f905ea98143ffd1a597fb9bf019588e0b061ade3482c28df"
-        );
-
-        let stock = build.anchor;
-        let old_install = format!("{previous}{stock}");
-        assert_eq!(
-            rewrite(&old_install, V13, true).unwrap(),
-            rewrite(stock, V13, true).unwrap()
-        );
-        assert_eq!(rewrite(&old_install, V13, false).unwrap().unwrap(), stock);
     }
 
     #[test]
@@ -367,10 +361,11 @@ mod tests {
         for build in &BUILDS {
             let dir = fixtures.join(format!("{VSCODE_EXTENSION_ID}-{}", build.version));
             let source = fs::read_to_string(dir.join("extension.js")).unwrap();
-            let stock = rewrite(&source, build.version, false)
-                .unwrap()
-                .unwrap_or(source);
-            let patched = rewrite(&stock, build.version, true).unwrap().unwrap();
+            let original = rewrite(&source, build.version, false).unwrap();
+            let stock = original.as_deref().unwrap_or(&source);
+            let patched = rewrite(stock, build.version, true).unwrap().unwrap();
+            let updated = rewrite(&source, build.version, true).unwrap();
+            assert_eq!(updated.as_deref().unwrap_or(&source), patched);
             fs::write(&copy, &patched).unwrap();
             assert!(std::process::Command::new("node")
                 .arg("--check")

@@ -6,7 +6,7 @@
 
 Anti-Power 是一个桌面工具 (Tauri + Vue), 用来查看, 导出和清理 Antigravity App, VS Code 扩展和 Antigravity CLI (`agy`) 的本地会话, 也可清理 Magpie agy 存储中的空模型探测会话. 早期的 IDE 补丁 (Markdown 复制, LaTeX, Mermaid) 在 v4.0.0 之后已移除.
 
-Anti-Power 管理 Usage Monitor 和任务日志防护. 检测到 Antigravity App 2.40.1+ 时隐藏任务日志防护, 沿用卸载流程移除未修改的内置防护插件; 旧版或版本未知时保留页面和文件. 日志检测保持只读; 温和模式只安装规则, 严格模式额外安装命令钩子.
+Anti-Power 管理 Usage Monitor, 启动时自动移除旧插件 `anti-power-log-guard`.
 
 ## 目录
 
@@ -28,13 +28,12 @@ Anti-Power 管理 Usage Monitor 和任务日志防护. 检测到 Antigravity App
   - `usage_ledger.rs`: 将已删除会话折入 Anti-Power Usage 的匿名合计
   - `client_versions.rs`: 读取 App, CLI 和 VS Code 扩展版本, 检测 T3 Code 和 Magpie 是否已安装
   - `plugin_install.rs`: 下载, 安装和卸载 Usage Monitor, 以及 macOS 挂载启动器
-  - `log_guard.rs`, `task_logs.rs`: 管理内置的 `anti-power-log-guard` 插件, 比较任务日志元数据
   - `plugin_links.rs`: 为 Usage Monitor 注入 Anti-Power 跳转按钮
   - `vscode_quota_patch.rs`: 为已验证的 VS Code 扩展状态栏注入会话指标与额度补丁
   - `sessions.rs`: 会话 Tauri 命令及请求/响应类型
 - `patcher/src-tauri/src/macos.rs`: macOS 隐藏主窗口前先退出全屏
 - `patcher/src-tauri/src/updates.rs`: 下载已签名的正式版更新, 退出时或按需安装
-- `patcher/src/`: 共用 `AppPage.vue` 的 Vue 页面; `SessionViewer.vue` (`sessionTree.ts`, `SessionActions.vue` 和 `SessionMessages.vue`, 含 `markdown.ts` 与 `fileLink.ts`), 以及共用 `PluginRow.vue` 的 `UsageMonitorPage.vue` 和 `TaskLogGuard.vue`
+- `patcher/src/`: 共用 `AppPage.vue` 的 Vue 页面; `SessionViewer.vue` (`sessionTree.ts`, `SessionActions.vue` 和 `SessionMessages.vue`, 含 `markdown.ts` 与 `fileLink.ts`), 以及 `UsageMonitorPage.vue` (含 `PluginRow.vue`)
 - `patcher/src/locales/`: `zh-CN` 和 `en-US` 文案
 - `.github/workflows/release.yml`: 构建并签名安装包, 通过 `.github/scripts/prepare-release.py` 生成 `latest.json`
 
@@ -49,7 +48,7 @@ Magpie 使用 README 所述共享和分账号的 `antigravity-cli/` 存储, 每�
 
 清理目标由存储根目录和 UUID 共同确定. 列表按 `trajectory_meta.source` 区分创建客户端, 跨库的仅索引记录按 UUID 匹配来源. 在每个根目录下, 一个会话可能出现在 `conversations/`, `brain/`, `annotations/`, `presence/`, `conversation_summaries.db` (摘要, 全文索引, 父子关系), 摘要索引, `cache/last_conversations.json`, `cache/conversation_metadata.json`, `history.jsonl` (Antigravity CLI 的输入历史) 和插件的 `sidecar_data/`. 存储目录之外, Antigravity App 在 `app_storage.json` 中保存窗口状态, CC Switch 在 `~/.cc-switch/cc-switch.db` 及其备份中保存同步进度. 清理和保留的范围见 README.
 
-最近在 macOS 上核对的版本是 Antigravity App 2.41.1, Antigravity CLI 1.5.32, VS Code 扩展 1.14.0 和 Usage Monitor 1.6.4. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
+最近在 macOS 上核对的版本是 Antigravity App 2.42.0, Antigravity CLI 1.6.1, VS Code 扩展 1.14.0 和 Usage Monitor 1.6.5. Antigravity IDE (`~/.gemini/antigravity-ide`) 不在范围内.
 
 ## 清理规则
 

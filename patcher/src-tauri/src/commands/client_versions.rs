@@ -15,13 +15,10 @@ use tokio::io::AsyncReadExt;
 pub(super) const VSCODE_EXTENSION_ID: &str = "google.google-antigravity";
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ClientVersions {
     antigravity: Option<Version>,
     agy: Option<Version>,
     vscode: Option<Version>,
-    show_log_guard: bool,
-    log_guard_error: Option<String>,
 }
 
 fn version(text: &str) -> Option<Version> {
@@ -283,19 +280,14 @@ async fn query_cli_version(exe: &Path) -> Option<Version> {
         .ok()?
 }
 
-// Refreshing the installed clients also retires the guard on supported App versions
 #[tauri::command]
 pub async fn client_versions() -> Result<ClientVersions, String> {
     let cli = tauri::async_runtime::spawn(cli_version());
     let mut clients = super::sessions::session_worker(|home| {
-        let antigravity = resources().iter().find_map(|dir| desktop_version(dir));
-        let guard = super::log_guard::show_or_restore(home, antigravity.as_ref());
         Ok(ClientVersions {
-            antigravity,
+            antigravity: resources().iter().find_map(|dir| desktop_version(dir)),
             agy: None,
             vscode: vscode_version(home),
-            show_log_guard: matches!(guard, Ok(true)),
-            log_guard_error: guard.err().map(|e| e.to_string()),
         })
     })
     .await?;

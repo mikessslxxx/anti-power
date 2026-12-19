@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://github.com/mikessslxxx/anti-power/releases/latest"><img src="https://img.shields.io/github/v/release/mikessslxxx/anti-power?label=Version&amp;color=blue" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Antigravity_App-2.41.1-green.svg" alt="Antigravity App">
-  <img src="https://img.shields.io/badge/Antigravity_CLI-1.5.32-green.svg" alt="Antigravity CLI">
+  <img src="https://img.shields.io/badge/Antigravity_App-2.42.0-green.svg" alt="Antigravity App">
+  <img src="https://img.shields.io/badge/Antigravity_CLI-1.6.1-green.svg" alt="Antigravity CLI">
   <a href="https://marketplace.visualstudio.com/items?itemName=google.google-antigravity"><img src="https://img.shields.io/badge/Antigravity_VS_Code-1.14.0-green.svg" alt="Google Antigravity for VS Code 1.14.0"></a>
-  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.4-green.svg" alt="Usage Monitor 1.6.4"></a>
+  <a href="https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest"><img src="https://img.shields.io/badge/Usage_Monitor-1.6.5-green.svg" alt="Usage Monitor 1.6.5"></a>
 </p>
 
 <p align="center">
@@ -38,9 +38,8 @@ Browse local sessions from the **Antigravity App**, **CLI** (`agy`), and **VS Co
 - Marks **Index only** records in the session list; choose **Open full session** in details when only one full copy shares the same ID
 - Reads and exports Antigravity sessions from T3 Code and Magpie in the sidebar; full sessions stay read-only
 - Previews and clears empty Magpie model probes by storage directory
-- Finds large logs and their sessions with [Task log guard](#task-log-guard) on earlier or unknown App versions
 
-Session storage checked on macOS with Antigravity App 2.41.1, Antigravity CLI 1.5.32, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
+Session storage checked on macOS with Antigravity App 2.42.0, Antigravity CLI 1.6.1, and Google Antigravity for VS Code (`google.google-antigravity`) 1.14.0. The Windows and Linux builds are untested. Antigravity IDE (`~/.gemini/antigravity-ide`) is not supported.
 
 ## Installation
 
@@ -51,6 +50,8 @@ Download an installer from [Releases](https://github.com/mikessslxxx/anti-power/
 - **Linux**: `anti-power-linux.AppImage`
 
 Install prereleases and upgrades from v5.6.6 or earlier manually. From v5.7.0 onward, Anti-Power checks for stable releases at startup and every 24 hours. It downloads updates in the background, verifies the signature and version, and installs on quit (hiding or minimizing the window keeps the app running). Open **About** to check manually, track the download, and choose **Update and quit** or **Update and restart**.
+
+From v5.7.2 onward, Anti-Power deletes the retired `anti-power-log-guard` plugin directory on startup, including edited files; back up custom rules before upgrading.
 
 Running from source requires Node.js 22.12+ and Rust 1.95+:
 
@@ -107,7 +108,7 @@ Across all sources, a standalone session is hidden as empty only when its summar
 </picture>
 
 - **Antigravity App web cache**: empties `Cache/` and `Code Cache/` in the Antigravity App data folder. These shared folders may hold session IDs; the app rebuilds them, so the next launch is a little slower.
-- **Usage Monitor session records**: once no local copy remains (including in T3 Code or Magpie), clears titles, prompts, CLI history titles, and Usage Monitor 1.6.4 search entries (workspace paths and artifact names) from the SQLite ledger, JSON migration backup, and legacy cache for deleted App/CLI and selected VS Code extension sessions (with nested agents), keeping usage and cost history. Quit Antigravity clients, standalone Usage Monitor, and UsageMonitorBar on macOS, then click **Refresh** to finish cleanup. With this option selected, refreshing also clears records of previously deleted App and CLI sessions.
+- **Usage Monitor session records**: once no local copy remains (including in T3 Code or Magpie), clears titles, prompts, CLI history titles, and search entries in Usage Monitor 1.6.4+ (workspace paths and artifact names) from the SQLite ledger, JSON migration backup, and legacy cache for deleted App/CLI and selected VS Code extension sessions (with nested agents), keeping usage and cost history. Quit Antigravity clients, standalone Usage Monitor, and UsageMonitorBar on macOS, then click **Refresh** to finish cleanup. With this option selected, refreshing also clears records of previously deleted App and CLI sessions.
 - **CC Switch session records**: removes sync progress (`session_log_sync`) from `cc-switch.db` and `backups/*.db` under `~/.cc-switch/` for selected sessions and sessions with no trace left in their source, then compacts each database (skipping the live database while CC Switch is open; refresh after it exits to recheck). Usage and cost history contains no conversation text and is kept.
 - **Cockpit Tools session records**: clears IDs, usage, and titles by store from the v6 SQLite cache under `~/.cockpit_tools/antigravity_token_usage` or legacy `~/.antigravity_cockpit` (default App/CLI stores and T3 Code profiles), keeping account quota history and settings. Quit Cockpit Tools and click **Refresh** to retry.
 
@@ -116,6 +117,8 @@ Cockpit Tools recalculates usage from local sessions, so deleting a session can 
 Once deletion commits, cleanup continues for app data, Usage Monitor, CC Switch, and Cockpit Tools even if a temporary folder remains; later scans retry reported failures (including user-owned read-only temporary folders from earlier releases on macOS and Linux).
 
 Quit the Antigravity App, CLI, and any VS Code window running the extension before deleting; cleanup is also refused while Antigravity IDE is running. When blocked, Anti-Power reports the blocking process names and PIDs. Deletion cannot be undone.
+
+If the CLI 1.6+ shared server is enabled, tasks can keep running after the terminal closes. Check `agy server status`, run `agy server stop` once tasks finish, and retry cleanup.
 
 Click **Refresh** to clear previous action banners and keep only issues from the new scan.
 
@@ -137,23 +140,6 @@ Records in the Magpie list are read-only. Quit Magpie and Antigravity clients, t
 
 Under `XDG_STATE_HOME` (default `~/.local/state`), Anti-Power looks for `antigravity-cli/` in `agy-bridge/accounts/<account>/.gemini/`, `agy-bridge/agy-home/`, and the older `magpie-agy-bridge/agy-home/`. If `AGY_BRIDGE_GEMINI_DIR` points to a custom absolute path, only its `antigravity-cli/` is used.
 
-## Task log guard
-
-[Antigravity App 2.40.1](https://antigravity.google/docs/changelog/#rel-hub-2.40.1) reduced background disk writes during active sessions and long-running commands. On startup or refresh, Anti-Power hides this page on App 2.40.1+ and auto-uninstalls the unmodified bundled plugin (restart running clients to unload it), leaving the folder untouched with a warning if it contains edits, unknown files, or symlinks. Earlier or unknown App versions keep their settings and sidebar entry.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/guard-en-dark.png">
-  <img src="docs/assets/screenshots/guard-en.png" alt="Task log guard with read-only checks and two optional protection modes">
-</picture>
-
-On earlier versions, even with `head -n`, one long line can inflate a background task log. Further output can trigger [repeated full rewrites](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954). Open **Task log guard** in the sidebar to check for large logs.
-
-- **Read-only** (default): opening the page or clicking **Refresh** compares log sizes and modification times two seconds apart across App, CLI, and CC Switch profiles. Logs reaching 5 MiB are listed, changed logs first; use **Find session** and cancel excessive output in the original client. Requires no plugin and does not measure SSD writes.
-- **Gentle protection** (recommended): installs [rules](patcher/src-tauri/anti-power-log-guard/rules/AGENTS.md) suggesting narrower searches and bounded previews. No command interception or Node.js required.
-- **Strict protection**: after confirmation, adds a [PreToolUse hook](https://antigravity.google/docs/hooks/) that runs Node.js before each `run_command` call to block high-output searches and streams such as `tail -f`. May block valid commands or miss risky ones, and cannot stop running tasks or limit database writes.
-
-Switching to gentle removes the hook, and uninstalling restores read-only mode. Anti-Power preserves unknown or modified files in `~/.gemini/config/plugins/anti-power-log-guard`. After changes, restart the client and check **Customizations → Installed** or `/hooks` in the CLI.
-
 ## Usage Monitor
 
 Use the **Usage Monitor** page in the sidebar to install the latest official [Usage Monitor release](https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest) into `~/.gemini/config/plugins/usage-monitor`, or uninstall it. Enable the plugin in Antigravity under **Customizations → Installed** to view cache hit rates and account quotas. Before uninstalling, turn off the CLI status line and the `#usage` hook in Usage Monitor if you enabled them.
@@ -164,7 +150,7 @@ Installation adds two Anti-Power buttons to the official plugin. The panel heade
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/monitor-en-dark.png">
-  <img src="docs/assets/screenshots/monitor-en.png" alt="Usage Monitor 1.6.4 with the Update navigation patch button and VS Code status bar monitoring enabled">
+  <img src="docs/assets/screenshots/monitor-en.png" alt="Usage Monitor with the Update navigation patch button and VS Code status bar monitoring enabled">
 </picture>
 
 On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to use the top bar or composer overlay.
@@ -172,7 +158,7 @@ On macOS, quit Antigravity and choose **Launch Antigravity with debugging** to u
 VS Code supports two independent options:
 
 - The quota capsule requires Usage Monitor v1.5.7 or later. Fully restart VS Code after first enabling its debugging port. When Usage Monitor detects the active port, it attaches the capsule beside the Antigravity composer by default, and the panel header button opens the current session.
-- **Enable status bar monitoring** supports the verified Google Antigravity for VS Code 1.13.0 and 1.14.0 builds. The status bar shows output speed, time to first token, and context usage for the latest completed call in the active chat, or the lowest remaining quota when session metrics are unavailable. Hover to see quota and reset times for each pool. Reload affected VS Code windows after applying, updating, or restoring.
+- **Enable status bar monitoring** supports the verified Google Antigravity for VS Code 1.13.0 and 1.14.0 builds. The status bar shows output speed, time to first token, and context usage for the latest completed call in the active chat, or the lowest remaining quota when session metrics are unavailable. Hover to see quota and reset times for each pool. When an older patch is installed, choose **Update status bar patch**. Reload affected VS Code windows after applying, updating, or restoring.
 
 If you installed Anti-Power Usage with v5.1–5.2, uninstall it with the older version first to restore its CLI status line. Its ledger stays on disk and is not imported by Usage Monitor.
 

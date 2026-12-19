@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { ExternalApp, SessionSource, View } from '../navigation';
-import type { GuardStatus } from './TaskLogGuard.vue';
 
 defineProps<{
   sessionCount?: number;
@@ -9,8 +8,6 @@ defineProps<{
   updateReady?: boolean;
   // undefined while the status is unknown, null when not installed
   monitorVersion: string | null | undefined;
-  showLogGuard: boolean;
-  guardStatus: GuardStatus | undefined;
 }>();
 defineEmits<{ openAbout: [] }>();
 const view = defineModel<View | SessionSource>({ required: true });
@@ -81,27 +78,6 @@ const view = defineModel<View | SessionSource>({ required: true });
             class="nav-dot"
             :class="{ on: monitorVersion }"
             :title="monitorVersion ? `v${monitorVersion}` : $t('pluginModal.notInstalled')"
-          ></span>
-        </button>
-      </li>
-      <li v-if="showLogGuard">
-        <button
-          class="nav-item"
-          :class="{ active: view === 'guard' }"
-          :aria-current="view === 'guard' ? 'page' : undefined"
-          :title="$t('logGuard.title')"
-          @click="view = 'guard'"
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M10 2.5 17 5.4V9c0 4.2-2.7 7-7 8.7C5.7 16 3 13.2 3 9V5.4z" />
-            <path d="M6 10h2l1.8-3 1.6 5 1.4-2H14" />
-          </svg>
-          <span class="nav-label">{{ $t('logGuard.title') }}</span>
-          <span
-            v-if="guardStatus"
-            class="nav-dot"
-            :class="{ on: guardStatus === 'gentle' || guardStatus === 'strict', warning: guardStatus === 'conflict' || guardStatus === 'legacy' }"
-            :title="$t('logGuard.' + guardStatus)"
           ></span>
         </button>
       </li>
@@ -254,11 +230,6 @@ const view = defineModel<View | SessionSource>({ required: true });
 
 .nav-dot.on {
   background: var(--ag-success);
-  opacity: 1;
-}
-
-.nav-dot.warning {
-  background: var(--ag-warning);
   opacity: 1;
 }
 

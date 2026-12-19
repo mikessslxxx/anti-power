@@ -10,7 +10,7 @@ use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(super) const PLUGINS: &str = ".gemini/config/plugins";
+const PLUGINS: &str = ".gemini/config/plugins";
 const NAME: &str = "usage-monitor";
 const RELEASE: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest/download/usage-monitor.zip";
 const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
@@ -33,6 +33,18 @@ pub struct PluginStatus {
     vscode_overlay: bool,
     link_patch_outdated: bool,
     links_skipped: bool,
+}
+
+pub(crate) fn remove_retired_guard(home: &Path) -> Result<()> {
+    const GUARD: &str = "anti-power-log-guard";
+    let dir = Path::new(PLUGINS).join(GUARD);
+    if let Some(file) = checked_file(home, &dir.join("plugin.json"))? {
+        let manifest: Value = serde_json::from_slice(&fs::read(file)?)?;
+        if manifest["name"] == GUARD {
+            fs::remove_dir_all(home.join(dir))?;
+        }
+    }
+    Ok(())
 }
 
 fn version(dir: &Path) -> Result<String> {
@@ -97,7 +109,7 @@ fn supports_vscode_overlay(home: &Path) -> bool {
     })
 }
 
-pub(super) fn plugins_dir(home: &Path) -> Result<PathBuf> {
+fn plugins_dir(home: &Path) -> Result<PathBuf> {
     let mut relative = PathBuf::new();
     for name in Path::new(PLUGINS) {
         relative.push(name);
@@ -692,6 +704,24 @@ mod tests {
         );
         assert!(staged.join("plugin.json").is_file());
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn removes_the_retired_plugin_without_checking_versions_or_file_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let dir = home.join(PLUGINS).join("anti-power-log-guard");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("plugin.json");
+        fs::write(&manifest, r#"{"name":"another-plugin"}"#).unwrap();
+        remove_retired_guard(home).unwrap();
+        assert!(manifest.exists());
+
+        fs::write(manifest, r#"{"name":"anti-power-log-guard"}"#).unwrap();
+        fs::write(dir.join("guard.mjs"), "edited").unwrap();
+        remove_retired_guard(home).unwrap();
+        assert!(!dir.exists());
+        remove_retired_guard(home).unwrap();
     }
 
     #[test]

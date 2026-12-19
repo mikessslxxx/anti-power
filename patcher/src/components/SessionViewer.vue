@@ -147,9 +147,6 @@
       <div v-if="scanError" v-reveal-result="scanError" class="sv-feedback sv-error" role="alert">
         {{ $t('sessionViewer.scanFailed', { error: scanError }) }}
       </div>
-      <div v-if="versions.logGuardError" class="sv-feedback sv-error" role="alert">
-        {{ $t('logGuard.restoreFailed', { error: versions.logGuardError }) }}
-      </div>
       <div v-if="scanStatus.warnings.length" ref="recoveryBanner" class="sv-feedback sv-error" role="alert">
         <div>{{ $t('sessionViewer.recoveryPending') }}</div>
         <ul>
@@ -595,8 +592,8 @@ function loadCleanOptions(): CleanOptions {
 
 const clientIds = ['antigravity', 'agy', 'vscode'] as const;
 type Provider = typeof clientIds[number] | ExternalApp;
-type ClientVersions = Partial<Record<Provider, string | null>> & { showLogGuard: boolean; logGuardError?: string | null };
-const versions = ref<ClientVersions>({ showLogGuard: false });
+type ClientVersions = Partial<Record<Provider, string | null>>;
+const versions = ref<ClientVersions>({});
 function sourceLabel(provider: Provider) {
   const name = t('sessionViewer.providers.' + provider);
   const version = versions.value[provider];
@@ -606,7 +603,7 @@ function sourceLabel(provider: Provider) {
 let versionRequest = 0;
 async function refreshVersions() {
   const request = ++versionRequest;
-  const next = await invoke<ClientVersions>('client_versions').catch(() => ({ showLogGuard: true }));
+  const next = await invoke<ClientVersions>('client_versions').catch(() => ({}));
   if (request === versionRequest) versions.value = next;
 }
 const originOptions = computed(() => {
@@ -987,7 +984,7 @@ function openSession(target: SessionTarget) {
   scanPendingSession();
 }
 
-defineExpose({ openSession, cancelPendingSession, showSource, versions, sessionCount, externalSources, externalSource, deletionPending, actionsBusy });
+defineExpose({ openSession, cancelPendingSession, showSource, sessionCount, externalSources, externalSource, deletionPending, actionsBusy });
 onMounted(() => {
   document.addEventListener('pointerdown', closeMenuOutside);
   document.addEventListener('keydown', closeMenuOnEscape);

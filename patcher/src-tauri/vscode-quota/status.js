@@ -52,15 +52,46 @@
     }));
   }
 
-  function latestSessionMetrics(trajectory) {
-    const steps = trajectory?.steps ?? [];
+  function lastResponse(steps, offset) {
     const index = steps.findLastIndex(step => step.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' &&
       step.status === 'CORTEX_STEP_STATUS_DONE' && step.metadata?.modelUsage);
     if (index < 0) return null;
     const metadata = steps[index].metadata;
-    const stepIndex = Number(metadata.sourceTrajectoryStepInfo?.stepIndex ?? index);
-    const call = (metadata.generatorMetadata?.find(entry => entry.chatModel) ??
-      trajectory.generatorMetadata?.findLast(entry => entry.stepIndices?.some(i => Number(i) === stepIndex)))?.chatModel;
+    return { metadata, stepIndex: Number(metadata.sourceTrajectoryStepInfo?.stepIndex ?? offset + index) };
+  }
+
+  async function latestSessionMetrics(read) {
+    const { trajectory, numTotalSteps, numTotalGeneratorMetadata } =
+      await read('GetCascadeTrajectory', { disableRehydration: true });
+    if (!trajectory) return null;
+
+    const { steps = [], generatorMetadata = [] } = trajectory;
+    let latest = lastResponse(steps, 0);
+    let stepOffset = steps.length;
+    while (stepOffset < numTotalSteps) {
+      const { steps: page = [] } = await read('GetCascadeTrajectorySteps', { stepOffset });
+      // The Hub can repeat the last step of the previous page
+      const start = Number(page[0]?.metadata?.sourceTrajectoryStepInfo?.stepIndex ?? stepOffset);
+      if (start + page.length <= stepOffset) return null;
+      latest = lastResponse(page, start) ?? latest;
+      stepOffset = start + page.length;
+    }
+    if (!latest) return null;
+
+    const { metadata, stepIndex } = latest;
+    const findCall = entries => entries.findLast(entry => entry.stepIndices?.some(i => Number(i) === stepIndex))?.chatModel;
+    let call = metadata.generatorMetadata?.find(entry => entry.chatModel)?.chatModel ?? findCall(generatorMetadata);
+    let generatorMetadataOffset = generatorMetadata.length;
+    while (!call && generatorMetadataOffset < numTotalGeneratorMetadata) {
+      const { generatorMetadata: page } = await read('GetCascadeTrajectoryGeneratorMetadata', { generatorMetadataOffset });
+      if (!page?.length) break;
+      call = findCall(page);
+      generatorMetadataOffset += page.length;
+    }
+    return callMetrics(metadata, call);
+  }
+
+  function callMetrics(metadata, call) {
     const firstToken = String(call?.timeToFirstToken ?? '').match(/^(\d+(?:\.\d+)?)s$/);
     const ttft = firstToken ? Number(firstToken[1]) : null;
     const duration = (Date.parse(metadata.finishedGeneratingAt ?? metadata.completedAt) - Date.parse(metadata.createdAt)) / 1000;
@@ -163,9 +194,12 @@
     lastSessionRequestAt = Date.now();
     try {
       const serverUrl = server.getServerUrl();
-      const result = await callHub(serverUrl, 'GetCascadeTrajectory', { cascadeId: id, disableRehydration: true }, request);
+      const metrics = await latestSessionMetrics((method, params) => {
+        request.signal.throwIfAborted();
+        return callHub(serverUrl, method, { cascadeId: id, ...params }, request);
+      });
       if (request.signal.aborted || status.authStatus !== auth || server.getServerUrl() !== serverUrl) return;
-      sessionMetrics = latestSessionMetrics(result.trajectory);
+      sessionMetrics = metrics;
       render();
     } catch {
       if (!request.signal.aborted && status.authStatus === auth) {

@@ -1,32 +1,26 @@
-# Release Notes / 发布说明 (v5.7.1)
+# Release Notes / 发布说明 (v5.7.2)
 
-## 会话管理
+## VS Code 与用量监控
 
-- 默认隐藏所有来源中已核实的空会话, 不依赖工作目录名. 仅缺少对话正文时仍会显示. 可在 **选项** 中关闭筛选或搜索完整会话 ID 查看
-- 修复 Magpie 新版模型探测会话出现在列表和侧栏计数中的问题. 清理前复核新旧探测目录及会话内容, 保留其他空会话
+- 修复长会话只返回部分步骤时, VS Code 状态栏误显示较早调用指标的问题. 若已启用状态栏监控, 请在 **用量监控** 中点击 **更新状态栏补丁** 并重载 VS Code 窗口
+- 验证 Usage Monitor 1.6.5 的安装, 跳转补丁和会话记录清理 (含从 1.6.4 经 ZIP 升级)
 
-## 任务日志防护
+## Antigravity 兼容性
 
-- 检测到 Antigravity App 2.40.1 及以上版本时, 隐藏 **任务日志防护** 并自动卸载未修改的内置防护插件. 旧版或版本未知时保留原有设置和入口
-
-## 兼容性
-
-- 在 macOS 上核对 Antigravity App 2.41.1, CLI 1.5.32 和 VS Code 扩展 1.14.0 的会话存储, 验证 Usage Monitor 1.6.4 的安装和跳转补丁
+- 在 macOS 上核对 Antigravity App 2.42.0, CLI 1.6.1 和 VS Code 扩展 1.14.0 的会话存储
+- 移除 **任务日志防护** 页面及日志扫描. 启动时自动删除 `anti-power-log-guard` 插件目录 (含改过的文件), 升级前请备份自定义规则
 
 ---
 
-## Session management
+## VS Code and Usage Monitor
 
-- Hide verified empty sessions from all sources by default, regardless of workspace name. A missing transcript alone leaves a session visible. Clear the filter in **Options** or search by full session ID to see hidden records
-- Fix newer Magpie model probes appearing in the list and sidebar counts. Cleanup rechecks both workspace naming formats and session contents, preserving other empty sessions
+- Fix the VS Code status bar showing metrics from an earlier call when a long conversation returns partial steps. If status bar monitoring is enabled, choose **Update status bar patch** in **Usage Monitor** and reload the VS Code window
+- Verify installation, navigation patching, and session record cleanup with Usage Monitor 1.6.5, including a ZIP upgrade from 1.6.4
 
-## Task log guard
+## Antigravity compatibility
 
-- Hide **Task log guard** on Antigravity App 2.40.1+ and automatically uninstall the unmodified bundled plugin. Keep the page and settings on earlier or unknown App versions
-
-## Compatibility
-
-- Check session storage on macOS with Antigravity App 2.41.1, CLI 1.5.32, and the VS Code extension 1.14.0. Verify installation and navigation patching with Usage Monitor 1.6.4
+- Check session storage on macOS with Antigravity App 2.42.0, CLI 1.6.1, and the VS Code extension 1.14.0
+- Remove the **Task log guard** page and log scans. On startup, Anti-Power deletes the `anti-power-log-guard` plugin directory, including edited files; back up custom rules before upgrading
 
 ---
 

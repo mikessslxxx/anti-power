@@ -54,14 +54,112 @@ function activate(host = createHost(), expectedError) {
     clearTimeout: timer => timeouts.delete(timer),
     setInterval: fn => schedule(intervals, fn),
     clearInterval: timer => intervals.delete(timer),
-    fetch: (url, { signal }) => new Promise(resolve => requests.push({
-      method: url.split('/').at(-1), signal, resolve: result => resolve({ ok: true, json: async () => result }),
+    fetch: (url, { signal, body }) => new Promise(resolve => requests.push({
+      method: url.split('/').at(-1), body: JSON.parse(body), signal,
+      resolve: result => resolve({ ok: true, json: async () => result }),
     })),
   });
   if (expectedError) assert.throws(run, expectedError);
   else run();
   return { ...host, timeouts, intervals, requests };
 }
+
+const cascadeId = '10000000-0000-4000-8000-000000000001';
+
+function startSession(t) {
+  const host = activate();
+  t.after(() => host.context.subscriptions[0].dispose());
+  host.requests[0].resolve(quota);
+  host.chat.handleDidChangeUrl({ type: 'main', subscriptions: [] }, { path: '/c/' + cascadeId });
+  const [[timer, refresh]] = host.timeouts;
+  host.timeouts.delete(timer);
+  refresh();
+  return host;
+}
+
+function responseStep(outputTokens) {
+  return {
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      createdAt: '2026-12-01T00:00:00Z', completedAt: '2026-12-01T00:00:01Z',
+      modelUsage: { inputTokens: 100, outputTokens },
+    },
+  };
+}
+
+const generator = step => ({
+  stepIndices: [step],
+  chatModel: { timeToFirstToken: '0.5s', chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 1000 } } },
+});
+
+test('complete trajectories need only one session request', async t => {
+  const { requests, item } = startSession(t);
+  requests[1].resolve({ trajectory: { steps: [responseStep(60)], generatorMetadata: [generator(0)] } });
+  await tick();
+  assert.equal(item.text, 'Antigravity · 60 t/s · TTFT 0.5s · Ctx 16%');
+  assert.equal(requests.length, 2);
+});
+
+test('truncated steps and metadata use the last completed call across pages', async t => {
+  const { requests, item } = startSession(t);
+  requests[1].resolve({
+    numTotalSteps: 100, numTotalGeneratorMetadata: 100,
+    trajectory: { steps: Array(60).fill(responseStep(60)), generatorMetadata: Array.from({ length: 70 }, (_, i) => generator(i)) },
+  });
+  await tick();
+  assert.equal(requests[2].method, 'GetCascadeTrajectorySteps');
+  assert.deepEqual(requests[2].body, { cascadeId, stepOffset: 60 });
+  assert.doesNotMatch(item.text, /60 t\/s/);
+  const overlap = { metadata: { sourceTrajectoryStepInfo: { stepIndex: 59 } } };
+  requests[2].resolve({ steps: [overlap, ...Array(25).fill(responseStep(100))] });
+  await tick();
+  assert.deepEqual(requests[3].body, { cascadeId, stepOffset: 85 });
+  requests[3].resolve({ steps: Array(15).fill({ type: 'CORTEX_STEP_TYPE_TOOL_CALL' }) });
+  await tick();
+  assert.equal(requests[4].method, 'GetCascadeTrajectoryGeneratorMetadata');
+  assert.deepEqual(requests[4].body, { cascadeId, generatorMetadataOffset: 70 });
+  requests[4].resolve({ generatorMetadata: Array.from({ length: 30 }, (_, i) => generator(i + 70)) });
+  await tick();
+  assert.equal(item.text, 'Antigravity · 100 t/s · TTFT 0.5s · Ctx 20%');
+});
+
+test('metadata alone can be truncated and stops paging once the call is found', async t => {
+  const { requests, item } = startSession(t);
+  const step = responseStep(100);
+  step.metadata.sourceTrajectoryStepInfo = { stepIndex: 7 };
+  requests[1].resolve({ numTotalGeneratorMetadata: 4, trajectory: { steps: [step] } });
+  await tick();
+  assert.deepEqual(requests[2].body, { cascadeId, generatorMetadataOffset: 0 });
+  requests[2].resolve({ generatorMetadata: [generator(0), generator(1)] });
+  await tick();
+  assert.deepEqual(requests[3].body, { cascadeId, generatorMetadataOffset: 2 });
+  requests[3].resolve({ generatorMetadata: [generator(7)] });
+  await tick();
+  assert.equal(requests.length, 4);
+  assert.equal(item.text, 'Antigravity · 100 t/s · TTFT 0.5s · Ctx 20%');
+});
+
+test('an empty step page falls back to quota instead of showing an older call', async t => {
+  const { requests, item } = startSession(t);
+  requests[1].resolve({ numTotalSteps: 2, trajectory: { steps: [responseStep(60)] } });
+  await tick();
+  requests[2].resolve({ steps: [] });
+  await tick();
+  assert.equal(requests.length, 3);
+  assert.match(item.text, /50% left/);
+});
+
+test('leaving a chat stops pagination and ignores a late page', async t => {
+  const { chat, requests, item } = startSession(t);
+  requests[1].resolve({ numTotalSteps: 3, trajectory: { steps: [responseStep(60)] } });
+  await tick();
+  chat.handleDidChangeUrl({ type: 'main' }, { path: '/' });
+  assert.ok(requests[2].signal.aborted);
+  requests[2].resolve({ steps: [responseStep(100)] });
+  await tick();
+  assert.equal(requests.length, 3);
+  assert.match(item.text, /50% left/);
+});
 
 test('auth change cancels the old quota request and ignores its late response', async () => {
   const { context, status, item, baseTooltip, requests } = activate();

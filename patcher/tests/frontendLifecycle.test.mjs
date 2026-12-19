@@ -142,103 +142,6 @@ function transcript(t, { messages = [], ...options } = {}) {
   return mount(t, 'components/SessionMessages.vue', { props: { messages, providerId: 'antigravity' }, ...options });
 }
 
-async function guard(t, { status = 'readOnly', large = [], ask, props } = {}) {
-  const read = t.mock.fn(() => status);
-  const change = t.mock.fn(({ mode }) => mode);
-  const scan = t.mock.fn(() => ({ large }));
-  const page = mount(t, 'components/TaskLogGuard.vue', {
-    props: { active: true, ...props },
-    commands: { log_guard_status: read, set_log_guard: change, scan_task_logs: scan },
-    ask,
-  });
-  await settled();
-  return { ...page, read, scan, change };
-}
-
-test('guard reads status at startup and scans only on visits or refresh', async t => {
-  const find = t.mock.fn();
-  const { state, inputs, read, scan } = await guard(t, {
-    props: { active: false, onFind: find },
-  });
-  assert.equal(scan.mock.callCount(), 0);
-  assert.equal(state.status, 'readOnly');
-  read.mock.mockImplementation(() => 'gentle');
-  inputs.active = true;
-  await settled();
-  assert.equal(scan.mock.callCount(), 1);
-  assert.equal(state.status, 'gentle');
-  state.findSession('.gemini/antigravity/brain/ABC/.system_generated/tasks/task-1.log');
-  assert.deepEqual(callArgs(find), [['abc']]);
-  inputs.active = false;
-  await settled();
-  assert.equal(scan.mock.callCount(), 1);
-  inputs.active = true;
-  await settled();
-  state.refresh();
-  await settled();
-  assert.equal(scan.mock.callCount(), 3);
-  assert.equal(read.mock.callCount(), 4);
-});
-
-test('guard scans are read-only and duplicate installs are ignored', async t => {
-  const pending = Promise.withResolvers();
-  const { state, change, scan } = await guard(t, { large: [{ changed: true }] });
-  change.mock.mockImplementationOnce(() => pending.promise);
-  assert.equal(state.changed, true);
-  assert.equal(change.mock.callCount(), 0);
-  const install = state.plugin('gentle');
-  await state.plugin('gentle');
-  pending.resolve('gentle');
-  await install;
-  assert.equal(state.status, 'gentle');
-  await state.plugin('readOnly');
-  assert.deepEqual(callArgs(change), [
-    [{ expected: 'readOnly', mode: 'gentle' }], [{ expected: 'gentle', mode: 'readOnly' }],
-  ]);
-  assert.equal(state.removed, true);
-  assert.equal(scan.mock.callCount(), 1);
-});
-
-test('guard preserves conflicts and clears failed scans', async t => {
-  const { state, change, scan } = await guard(t, { status: 'conflict' });
-  scan.mock.mockImplementation(() => { throw new Error('unavailable'); });
-  assert.equal(state.changed, false);
-  await state.plugin('gentle');
-  assert.equal(change.mock.callCount(), 0);
-  await state.scan();
-  assert.equal(state.report, undefined);
-  assert.match(state.scanError, /unavailable/);
-});
-
-test('strict mode requires confirmation and can be switched off', async t => {
-  const ask = t.mock.fn(async () => true);
-  ask.mock.mockImplementationOnce(async () => false);
-  const { state, change } = await guard(t, { status: 'gentle', ask });
-  await state.plugin('strict');
-  assert.equal(state.status, 'gentle');
-  assert.equal(change.mock.callCount(), 0);
-  await state.plugin('strict');
-  assert.equal(state.status, 'strict');
-  await state.plugin('gentle');
-  assert.equal(state.status, 'gentle');
-  assert.equal(ask.mock.callCount(), 2);
-  assert.deepEqual(callArgs(change), [
-    [{ expected: 'gentle', mode: 'strict' }], [{ expected: 'strict', mode: 'gentle' }],
-  ]);
-});
-
-test('guard leaves legacy installs untouched after unmount', async t => {
-  const approval = Promise.withResolvers();
-  const { state, change, unmount } = await guard(t, { status: 'legacy', ask: () => approval.promise });
-  assert.equal(state.status, 'legacy');
-  assert.equal(change.mock.callCount(), 0);
-  const action = state.plugin('strict');
-  unmount();
-  approval.resolve(true);
-  await action;
-  assert.equal(change.mock.callCount(), 0);
-});
-
 test('a deep link received during a scan gets a fresh snapshot, using the newest link', async t => {
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
@@ -665,20 +568,20 @@ test('a failed Magpie store stops cleanup and a failed rescan clears stale rows 
   assert.deepEqual(state.sessions, []);
 });
 
-test('only the latest client version result controls log guard visibility', async t => {
+test('only the latest client version result is kept', async t => {
   const pending = Promise.withResolvers();
   const versions = t.mock.fn(() => { throw new Error('Unavailable'); });
   versions.mock.mockImplementationOnce(() => pending.promise);
-  const current = { antigravity: '2.41.1', showLogGuard: false, logGuardError: 'Modified files' };
+  const current = { antigravity: '2.42.0', agy: '1.6.1', vscode: '1.14.0' };
   versions.mock.mockImplementationOnce(() => current, 1);
   const state = await scannedViewer(t, { client_versions: versions });
-  assert.equal(state.versions.showLogGuard, false);
+  assert.deepEqual(state.versions, {});
   await state.refreshSessions();
-  pending.resolve({ antigravity: '2.40.0', showLogGuard: true });
+  pending.resolve({ antigravity: '2.41.1' });
   await settled();
   assert.deepEqual(state.versions, current);
   await state.refreshSessions();
-  assert.equal(state.versions.showLogGuard, true);
+  assert.deepEqual(state.versions, {});
 });
 
 test('compact layout follows window changes until unmount', t => {
@@ -711,7 +614,7 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
     modules: {
       '@tauri-apps/api/event': { listen: async (_name, callback) => { receive = callback; return stop; } },
     },
-    render: state => { state.viewer ??= { openSession, cancelPendingSession, showSource: noop, versions: { showLogGuard: false } }; },
+    render: state => { state.viewer ??= { openSession, cancelPendingSession, showSource: noop }; },
   });
   const id = '12345678-0000-0000-0000-000000000001';
   const url = 'antipower://session/antigravity/' + id;
@@ -726,21 +629,9 @@ test('an invalid live URL does not suppress the valid startup link', async t => 
   assert.equal(cancelPendingSession.mock.callCount(), 1);
   receive({ payload: [url] });
   assert.equal(state.view, 'sessions');
-  state.switchView('guard');
-  assert.equal(state.view, 'sessions');
-  state.viewer.versions.showLogGuard = true;
-  for (const [view, count] of [['monitor', 2], ['guard', 3]]) {
-    state.switchView(view);
-    assert.equal(state.view, view);
-    assert.equal(cancelPendingSession.mock.callCount(), count);
-  }
-  state.viewer.versions.showLogGuard = false;
-  assert.equal(state.view, 'sessions');
-  state.viewer.versions.showLogGuard = true;
-  state.switchView('guard');
-  state.findLogSession(id);
-  assert.equal(state.view, 'sessions');
-  assert.deepEqual(callArgs(openSession).pop(), [{ ...target(id), provider: null }]);
+  state.switchView('monitor');
+  assert.equal(state.view, 'monitor');
+  assert.equal(cancelPendingSession.mock.callCount(), 2);
   unmount();
   assert.equal(stop.mock.callCount(), 1);
 });

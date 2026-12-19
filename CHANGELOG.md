@@ -4,6 +4,18 @@ English | [中文](CHANGELOG_ZH.md)
 
 ---
 
+## v5.7.2 (2026-12-19)
+
+### VS Code and Usage Monitor
+- Fix the VS Code status bar showing metrics from an earlier call when a long conversation returns partial steps. If status bar monitoring is enabled, choose **Update status bar patch** in **Usage Monitor** and reload the VS Code window
+- Verify installation, navigation patching, and session record cleanup with Usage Monitor 1.6.5, including a ZIP upgrade from 1.6.4
+
+### Antigravity compatibility
+- Check session storage on macOS with Antigravity App 2.42.0, CLI 1.6.1, and the VS Code extension 1.14.0
+- Remove the **Task log guard** page and log scans. On startup, Anti-Power deletes the `anti-power-log-guard` plugin directory, including edited files; back up custom rules before upgrading
+
+---
+
 ## v5.7.1 (2026-12-17)
 
 ### Session management
